@@ -9,3 +9,5 @@ trailer.
 - Initialize the Git repository with ignore rules for build output and runtime
   data, normalized text files, and identifiable agent commits that follow
   `<type>(<scope>): <subject>` and update this changelog.
+- Record the plan for the repository setup and the commit conventions in
+  `docs/plans/git-repo-and-commit-conventions.md`.
