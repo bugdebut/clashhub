@@ -1,0 +1,367 @@
+[
+ {
+  "svg": "output/_build/svg/icon_16.svg",
+  "out": "output/macos/icons/icon_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/iconlight_16.svg",
+  "out": "output/macos/icons/icon-light_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/icon_24.svg",
+  "out": "output/macos/icons/icon_24x24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/iconlight_24.svg",
+  "out": "output/macos/icons/icon-light_24x24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/icon_32.svg",
+  "out": "output/macos/icons/icon_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/iconlight_32.svg",
+  "out": "output/macos/icons/icon-light_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/icon_48.svg",
+  "out": "output/macos/icons/icon_48x48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/iconlight_48.svg",
+  "out": "output/macos/icons/icon-light_48x48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/icon_64.svg",
+  "out": "output/macos/icons/icon_64x64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/iconlight_64.svg",
+  "out": "output/macos/icons/icon-light_64x64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/icon_128.svg",
+  "out": "output/macos/icons/icon_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/iconlight_128.svg",
+  "out": "output/macos/icons/icon-light_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/icon_256.svg",
+  "out": "output/macos/icons/icon_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconlight_256.svg",
+  "out": "output/macos/icons/icon-light_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/icon_512.svg",
+  "out": "output/macos/icons/icon_512x512.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/iconlight_512.svg",
+  "out": "output/macos/icons/icon-light_512x512.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/icon_1024.svg",
+  "out": "output/macos/icons/icon_1024x1024.png",
+  "size": 1024
+ },
+ {
+  "svg": "output/_build/svg/iconlight_1024.svg",
+  "out": "output/macos/icons/icon-light_1024x1024.png",
+  "size": 1024
+ },
+ {
+  "svg": "output/_build/svg/winicon_16.svg",
+  "out": "output/windows/icons/icon_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_16.svg",
+  "out": "output/windows/icons/icon-light_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/winicon_24.svg",
+  "out": "output/windows/icons/icon_24x24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_24.svg",
+  "out": "output/windows/icons/icon-light_24x24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/winicon_32.svg",
+  "out": "output/windows/icons/icon_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_32.svg",
+  "out": "output/windows/icons/icon-light_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/winicon_48.svg",
+  "out": "output/windows/icons/icon_48x48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_48.svg",
+  "out": "output/windows/icons/icon-light_48x48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/winicon_64.svg",
+  "out": "output/windows/icons/icon_64x64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_64.svg",
+  "out": "output/windows/icons/icon-light_64x64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/winicon_128.svg",
+  "out": "output/windows/icons/icon_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_128.svg",
+  "out": "output/windows/icons/icon-light_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/winicon_256.svg",
+  "out": "output/windows/icons/icon_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/winiconlight_256.svg",
+  "out": "output/windows/icons/icon-light_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_16x16.svg",
+  "out": "output/macos/CatHead.iconset/icon_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_16x16.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_16x16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_16x16@2x.svg",
+  "out": "output/macos/CatHead.iconset/icon_16x16@2x.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_16x16@2x.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_16x16@2x.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_32x32.svg",
+  "out": "output/macos/CatHead.iconset/icon_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_32x32.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_32x32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_32x32@2x.svg",
+  "out": "output/macos/CatHead.iconset/icon_32x32@2x.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_32x32@2x.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_32x32@2x.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_128x128.svg",
+  "out": "output/macos/CatHead.iconset/icon_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_128x128.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_128x128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_128x128@2x.svg",
+  "out": "output/macos/CatHead.iconset/icon_128x128@2x.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_128x128@2x.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_128x128@2x.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_256x256.svg",
+  "out": "output/macos/CatHead.iconset/icon_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_256x256.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_256x256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_256x256@2x.svg",
+  "out": "output/macos/CatHead.iconset/icon_256x256@2x.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_256x256@2x.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_256x256@2x.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_512x512.svg",
+  "out": "output/macos/CatHead.iconset/icon_512x512.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_512x512.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_512x512.png",
+  "size": 512
+ },
+ {
+  "svg": "output/_build/svg/iconset_icon_512x512@2x.svg",
+  "out": "output/macos/CatHead.iconset/icon_512x512@2x.png",
+  "size": 1024
+ },
+ {
+  "svg": "output/_build/svg/iconsetlight_icon_512x512@2x.svg",
+  "out": "output/macos/CatHead-light.iconset/icon_512x512@2x.png",
+  "size": 1024
+ },
+ {
+  "svg": "output/_build/svg/menubar_16.svg",
+  "out": "output/macos/menubar/CatHeadTemplate.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/menubar_32.svg",
+  "out": "output/macos/menubar/CatHeadTemplate@2x.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/tray_black_16.svg",
+  "out": "output/windows/tray/CatHead-16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/tray_white_16.svg",
+  "out": "output/windows/tray/CatHead-white-16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/tray_black_20.svg",
+  "out": "output/windows/tray/CatHead-20.png",
+  "size": 20
+ },
+ {
+  "svg": "output/_build/svg/tray_white_20.svg",
+  "out": "output/windows/tray/CatHead-white-20.png",
+  "size": 20
+ },
+ {
+  "svg": "output/_build/svg/tray_black_24.svg",
+  "out": "output/windows/tray/CatHead-24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/tray_white_24.svg",
+  "out": "output/windows/tray/CatHead-white-24.png",
+  "size": 24
+ },
+ {
+  "svg": "output/_build/svg/tray_black_32.svg",
+  "out": "output/windows/tray/CatHead-32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/tray_white_32.svg",
+  "out": "output/windows/tray/CatHead-white-32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/tray_black_48.svg",
+  "out": "output/windows/tray/CatHead-48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/tray_white_48.svg",
+  "out": "output/windows/tray/CatHead-white-48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/tray_black_64.svg",
+  "out": "output/windows/tray/CatHead-64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/tray_white_64.svg",
+  "out": "output/windows/tray/CatHead-white-64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/fav_16.svg",
+  "out": "output/web/cat-16.png",
+  "size": 16
+ },
+ {
+  "svg": "output/_build/svg/fav_32.svg",
+  "out": "output/web/cat-32.png",
+  "size": 32
+ },
+ {
+  "svg": "output/_build/svg/fav_48.svg",
+  "out": "output/web/cat-48.png",
+  "size": 48
+ },
+ {
+  "svg": "output/_build/svg/fav_64.svg",
+  "out": "output/web/cat-64.png",
+  "size": 64
+ },
+ {
+  "svg": "output/_build/svg/fav_128.svg",
+  "out": "output/web/cat-128.png",
+  "size": 128
+ },
+ {
+  "svg": "output/_build/svg/fav_256.svg",
+  "out": "output/web/cat-256.png",
+  "size": 256
+ },
+ {
+  "svg": "output/_build/svg/fav_512.svg",
+  "out": "output/web/cat-512.png",
+  "size": 512
+ }
+]

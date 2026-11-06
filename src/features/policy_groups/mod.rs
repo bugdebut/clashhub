@@ -1,0 +1,375 @@
+//! Policy groups: the routing groups of the core, with their members picked by
+//! hand.
+//!
+//! A policy group is like an exit group, but it does not filter nodes by a
+//! condition. Its members are picked directly: whole exit groups or single
+//! nodes. `DIRECT` and `REJECT` are always in a policy group, so the core
+//! always has a way out and a way to block.
+//!
+//! The groups become the `proxy-groups` of the runtime configuration. The
+//! traffic runs rule → policy group → exit group, and the built-in exit group
+//! 兜底 catches every node.
+
+pub mod store;
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::features::node_groups::{generate_id, GroupKind, GroupParams};
+
+/// The name the core knows the direct connection by.
+pub const DIRECT: &str = "DIRECT";
+
+/// The name the core knows the rejecting connection by.
+pub const REJECT: &str = "REJECT";
+
+/// The type the core gives the direct connection.
+///
+/// The core's own entries are not nodes; they have a type of their own, which
+/// the card shows next to the name.
+pub const DIRECT_KIND: &str = "Direct";
+
+/// The type the core gives the rejecting connection.
+pub const REJECT_KIND: &str = "Reject";
+
+/// What a policy group picks as a member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PolicyMember {
+    /// An exit group; its nodes are added to the proxy group.
+    Group {
+        /// The id of the exit group.
+        id: String,
+    },
+    /// A single node.
+    Node {
+        /// The id of the node.
+        id: String,
+    },
+}
+
+impl PolicyMember {
+    /// The id this member refers to.
+    pub fn reference(&self) -> &str {
+        match self {
+            Self::Group { id } | Self::Node { id } => id,
+        }
+    }
+}
+
+/// A group of proxies the core can route through.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyGroup {
+    /// A stable identifier, so renaming a group does not break editing.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// The strategy of the group.
+    #[serde(default)]
+    pub kind: GroupKind,
+    /// The parameters of the strategy.
+    #[serde(default)]
+    pub params: GroupParams,
+    /// The picked members, in the order the user arranged them.
+    #[serde(default)]
+    pub members: Vec<PolicyMember>,
+    /// A disabled group stays in the list but is not written to the runtime
+    /// configuration.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// The order the user arranged the groups in.
+    #[serde(default)]
+    pub position: i64,
+    /// The address of the icon of the proxy group, if it has one.
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+impl PolicyGroup {
+    /// A new, empty group with a fresh identifier.
+    pub fn new(name: String) -> Self {
+        Self {
+            icon: None,
+            id: generate_id(),
+            name,
+            kind: GroupKind::Select,
+            params: GroupParams::default(),
+            members: Vec::new(),
+            enabled: true,
+            position: 0,
+        }
+    }
+
+    /// A one-line summary of the picked members, for the group card.
+    pub fn summary(&self, groups: usize, nodes: usize) -> String {
+        let mut parts = Vec::new();
+        if groups > 0 {
+            parts.push(format!("{groups} 个出口分组"));
+        }
+        if nodes > 0 {
+            parts.push(format!("{nodes} 个节点"));
+        }
+        if parts.is_empty() {
+            return "没有成员".to_string();
+        }
+        parts.join(" · ")
+    }
+}
+
+/// The page's state for the policy groups.
+#[derive(Clone, Debug, Default)]
+pub struct PolicyGroupsState {
+    /// The saved groups.
+    pub groups: Vec<PolicyGroup>,
+    /// Why the groups could not be read, written or validated.
+    pub error: Option<String>,
+    /// The group whose members are shown.
+    pub expanded: Vec<String>,
+    /// Where the dragged group would be dropped.
+    pub drag_target: Option<usize>,
+    /// The tab of the page that is shown, in the order the traffic flows: 0 the
+    /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
+    /// view.
+    pub tab: usize,
+    /// The member every group of the core points at, by the name of the group.
+    ///
+    /// The core says which member a group has picked, so the page can show
+    /// the delay of the node a group is really using.
+    pub selections: std::collections::HashMap<String, String>,
+}
+
+/// Checks a policy group before it is saved.
+pub fn validate(group: &PolicyGroup) -> Result<(), String> {
+    let name = group.name.trim();
+    if name.is_empty() {
+        return Err("策略名称不能为空".to_string());
+    }
+    if name == crate::features::node_groups::FALLBACK_EXIT_NAME {
+        return Err(format!(
+            "「{}」是内置出口分组，不能使用这个名字",
+            crate::features::node_groups::FALLBACK_EXIT_NAME
+        ));
+    }
+    if name.chars().count() > 64 {
+        return Err("策略名称不能超过 64 个字符".to_string());
+    }
+    if group.members.is_empty() {
+        return Err("至少需要一个成员".to_string());
+    }
+    Ok(())
+}
+
+/// The names of the proxies the members of a group stand for.
+///
+/// `group_proxies` holds the proxy group of every exit group, by the group's
+/// id, and `node_names` the name of every node, by the node's id.
+#[derive(Clone, Debug, Default)]
+pub struct MemberNames {
+    /// The proxy group of each exit group, by the group's id.
+    pub group_proxies: HashMap<String, String>,
+    /// The name of each node, by the node's id.
+    pub node_names: HashMap<String, String>,
+}
+
+impl MemberNames {
+    /// The names of the proxies the members stand for, in the order the user
+    /// picked them.
+    ///
+    /// A member that points at an exit group contributes that group's proxy
+    /// group, not the nodes inside it. A node that is gone contributes nothing.
+    pub fn picked(&self, group: &PolicyGroup) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for member in &group.members {
+            let name = match member {
+                PolicyMember::Group { id } => self.group_proxies.get(id),
+                PolicyMember::Node { id } => self.node_names.get(id),
+            };
+            let Some(name) = name else {
+                continue;
+            };
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    /// The members the core gets for this group: the picked nodes plus
+    /// `DIRECT` and `REJECT`, which every policy group always has.
+    pub fn proxies(&self, group: &PolicyGroup) -> Vec<String> {
+        let mut names = self.picked(group);
+        for always in [DIRECT, REJECT] {
+            if !names.iter().any(|name| name == always) {
+                names.push(always.to_string());
+            }
+        }
+        names
+    }
+}
+
+/// Moves a group to another place in the order.
+///
+/// The groups are numbered from zero; the moved group takes the place of the
+/// group that was there and the others move one step.
+pub fn move_group(groups: &mut Vec<PolicyGroup>, id: &str, target: usize) -> Result<(), String> {
+    let Some(index) = groups.iter().position(|group| group.id == id) else {
+        return Err("未找到该策略组".to_string());
+    };
+    let target = target.min(groups.len().saturating_sub(1));
+    if index == target {
+        return Ok(());
+    }
+    let group = groups.remove(index);
+    groups.insert(target, group);
+    for (position, group) in groups.iter_mut().enumerate() {
+        group.position = position as i64;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(name: &str, members: Vec<PolicyMember>) -> PolicyGroup {
+        PolicyGroup {
+            icon: None,
+            id: "p1".to_string(),
+            name: name.to_string(),
+            kind: GroupKind::Select,
+            params: GroupParams::default(),
+            members,
+            enabled: true,
+            position: 0,
+        }
+    }
+
+    fn names() -> MemberNames {
+        let mut group_proxies = HashMap::new();
+        group_proxies.insert("g1".to_string(), "香港".to_string());
+        let mut node_names = HashMap::new();
+        node_names.insert("sub/01".to_string(), "HK 01".to_string());
+        node_names.insert("sub/02".to_string(), "HK 02".to_string());
+        node_names.insert("sub/03".to_string(), "TW 03".to_string());
+        MemberNames {
+            group_proxies,
+            node_names,
+        }
+    }
+
+    #[test]
+    fn a_group_picks_its_nodes_and_the_groups_it_points_at() {
+        let group = group(
+            "我的策略",
+            vec![
+                PolicyMember::Node {
+                    id: "sub/01".to_string(),
+                },
+                PolicyMember::Group {
+                    id: "g1".to_string(),
+                },
+            ],
+        );
+        // An exit group is named by its own proxy group, not by the nodes in it.
+        assert_eq!(names().picked(&group), ["HK 01", "香港"]);
+    }
+
+    #[test]
+    fn a_node_is_only_added_once() {
+        let group = group(
+            "我的策略",
+            vec![
+                PolicyMember::Node {
+                    id: "sub/01".to_string(),
+                },
+                PolicyMember::Node {
+                    id: "sub/01".to_string(),
+                },
+            ],
+        );
+        assert_eq!(names().picked(&group), ["HK 01"]);
+    }
+
+    #[test]
+    fn a_node_that_is_gone_contributes_nothing() {
+        let group = group(
+            "我的策略",
+            vec![PolicyMember::Node {
+                id: "sub/gone".to_string(),
+            }],
+        );
+        assert!(names().picked(&group).is_empty());
+    }
+
+    #[test]
+    fn an_exit_group_that_is_gone_contributes_nothing() {
+        let group = group(
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "gone".to_string(),
+            }],
+        );
+        assert!(names().picked(&group).is_empty());
+    }
+
+    #[test]
+    fn every_group_also_has_direct_and_reject() {
+        let group = group(
+            "我的策略",
+            vec![PolicyMember::Node {
+                id: "sub/01".to_string(),
+            }],
+        );
+        assert_eq!(names().proxies(&group), ["HK 01", "DIRECT", "REJECT"]);
+    }
+
+    #[test]
+    fn the_core_entries_have_a_type_of_their_own() {
+        assert_eq!(DIRECT_KIND, "Direct");
+        assert_eq!(REJECT_KIND, "Reject");
+    }
+
+    #[test]
+    fn validation_needs_a_name_and_a_member() {
+        let mut group = group("我的策略", vec![PolicyMember::Node { id: "a".into() }]);
+        assert!(validate(&group).is_ok());
+        group.name = "  ".to_string();
+        assert!(validate(&group).unwrap_err().contains("名称"));
+        group.name = "我的策略".to_string();
+        group.members.clear();
+        assert!(validate(&group).unwrap_err().contains("成员"));
+    }
+
+    #[test]
+    fn the_built_in_name_cannot_be_used() {
+        let group = group(
+            crate::features::node_groups::FALLBACK_EXIT_NAME,
+            vec![PolicyMember::Node { id: "a".into() }],
+        );
+        assert!(validate(&group).unwrap_err().contains("内置"));
+    }
+
+    #[test]
+    fn moving_a_group_renumbers_the_others() {
+        let mut groups = vec![group("a", vec![]), group("b", vec![]), group("c", vec![])];
+        groups[0].id = "a".to_string();
+        groups[1].id = "b".to_string();
+        groups[2].id = "c".to_string();
+        move_group(&mut groups, "a", 2).unwrap();
+        let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names, ["b", "c", "a"]);
+        let positions: Vec<i64> = groups.iter().map(|group| group.position).collect();
+        assert_eq!(positions, [0, 1, 2]);
+    }
+
+    #[test]
+    fn moving_an_unknown_group_is_an_error() {
+        let mut groups = vec![group("a", vec![])];
+        assert!(move_group(&mut groups, "nope", 0).is_err());
+    }
+}

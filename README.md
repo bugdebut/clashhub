@@ -1,0 +1,170 @@
+# Yanet-Clash
+
+A GPUI Kit desktop client for managing mihomo, subscriptions, and application settings.
+
+The project treats UI terminology as a project API: phrases such as “主菜单”, “工作区”, and “项目管理页面” map to stable IDs, source files, ownership rules, and tests.
+
+## Requirements
+
+- Rust toolchain managed by the project-level `rust-toolchain.toml` (`stable`, `rustfmt`, `clippy`)
+- `rustup` (the toolchain file is automatically applied when entering the project with rustup enabled)
+- Platform dependencies listed in the [GPUI Kit installation guide](https://gpui-kit.com/docs/installation)
+- GPUI Kit version pinned in `Cargo.toml`
+
+## Run
+
+```bash
+cargo run
+```
+
+The development profile enables `opt-level = 1` so local UI animation, scrolling, and Markdown rendering are smoother while retaining debug information. Release builds still use the normal release profile.
+
+## Build the application bundle
+
+`cargo run` and the bare executable always run inside a terminal, so they come with a terminal window. The application bundle is the way to run the application without one.
+
+macOS:
+
+```bash
+scripts/build-macos-app.sh            # release build
+scripts/build-macos-app.sh --debug    # debug build
+open dist/Yanet-Clash.app
+```
+
+The script writes `dist/Yanet-Clash.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears.
+
+Windows: the executable is built with `windows_subsystem = "windows"`, so it never opens a console window, and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+
+The Dock icon of the bare executable (without the bundle) is set at runtime through `-[NSApplication setApplicationIconImage:]`, so `cargo run` shows the CatHead icon as well.
+
+## Toolchain policy
+
+`rust-toolchain.toml` is the single source of truth for the project Rust channel and required components. Do not change the channel just to work around a local build issue; first check GPUI Kit compatibility and record intentional toolchain changes in `docs/technology/stack.md` and `docs/decisions/`.
+
+Check the active toolchain with:
+
+```bash
+rustup show active-toolchain
+rustc --version
+ cargo --version
+```
+
+## Quality gates
+
+```bash
+cargo fmt --check
+cargo check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+```
+
+Do not claim a command passed unless it was actually run.
+
+## Application data
+
+Mihomo and future configuration files are stored outside the repository. The core directory is:
+
+- macOS: `~/Library/Application Support/yanet-clash/core`
+- Linux: `$XDG_DATA_HOME/yanet-clash/core`, or `~/.local/share/yanet-clash/core`
+- Windows: `%APPDATA%/yanet-clash/core`
+
+The Mihomo configuration page reads the embedded `src/config/default.yaml` Mihomo fields from the top level to build Global, DNS, TUN, and NTP settings with GPUI Kit. Edits are saved automatically as sparse top-level overrides in `settings.yaml` beside the `core` directory (for example, `~/Library/Application Support/yanet-clash/settings.yaml` on macOS), matching the mihomo configuration structure. Legacy `mihomo.root` override files are still read and are migrated on the next save. Continuous text edits are debounced; discrete controls and reset save immediately. The outgoing network card (`interface-name`) is empty by default, so the core picks it from the system routing table; pinning a card that has no IP address makes every node fail to connect and the per-node speed test answers with HTTP 503.
+
+The overview page (概览) shows the CleanIP report of the address the machine goes out by: CleanIP draws the report as an SVG (<https://cleanip.io/c/RPor.svg>), the application reads the words out of it and draws the address with its flag, the score (with its grade), the dimensions the score is made of, the risk detections and the scene adaptations; the values are coloured by how good they are. The report is fetched over IPv4, so it is about the IPv4 address of the machine. The card can be refreshed (the button turns into a spinner while it reads) and links to <https://cleanip.io/> (with the icon of the site) for the whole report. The report follows the place the machine is in, so it is read again when the page is entered.
+
+The Subscriptions page downloads mihomo subscription YAML or Base64-encoded YAML, validates it, and stores plaintext files under `subscribes/` in the application data directory. A subscription must provide at least one node, either through a non-empty `proxies` list or through `proxy-providers`; an empty subscription is rejected with an error instead of being saved. Universal subscriptions (a list of `ss://`, `trojan://`, `vmess://` or `vless://` share links, plain or Base64-encoded) are converted to a mihomo `proxies` list. Lines that cannot be converted, or that use an unsupported option such as a Reality or encrypted VLESS, are skipped and counted; the rest of the subscription is kept. Subscription settings, the nodes of every subscription and the node groups are stored in `subscriptions.sqlite3`: an update refreshes the connection information of the nodes that are still there, inserts the new ones and deletes the ones the subscription no longer has. Each subscription card shows how many nodes it has and when it was last updated. A subscription request may take 30 seconds; the connection to the host may take 10.
+
+After each Mihomo settings save, reset, or subscription change, the application writes `runtime.yaml` to the application data directory. It merges the custom Mihomo configuration with the `proxies`, `dns.proxy-server-nameserver`, and `dns.proxy-server-nameserver-policy` fields of all enabled subscriptions. Each enabled subscription becomes one proxy provider named after the subscription (`proxy-providers.<name>` with `type: inline`), so the core keeps the nodes of one source together; the nodes stay out of the top-level `proxies` list, which only holds the nodes the user wrote in the Mihomo configuration page. Each provider carries a `health-check` block with the test URL and timeout from the program settings; its `enable` is off, so the core only tests the nodes when the application asks for it. When no `proxy-server-nameserver-policy` is configured, one is generated from the domain-type `server` values of the proxies, mapped to the `proxy-server-nameserver` list. `runtime.yaml` is derived and can be deleted safely.
+
+The nodes live in the application database (`subscriptions.sqlite3`): their connection information, the groups they belong to and the delay of their last speed test. The node page lists them from the database and takes the live information from the core; the last measured delay of every node is kept in the database as well, so the node page and the node group page show it right away, also while the core is not running. Renaming a subscription or changing its node prefix therefore needs a core restart; the page reports a missing provider until then. The 测试延迟 button on the node page tests the selected proxy groups through `GET /providers/proxies/<name>/healthcheck` and updates the node tags; clicking a single node's delay still runs that node's delay test.
+
+A node card follows the layout the proxy clients use: the node name on the first line with the delay on the right (green under 100 ms, orange up to 500 ms, red above it, `error` when the node could not be reached), and the details underneath — the subscription the node belongs to, the protocol (`Vless`, `Shadowsocks`, …) and what the core says the node can carry (`UDP`, `XUDP`). The capability tags come from the running core (`GET /providers/proxies`), so they are missing while the core is not running. An exit group shown as a card uses the same layout: the group name with the delay of the node it has picked, and underneath the node the group currently uses and the group type (手动选择 / 自动选择 / 自动回退 / 负载均衡).
+
+The Core management page shows the installed mihomo version, starts, stops, and restarts the core, and can display `runtime.yaml` read-only. Starting validates the configuration with `mihomo -t` first. Core output is appended to `core/mihomo.log`. The core keeps running after the application closes; the application records its PID in `core/mihomo.pid` and reattaches to it on the next launch only when the executable path matches exactly. Before starting, the application downloads the `geoip.dat`, `geosite.dat`, `country.mmdb`, and `ASN.mmdb` files that mihomo needs into the application data directory, unless they already exist and are non-empty. The ASN database is what the rules that match an IP by its autonomous system (`IP-ASN`, `SRC-IP-ASN`) read; the core downloads it by itself when it is missing, but that download comes from GitHub and can hang, which would hold up the check before a rule is saved. Each file is written to a temporary path and renamed only when complete, so a failed download never leaves a partial file. Downloads come from `testingcf.jsdelivr.net` (about 38 MB in total); if that host is unreachable, startup fails and the page shows the file name and reason. The "start with the application" switch is off by default.
+
+The Program Settings page reads the embedded `application` section and persists sparse overrides to `application.yaml` in the same application data directory. `theme` names the color scheme that is used — one of the schemes GPUI Kit ships with (<https://github.com/longbridge/gpui-kit/tree/main/themes>, `macos-classic` by default); a scheme carries a light and a dark theme, and `theme-mode` says which of the two is used (`system` follows the appearance of the system). The values the application used before the schemes had names (`system`, `light`, `dark`) still work: they are rewritten to the default scheme and the mode they name. The Program Settings page picks the scheme with a select: every scheme shows a preview of its colors, and hovering its row — the whole row, not only the name — shows the scheme right away, so the choice can be made by looking at it; leaving the row or the list puts the scheme that is set back. The list holds only the schemes that have the mode in use (dark mode lists the schemes with a dark theme, light mode the ones with a light theme), and a scheme with only one of the two modes cannot switch between them, so the light/dark button in the top right and the mode dropdown are disabled for it. Otherwise the button in the top right switches between the light and the dark theme of the current scheme. `auto-launch` and `silent-launch` currently persist configuration only; system login-item registration and hidden-window startup are not implemented. Subscription settings for periodic update, update interval, and post-update core restart are also persisted there; the periodic worker and core process lifecycle are not implemented yet.
+
+The Policy Groups page (分流策略) holds the three layers of the traffic in one place: a routing rule matches a request and sends it to a policy group, the policy group picks an exit group, and the exit group holds the nodes. The page has four tabs, in the order the traffic flows: 路由规则 (routing rules), 策略组 (policy groups), 出口分组 (exit groups) and 策略视图 (the policy view).
+
+The 出口分组 tab keeps named groups of nodes, the exit layer of the traffic. A group holds conditions that look at the node name, the protocol or the subscription; the conditions combine with 全部满足 (AND) or 任一满足 (OR) and are configured in a dialog with dropdowns and inputs. Comparisons ignore case. A group card can be expanded to list the nodes it picks, has a right-click menu (编辑出口分组 / 禁用出口分组 / 删除出口分组) and can be dragged into another place in the order. The groups live in `subscriptions.sqlite3` together with the nodes.
+
+The group cards of the 出口分组 and 策略组 tabs use the layout the proxy clients use: the icon of the group on the left (drawn big; a group without an icon keeps the place of one, so the names line up), the name in large bold next to it, and underneath the type of the group (手动选择 / 自动选择 / 自动回退 / 负载均衡) with the node the group currently uses — the core reports which member every proxy group points at, and a load balance group spreads the traffic over its nodes instead of picking one.
+
+Every enabled exit group also becomes a proxy group of the core: the group name is the proxy group name, the members are the nodes its conditions pick, and the type (手动选择 / 自动选择 / 自动回退 / 负载均衡) with its parameters (test URL, interval, tolerance, lazy mode, load balancing strategy) is set in the group editor. An exit group and a policy group can also be given an icon: the icons come from the 离歌 icon pack (<https://github.com/lige47/lige_icon>), the two icon files are shipped with the application and can be updated from the icon picker, which searches them by name and lists them by the folder their address ends with (countries, airports, programs, Emby …). The icon is written into the proxy group of the core as its `icon` field, so the clients of the core show it. The core can therefore use the groups; see <https://wiki.metacubex.one/config/proxy-groups/>. A group without matching nodes, or with a name a node already uses, is left out with a warning, because the core refuses to start with such a group. The built-in exit group 兜底 is not stored: it holds every node, is a 手动选择 group, and is always the last card of the 出口分组 tab.
+
+The 策略组 tab keeps the routing groups of the core. Unlike an exit group, whose members are picked by conditions, a policy group names its members by hand: whole exit groups and single nodes, in the order the user picked them. Every policy group also holds `DIRECT` and `REJECT`, so the core always has a way out and a way to block; those two are added when the members are expanded and are never stored as members. The members are stored by id, so renaming an exit group or a node does not break them; a node that is gone simply contributes nothing. The expanded card shows the members as node cards, the same cards the node page uses, and an exit group member shows the nodes of that group under its name.
+
+Every enabled policy group also becomes a proxy group of the core, with the picked members and `DIRECT` and `REJECT` as its members. A picked exit group is named by its own proxy group, so the core nests the groups instead of listing the same nodes twice; an exit group that did not become a proxy group is left out with a warning. A policy group with a name a node, an exit group or another policy group already uses is left out with a warning, because the core refuses to start with such a group. The policy groups live in `subscriptions.sqlite3` next to the exit groups.
+
+The 路由规则 tab sends the traffic it matches to a policy group. A rule reads `TYPE,VALUE,TARGET` in the mihomo rule format (<https://wiki.metacubex.one/config/rules/>); the page offers the types that need nothing but a content and a target (完整域名 / 域名后缀 / 域名关键字 / 域名正则 / GeoSite 集合 / IP 网段 / 国家代码 / 目标端口 / 来源端口 / 进程名 / 用户 ID / 网络协议 / 匹配所有), and the nested forms (`AND`/`OR`/`NOT`), the rule sets (`RULE-SET`) and the extra parameters (`no-resolve`, `src`) are not offered. The rules are tried from the top down, so the order the user arranges them in is the priority; a rule can be disabled, which keeps it in the list but leaves it out of the runtime configuration. A rule points at a policy group by its id, so renaming a policy group does not break it; a policy group that a rule points at cannot be removed or disabled, because the core refuses to start with a rule that names a proxy group it does not have.
+
+When the runtime configuration is generated, a reference to something that does not exist any more is left out with a warning, so the core never receives a proxy or a rule it cannot resolve: a policy group member whose node or exit group is gone, and a rule whose target policy group is gone or did not become a proxy group.
+
+The 策略视图 tab draws the whole policy as a sankey diagram, from left to right in the order the traffic flows: the routing rules that match, the policy groups they send the traffic to, and the exits those policy groups lead through (the exit groups, the single nodes, the built-in 兜底, and `DIRECT` / `REJECT`). The link widths say how many connections there are, not how much traffic there is. Each policy group has a colour of its own and the nodes on its path share it, so a flow can be followed across the diagram; a node that belongs to no single flow (an exit several groups share, or a rule pointing straight at `DIRECT` / `REJECT` / 兜底) stays neutral. Hovering a node, its name or the flow between two nodes answers the pointer: the hovered flow stays bright while the others fade, and the tooltip shows the rules that hit a policy group (or what a flow carries).
+
+The same tab moves a configuration between machines: the 策略管理 window has the 导出 and 导入 buttons (导出 writes the routing rules, the policy groups, the exit groups and the geo settings to a plain YAML file — the current configuration or any configuration that was saved before — and 导入 reads one back; without a name the imported configuration is named after the file it came from and the time of the import). An imported configuration is not applied right away — it waits in the 分流策略管理 dialog, where the current configuration can also be saved and any saved one can be applied. The rules can name geo sets (`GEOSITE`, `GEOIP`, `IP-ASN`), and those are read from the geo files the current configuration points at, so an import whose geo download addresses or `geodata-mode` differ from the current ones shows the difference and asks which side to keep for each setting before it goes on. Applying a configuration is checked by the core (`mihomo -t`) first, like every other change to the policy. References to something that no longer exists are left out of the diagram and counted below it.
+
+Before a node group, a policy group or a routing rule is saved, the application builds the runtime configuration the change would produce and asks the core whether it accepts it (`mihomo -t` on a temporary file in the application data directory). The check runs on a worker thread, so the page stays responsive and the editor shows 校验中… while it runs. When the core refuses the configuration the change is not saved, and the editor shows the reason the core gave, for example `内核校验未通过：ProxyGroup 香港: duplicate group name` or `内核校验未通过：rules[0] [GEOSITE,55,兜底] error: load GeoSite data error, … list 55 not found in geosite.dat`. A core that is not installed is not checked, and the change is saved as before.
+
+The core's RESTful interface is reached over a local socket: `mihomo.sock` in the application data directory on macOS and Linux, a named pipe on Windows. The application writes the path into `runtime.yaml` itself, so no network port has to be opened for the interface and the Mihomo settings page does not offer the socket path. The HTTP address (`external-controller`) stays a user setting and is used as a fallback.
+
+On startup, overrides are recursively merged with the defaults. Runtime YAML removes null and empty values while preserving `false` and `0`; applying that configuration to a running mihomo process is not implemented yet.
+
+## Multi-page architecture
+
+- `src/ui/` contains shared shell regions: main menu, sidebar, workspace host, and status bar.
+- `src/pages/` contains separate page modules. Each page has a stable ID and dedicated source file.
+- `src/app.rs` owns the currently selected page.
+- `src/ui/sidebar.rs` groups navigation into top-level pages and collapsible Debug/Settings groups.
+- `src/ui/workspace.rs` is only a full-size page host without padding. It delegates page rendering to `src/pages/mod.rs`; each page owns its padding.
+- `src/features/` (add as needed) should hold reusable business capabilities shared by multiple pages.
+
+## UI language / lookup
+
+| User phrase | ID | Source |
+|---|---|---|
+| 主菜单 | `shell.main_menu` | `src/ui/main_menu.rs` |
+| 左侧导航 / 侧边栏 | `shell.sidebar` | `src/ui/sidebar.rs` |
+| 工作区 | `shell.workspace` | `src/ui/workspace.rs` |
+| 状态栏 | `shell.status_bar` | `src/ui/status_bar.rs` |
+| 概览页 / 首页 | `page.dashboard` | `src/pages/dashboard.rs` |
+| 代理 | `page.proxy` | `src/pages/proxy.rs` |
+| 订阅 | `page.subscriptions` | `src/pages/subscriptions/mod.rs` |
+| 节点 | `page.nodes` | `src/pages/nodes.rs` |
+| 分流策略 / 策略组 / 路由规则 / 出口分组 / 策略视图 | `page.policy_groups` | `src/pages/policy_groups/mod.rs` |
+| 连接 | `page.connections` | `src/pages/connections.rs` |
+| 日志 | `page.logs` | `src/pages/logs.rs` |
+| 测试 | `page.tests` | `src/pages/tests.rs` |
+| 程序配置 | `page.settings` | `src/pages/settings/mod.rs`, `src/pages/settings/application_settings.rs` |
+| 规则配置 | `page.rules` | `src/pages/settings/rules.rs` |
+| 内核管理 | `page.core` | `src/pages/settings/core.rs` |
+| Mihomo 配置 / 全局设置 | `page.mihomo` | `src/pages/settings/global_settings.rs` |
+| 关于 | `page.about` | `src/pages/about.rs` |
+| 初始化页 / 核心下载 | `page.initialization` | `src/pages/initialization.rs` |
+| 项目管理页面 | `page.projects` | `src/pages/projects.rs` |
+| 任务中心 | `page.tasks` | `src/pages/tasks.rs` |
+
+See `docs/ui-map.md`, `docs/architecture.md`, and `AGENTS.md`.
+
+## Agent workflow
+
+For non-trivial tasks, agents must follow **规划 → 设计 → 编码 → 测试 → 文档**. See `AGENTS.md` and `docs/agent-workflow.md`.
+
+## Repository
+
+The project is a Git repository on the `main` branch. Build output (`target/`, `dist/`), runtime data (`core/`, `subscribes/`, `*.sqlite3`) and editor directories are ignored; `.gitattributes` keeps text files at LF in the repository and marks the binary ones.
+
+Commits made by an agent use the subject `<type>(<scope>): <subject>`, add a line to the `Unreleased` section of `CHANGELOG.md`, and carry the trailer `Co-Authored-By: Claude Code <noreply@anthropic.com>`. That trailer is what tells an agent commit apart from a commit written by a person. The `commit-msg` hook in `.githooks/` checks the subject format and the staged changelog for commits that carry the trailer; commits without it are not checked.
+
+The hooks are enabled by repository-local configuration. In a fresh clone, run:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+See `CONTRIBUTING.md` for the types and scopes in use.
+
+
+## Introducing a new technology
+
+Before adding or replacing a framework, runtime, database, UI library, build tool, or test tool, follow [`docs/technology/README.md`](docs/technology/README.md) and complete [`docs/technology/technology-change-checklist.md`](docs/technology/technology-change-checklist.md). Keep [`docs/technology/stack.md`](docs/technology/stack.md) current.

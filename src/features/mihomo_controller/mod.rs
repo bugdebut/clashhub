@@ -1,0 +1,1394 @@
+//! Client for the mihomo external controller, used for per-node speed tests.
+//!
+//! Calls `GET /proxies/{name}/delay`. The controller address and secret come from
+//! `runtime.yaml`, the file the core was started with, so the client follows the
+//! user's settings. See <https://wiki.metacubex.one/api/#proxiesproxies_namedelay>.
+//!
+//! The core also listens on a local socket: a Unix domain socket on macOS and
+//! Linux, a named pipe on Windows. The client speaks HTTP over that socket, so
+//! the interface works without opening a network port.
+
+use std::{path::Path, time::Duration};
+
+use reqwest::{blocking::Client, StatusCode, Url};
+use serde::Deserialize;
+use serde_yaml::Value;
+
+/// Default timeout passed to the controller; mihomo reports a timeout as a failed test.
+pub const TEST_TIMEOUT_MS: u64 = 5000;
+/// Extra time the HTTP client waits beyond the test timeout, so mihomo's own timeout
+/// answers first.
+const HTTP_MARGIN: Duration = Duration::from_millis(2000);
+
+/// Where the controller listens and how to authenticate to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Controller {
+    /// Base URL such as `http://127.0.0.1:9090/`.
+    pub base: Url,
+    /// Bearer secret; empty means the controller needs no authentication.
+    pub secret: String,
+    /// The local socket the core listens on, when it has one.
+    pub local: Option<LocalEndpoint>,
+}
+
+/// The local endpoint the core's interface listens on.
+///
+/// Both kinds are always compiled, so the code of the platform that is not
+/// built here is still type checked.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalEndpoint {
+    /// A Unix domain socket.
+    Unix(String),
+    /// A Windows named pipe.
+    Pipe(String),
+}
+
+impl LocalEndpoint {
+    /// The endpoint as it is written in the runtime configuration.
+    #[allow(unused_variables)]
+    pub fn from_settings(unix: Option<&str>, pipe: Option<&str>) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            pipe.filter(|path| !path.trim().is_empty())
+                .map(|path| Self::Pipe(path.trim().to_string()))
+        }
+        #[cfg(not(windows))]
+        {
+            unix.filter(|path| !path.trim().is_empty())
+                .map(|path| Self::Unix(path.trim().to_string()))
+        }
+    }
+}
+
+/// Why a speed test did not produce a delay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DelayError {
+    /// Nothing answered at the controller address, usually because the core is stopped.
+    CoreNotRunning,
+    /// The controller rejected the secret.
+    Unauthorized,
+    /// The controller does not know this node name.
+    NodeNotFound,
+    /// The controller does not know this proxy provider.
+    ProviderNotFound,
+    /// The test ran but the node did not respond in time.
+    Timeout,
+    /// The core ran the test and it failed: the node could not reach the test URL.
+    /// The detail is what the core reported, when it reported anything useful.
+    TestFailed(String),
+    /// The core refused the request parameters, e.g. a timeout it cannot parse.
+    BadRequest(String),
+    /// The controller answered with another error status.
+    Status(u16),
+    /// The response was not the documented `{"delay": N}` shape.
+    BadResponse(String),
+    /// The node answered with a delay of zero, which mihomo uses for "unreachable".
+    Unreachable,
+}
+
+impl DelayError {
+    /// The message shown on hover, in Chinese like the rest of the page.
+    pub fn message(&self) -> String {
+        match self {
+            Self::CoreNotRunning => "核心未运行，请先启动核心".to_string(),
+            Self::Unauthorized => "controller 密钥不正确".to_string(),
+            Self::NodeNotFound => "核心中没有该节点，可能需要重新生成运行时配置".to_string(),
+            Self::ProviderNotFound => "内核中没有该代理合集，请重启内核后重试".to_string(),
+            Self::Timeout => "测试超时".to_string(),
+            Self::TestFailed(detail) => {
+                let detail = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{detail}）")
+                };
+                format!(
+                    "内核测速失败：内核无法通过该节点访问测试 URL{detail}。若所有节点都失败，请检查测速 URL 与内核配置中的 interface-name"
+                )
+            }
+            Self::BadRequest(detail) => {
+                let detail = if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{detail}）")
+                };
+                format!("内核拒绝了测速参数{detail}。请检查测速超时（1000–32767 ms）与测试 URL")
+            }
+            Self::Status(code) => format!("controller 返回 HTTP {code}"),
+            Self::BadResponse(detail) => format!("无法解析核心响应：{detail}"),
+            Self::Unreachable => "节点不可达".to_string(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DelayBody {
+    delay: u64,
+}
+
+/// Reads the controller address and secret from `runtime.yaml`.
+///
+/// The address defaults to `127.0.0.1:9090`, mihomo's own default. A wildcard
+/// listen address (`0.0.0.0` or `::`) is reached through loopback instead.
+pub fn read_controller(path: &Path) -> Result<Controller, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("无法读取运行时配置：{error}"))?;
+    controller_from_str(&text)
+}
+
+pub fn controller_from_str(text: &str) -> Result<Controller, String> {
+    let document: Value =
+        serde_yaml::from_str(text).map_err(|error| format!("运行时配置无法解析：{error}"))?;
+    let address = match document.get("external-controller") {
+        None | Some(Value::Null) => "127.0.0.1:9090".to_string(),
+        Some(Value::String(address)) if !address.trim().is_empty() => address.trim().to_string(),
+        Some(_) => return Err("external-controller 不是有效的地址".to_string()),
+    };
+    let secret = match document.get("secret") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(secret)) => secret.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(_) => return Err("secret 不是字符串".to_string()),
+    };
+    let text_of = |key: &str| match document.get(key) {
+        Some(Value::String(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let local = LocalEndpoint::from_settings(
+        text_of("external-controller-unix").as_deref(),
+        text_of("external-controller-pipe").as_deref(),
+    );
+    Ok(Controller {
+        base: base_url(&address)?,
+        secret,
+        local,
+    })
+}
+
+fn base_url(address: &str) -> Result<Url, String> {
+    let address = address.replace("0.0.0.0:", "127.0.0.1:");
+    let address = if let Some(port) = address.strip_prefix("[::]:") {
+        format!("127.0.0.1:{port}")
+    } else {
+        address
+    };
+    let address = if address.starts_with("http://") || address.starts_with("https://") {
+        address
+    } else {
+        format!("http://{address}")
+    };
+    let mut url =
+        Url::parse(&address).map_err(|error| format!("external-controller 地址无效：{error}"))?;
+    url.set_path("/");
+    Ok(url)
+}
+
+/// Percent-encodes `text` the way the WHATWG `encodeURIComponent` does: every byte
+/// except `A-Z a-z 0-9` and `- _ . ! ~ * ' ( )` becomes `%XX` in UTF-8.
+///
+/// The `url` crate's path encoder keeps `=`, `&`, `+` and others that are not safe
+/// inside one segment, so segments are encoded here instead and passed through
+/// unchanged.
+pub fn encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The request URL for one node's delay test.
+///
+/// The node name is one path segment, encoded with [`encode_uri_component`]. A name
+/// of `.` or `..` is refused: the WHATWG URL parser treats those as path navigation
+/// even when encoded, so they cannot name a node in a URL.
+pub fn delay_url(
+    controller: &Controller,
+    node: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<Url, String> {
+    if node == "." || node == ".." {
+        return Err(format!("节点名称无法用于接口请求：{node}"));
+    }
+    let mut url = controller.base.clone();
+    url.set_path(&format!("/proxies/{}/delay", encode_uri_component(node)));
+    set_test_query(&mut url, test_url, timeout_ms);
+    Ok(url)
+}
+
+/// The request URL for one node of a proxy provider.
+///
+/// The core keeps the nodes of a provider out of its proxy list, so they are
+/// addressed through the provider they belong to.
+pub fn provider_delay_url(
+    controller: &Controller,
+    provider: &str,
+    node: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<Url, String> {
+    if node == "." || node == ".." {
+        return Err(format!("节点名称无法用于接口请求：{node}"));
+    }
+    let mut url = controller.base.clone();
+    url.set_path(&format!(
+        "/providers/proxies/{}/{}/healthcheck",
+        encode_uri_component(provider),
+        encode_uri_component(node)
+    ));
+    set_test_query(&mut url, test_url, timeout_ms);
+    Ok(url)
+}
+
+/// Adds the test URL and the timeout to a delay request.
+fn set_test_query(url: &mut Url, test_url: &str, timeout_ms: u64) {
+    let query = format!(
+        "url={}&timeout={timeout_ms}",
+        encode_uri_component(test_url)
+    );
+    url.set_query(Some(&query));
+}
+
+/// Turns the controller's status and body into a delay, or the reason it failed.
+pub fn parse_delay(status: StatusCode, body: &str) -> Result<u64, DelayError> {
+    match status.as_u16() {
+        200..=299 => {}
+        400 => return Err(DelayError::BadRequest(core_message(body))),
+        401 | 403 => return Err(DelayError::Unauthorized),
+        404 => return Err(DelayError::NodeNotFound),
+        503 => return Err(DelayError::TestFailed(core_message(body))),
+        504 => return Err(DelayError::Timeout),
+        code => return Err(DelayError::Status(code)),
+    }
+    let parsed: DelayBody =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    if parsed.delay == 0 {
+        return Err(DelayError::Unreachable);
+    }
+    Ok(parsed.delay)
+}
+
+/// The core's own error text, taken from its `{"message": "..."}` body.
+///
+/// The core's generic wording for a failed delay test says nothing the app does
+/// not already say, so it is dropped instead of repeated.
+fn core_message(body: &str) -> String {
+    const GENERIC: &str = "An error occurred in the delay test";
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(body)
+    else {
+        return String::new();
+    };
+    let Some(message) = fields.get("message").and_then(serde_json::Value::as_str) else {
+        return String::new();
+    };
+    let message = message.trim();
+    if message.is_empty() || message == GENERIC {
+        return String::new();
+    }
+    message.to_string()
+}
+
+/// One proxy entry's measured history, as mihomo reports it.
+#[derive(Deserialize)]
+struct HistoryEntry {
+    delay: u64,
+}
+
+/// One proxy inside a provider, with the delay the core measured last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderProxy {
+    /// The name the core knows the proxy by.
+    pub name: String,
+    /// Protocol type as mihomo reports it, e.g. `Vless`.
+    pub kind: String,
+    /// The last measured delay in ms, when the core has one.
+    pub delay: Option<u64>,
+    /// Whether the core considers the proxy alive.
+    pub alive: bool,
+    /// Whether the proxy can carry UDP traffic.
+    pub udp: bool,
+    /// Whether the proxy can carry XUDP traffic.
+    pub xudp: bool,
+}
+
+/// One proxy provider of the running core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreProvider {
+    /// The provider name, which is the subscription name.
+    pub name: String,
+    /// The proxies the provider holds.
+    pub proxies: Vec<ProviderProxy>,
+}
+
+#[derive(Deserialize)]
+struct ProvidersBody {
+    providers: std::collections::BTreeMap<String, ProviderBody>,
+}
+
+#[derive(Deserialize)]
+struct ProviderBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    proxies: Vec<ProviderProxyBody>,
+}
+
+impl ProviderBody {
+    /// The provider this body describes.
+    fn into_provider(self) -> CoreProvider {
+        CoreProvider {
+            name: self.name,
+            proxies: self
+                .proxies
+                .into_iter()
+                .map(|proxy| ProviderProxy {
+                    name: proxy.name,
+                    kind: proxy.kind,
+                    delay: proxy
+                        .history
+                        .last()
+                        .map(|history| history.delay)
+                        .filter(|delay| *delay > 0),
+                    alive: proxy.alive.unwrap_or(true),
+                    udp: proxy.udp,
+                    xudp: proxy.xudp,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ProviderProxyBody {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
+    #[serde(default)]
+    alive: Option<bool>,
+    /// Whether the proxy can carry UDP traffic.
+    #[serde(default)]
+    udp: bool,
+    /// Whether the proxy can carry XUDP traffic.
+    #[serde(default)]
+    xudp: bool,
+}
+
+/// Parses the body of `GET /providers/proxies`. A body that is not the documented
+/// `{"providers": {...}}` shape is an error, never an empty list.
+pub fn parse_providers(body: &str) -> Result<Vec<CoreProvider>, DelayError> {
+    let parsed: ProvidersBody =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(parsed
+        .providers
+        .into_iter()
+        .map(|(key, provider)| {
+            let mut provider = provider.into_provider();
+            if provider.name.is_empty() {
+                provider.name = key;
+            }
+            provider
+        })
+        .collect())
+}
+
+/// Lists the proxy providers of the running core.
+/// Blocking; call it off the UI thread.
+pub fn fetch_providers(controller: &Controller) -> Result<Vec<CoreProvider>, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path("/providers/proxies");
+    let body = get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )?;
+    parse_providers(&body)
+}
+
+/// One proxy of the core, as `GET /proxies` describes it.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ProxyBody {
+    /// The member the proxy points at, when it is a group.
+    #[serde(default)]
+    now: Option<String>,
+}
+
+/// The member every group points at.
+///
+/// The core answers `GET /proxies` with every proxy it knows. A group (a
+/// `Selector`) says which of its members it has picked, and that is what this
+/// reads.
+pub type Selections = std::collections::HashMap<String, String>;
+
+/// Parses the body of `GET /proxies`.
+///
+/// The core answers with the proxies under a `proxies` key; a plain map of
+/// proxies is read as well. Only the groups are of interest, so the proxies
+/// that point at nothing (a node) are left out.
+pub fn parse_selections(body: &str) -> Result<Selections, DelayError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    let map = match value.get("proxies") {
+        Some(inner) => inner.clone(),
+        None => value,
+    };
+    let proxies: std::collections::HashMap<String, ProxyBody> =
+        serde_json::from_value(map).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(proxies
+        .into_iter()
+        .filter_map(|(name, proxy)| proxy.now.map(|now| (name, now)))
+        .collect())
+}
+
+/// Reads the member every group of the running core points at.
+/// Blocking; call it off the UI thread.
+pub fn fetch_selections(controller: &Controller) -> Result<Selections, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path("/proxies");
+    let body = get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )?;
+    parse_selections(&body)
+}
+
+/// Reads one proxy provider and the proxies it holds.
+///
+/// The core registers every proxy group as a provider of its own, so this also
+/// reads the members of a proxy group.
+pub fn fetch_provider(controller: &Controller, name: &str) -> Result<CoreProvider, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path(&format!(
+        "/providers/proxies/{}",
+        encode_uri_component(name)
+    ));
+    let body = get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )?;
+    parse_provider(&body)
+}
+
+/// Parses the body of `GET /providers/proxies/{name}`.
+pub fn parse_provider(body: &str) -> Result<CoreProvider, DelayError> {
+    let provider: ProviderBody =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(CoreProvider {
+        name: if provider.name.is_empty() {
+            String::new()
+        } else {
+            provider.name
+        },
+        proxies: provider
+            .proxies
+            .into_iter()
+            .map(|proxy| ProviderProxy {
+                name: proxy.name,
+                kind: proxy.kind,
+                delay: proxy
+                    .history
+                    .last()
+                    .map(|history| history.delay)
+                    .filter(|delay| *delay > 0),
+                alive: proxy.alive.unwrap_or(true),
+                udp: proxy.udp,
+                xudp: proxy.xudp,
+            })
+            .collect(),
+    })
+}
+
+/// Asks the core to test every proxy of one provider.
+///
+/// The core answers when the test is done, so the request needs a timeout that
+/// covers the whole group: it tests ten proxies at a time, each of which may
+/// take the provider's health-check timeout. Blocking; call it off the UI thread.
+pub fn healthcheck_provider(
+    controller: &Controller,
+    provider: &str,
+    request_timeout: Duration,
+) -> Result<(), DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path(&format!(
+        "/providers/proxies/{}/healthcheck",
+        encode_uri_component(provider)
+    ));
+    get(controller, url, request_timeout)
+        .map(|_| ())
+        .map_err(|error| match error {
+            DelayError::NodeNotFound => DelayError::ProviderNotFound,
+            other => other,
+        })
+}
+
+/// Sends a GET request and returns the body when the core answers with success.
+///
+/// The local socket is tried first: it is the channel the core listens on by
+/// default and it needs no network port. The network address is the fallback
+/// for a core that was started without the socket.
+fn get(controller: &Controller, url: Url, timeout: Duration) -> Result<String, DelayError> {
+    if let Some(local) = &controller.local {
+        // The socket is not there; the network address may still work.
+        if let Ok((status, body)) = request_over_local(local, &url, &controller.secret, timeout) {
+            return match status {
+                200..=299 => Ok(body),
+                401 | 403 => Err(DelayError::Unauthorized),
+                404 => Err(DelayError::NodeNotFound),
+                code => Err(DelayError::Status(code)),
+            };
+        }
+    }
+    let client = Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    let mut request = client.get(url);
+    if !controller.secret.is_empty() {
+        request = request.bearer_auth(&controller.secret);
+    }
+    let response = request.send().map_err(send_error)?;
+    let status = response.status();
+    let body = response
+        .text()
+        .map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    match status.as_u16() {
+        200..=299 => Ok(body),
+        401 | 403 => Err(DelayError::Unauthorized),
+        404 => Err(DelayError::NodeNotFound),
+        code => Err(DelayError::Status(code)),
+    }
+}
+
+/// The HTTP request that is sent over the local socket.
+///
+/// It is a plain HTTP/1.1 GET with `Connection: close`, so the core closes the
+/// connection when the answer is written and the response can be read to the
+/// end.
+fn local_request(url: &Url, secret: &str) -> String {
+    let mut target = url.path().to_string();
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nConnection: close\r\n{}\r\n",
+        if secret.is_empty() {
+            String::new()
+        } else {
+            format!("Authorization: Bearer {secret}\r\n")
+        }
+    )
+}
+
+/// Sends an HTTP request over the local socket and reads the answer.
+fn request_over_local(
+    endpoint: &LocalEndpoint,
+    url: &Url,
+    secret: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let request = local_request(url, secret);
+    let response = match endpoint {
+        LocalEndpoint::Unix(path) => {
+            use std::io::{Read, Write};
+            let mut stream = std::os::unix::net::UnixStream::connect(path)
+                .map_err(|error| format!("无法连接本地套接字：{error}"))?;
+            stream
+                .set_read_timeout(Some(timeout))
+                .map_err(|error| error.to_string())?;
+            stream
+                .set_write_timeout(Some(timeout))
+                .map_err(|error| error.to_string())?;
+            stream
+                .write_all(request.as_bytes())
+                .map_err(|error| format!("发送请求失败：{error}"))?;
+            let mut buffer = Vec::new();
+            stream
+                .read_to_end(&mut buffer)
+                .map_err(|error| format!("读取响应失败：{error}"))?;
+            buffer
+        }
+        LocalEndpoint::Pipe(path) => {
+            use std::io::{Read, Write};
+            let mut pipe = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(|error| format!("无法连接本地管道：{error}"))?;
+            pipe.write_all(request.as_bytes())
+                .map_err(|error| format!("发送请求失败：{error}"))?;
+            pipe.flush().map_err(|error| error.to_string())?;
+            let mut buffer = Vec::new();
+            pipe.read_to_end(&mut buffer)
+                .map_err(|error| format!("读取响应失败：{error}"))?;
+            buffer
+        }
+    };
+    parse_http_response(&response)
+}
+
+/// Reads the status code and the body of an HTTP response.
+fn parse_http_response(response: &[u8]) -> Result<(u16, String), String> {
+    let text = String::from_utf8_lossy(response);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "核心响应格式无效".to_string())?;
+    let status_line = head.lines().next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "核心响应格式无效".to_string())?;
+    let body = if head.to_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(body)
+    } else {
+        body.to_string()
+    };
+    Ok((status, body))
+}
+
+/// Decodes a chunked response body.
+fn decode_chunked(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some((size, tail)) = rest.split_once("\r\n") {
+        let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+        if size == 0 {
+            break;
+        }
+        if tail.len() < size {
+            out.push_str(tail);
+            break;
+        }
+        out.push_str(&tail[..size]);
+        rest = tail[size..].trim_start_matches("\r\n");
+    }
+    out
+}
+
+fn send_error(error: reqwest::Error) -> DelayError {
+    if error.is_timeout() {
+        DelayError::Timeout
+    } else if error.is_connect() {
+        DelayError::CoreNotRunning
+    } else {
+        DelayError::BadResponse(error.to_string())
+    }
+}
+
+/// Tests one node through the running core, with the given test URL and timeout
+/// (ms). Blocking; call it off the UI thread.
+///
+/// `provider` is the proxy provider the node belongs to, when it has one. The
+/// core keeps the nodes of a provider out of its proxy list, so those nodes are
+/// addressed through the provider.
+pub fn test_node_delay(
+    controller: &Controller,
+    provider: Option<&str>,
+    node: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<u64, DelayError> {
+    let url = match provider {
+        Some(provider) => provider_delay_url(controller, provider, node, test_url, timeout_ms),
+        None => delay_url(controller, node, test_url, timeout_ms),
+    }
+    .map_err(DelayError::BadResponse)?;
+    let client = Client::builder()
+        .timeout(Duration::from_millis(timeout_ms) + HTTP_MARGIN)
+        .build()
+        .map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    let mut request = client.get(url);
+    if !controller.secret.is_empty() {
+        request = request.bearer_auth(&controller.secret);
+    }
+    let response = request.send().map_err(send_error)?;
+    let status = response.status();
+    let body = response
+        .text()
+        .map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    parse_delay(status, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// The shipped default test URL, as in `src/config/default.yaml`.
+    const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+    fn controller(base: &str, secret: &str) -> Controller {
+        Controller {
+            base: Url::parse(base).unwrap(),
+            secret: secret.to_string(),
+            local: None,
+        }
+    }
+
+    #[test]
+    fn the_member_every_group_points_at_is_read() {
+        let body = r#"{"proxies":{
+            "AI": {"type":"URLTest","now":"HK 01"},
+            "HK 01": {"type":"Vless"},
+            "DIRECT": {"type":"Direct"}
+        }}"#;
+        let selections = parse_selections(body).unwrap();
+        assert_eq!(selections.get("AI"), Some(&"HK 01".to_string()));
+        // A node points at nothing, so it is not a group.
+        assert_eq!(selections.len(), 1);
+    }
+
+    #[test]
+    fn a_plain_map_of_proxies_is_read_as_well() {
+        let body = r#"{"媒体": {"type":"Selector","now":"HK香港"}}"#;
+        let selections = parse_selections(body).unwrap();
+        assert_eq!(selections.get("媒体"), Some(&"HK香港".to_string()));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_map_of_proxies_is_an_error() {
+        assert!(parse_selections("not json").is_err());
+        assert!(parse_selections("[1, 2, 3]").is_err());
+    }
+
+    #[test]
+    fn controller_defaults_to_mihomo_address_without_secret() {
+        let parsed = controller_from_str("mode: rule\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
+        assert_eq!(parsed.secret, "");
+    }
+
+    #[test]
+    fn controller_reads_address_and_secret() {
+        let parsed =
+            controller_from_str("external-controller: 127.0.0.1:19090\nsecret: token\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:19090/");
+        assert_eq!(parsed.secret, "token");
+    }
+
+    #[test]
+    fn wildcard_listen_address_is_reached_through_loopback() {
+        assert_eq!(
+            controller_from_str("external-controller: 0.0.0.0:9090\n")
+                .unwrap()
+                .base
+                .as_str(),
+            "http://127.0.0.1:9090/"
+        );
+        assert_eq!(
+            controller_from_str("external-controller: \"[::]:9090\"\n")
+                .unwrap()
+                .base
+                .as_str(),
+            "http://127.0.0.1:9090/"
+        );
+    }
+
+    #[test]
+    fn invalid_controller_fields_are_errors_not_guesses() {
+        assert!(controller_from_str("external-controller: [1, 2]\n").is_err());
+        assert!(controller_from_str("external-controller: \"not a url at all\"\n").is_err());
+        assert!(controller_from_str("secret: [a]\n").is_err());
+    }
+
+    #[test]
+    fn numeric_secret_is_read_as_text() {
+        assert_eq!(
+            controller_from_str("secret: 12345\n").unwrap().secret,
+            "12345"
+        );
+    }
+
+    /// Expected paths and queries, generated by Node's WHATWG `URL` and
+    /// `encodeURIComponent` (Node 22). These are the reference for the rules above.
+    #[test]
+    fn matches_the_whatwg_reference_output() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let cases = [
+            (
+                "白月光 HK/01 #2",
+                "/proxies/%E7%99%BD%E6%9C%88%E5%85%89%20HK%2F01%20%232/delay",
+            ),
+            ("a?b=c&d", "/proxies/a%3Fb%3Dc%26d/delay"),
+            ("100% sure", "/proxies/100%25%20sure/delay"),
+            ("a+b", "/proxies/a%2Bb/delay"),
+            ("a.b/..", "/proxies/a.b%2F../delay"),
+            ("...", "/proxies/.../delay"),
+            ("香港 01", "/proxies/%E9%A6%99%E6%B8%AF%2001/delay"),
+        ];
+        for (name, expected) in cases {
+            let url = delay_url(&base, name, DEFAULT_TEST_URL, TEST_TIMEOUT_MS).unwrap();
+            assert_eq!(url.path(), expected, "node {name:?}");
+        }
+    }
+
+    #[test]
+    fn query_matches_the_whatwg_reference_output() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let url = delay_url(
+            &base,
+            "x",
+            "https://www.gstatic.com/generate_204?a=1&b=2",
+            TEST_TIMEOUT_MS,
+        )
+        .unwrap();
+        assert_eq!(
+            url.query(),
+            Some("url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204%3Fa%3D1%26b%3D2&timeout=5000")
+        );
+    }
+
+    #[test]
+    fn encode_uri_component_leaves_the_same_bytes_raw_as_the_reference() {
+        let raw: String = (0u8..128)
+            .map(char::from)
+            .filter(|c| encode_uri_component(&c.to_string()) == c.to_string())
+            .collect();
+        assert_eq!(
+            raw,
+            "!'()*-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"
+        );
+    }
+
+    #[test]
+    fn dot_and_dot_dot_names_are_refused_not_sent_to_the_wrong_path() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        assert!(delay_url(&base, ".", DEFAULT_TEST_URL, TEST_TIMEOUT_MS).is_err());
+        assert!(delay_url(&base, "..", DEFAULT_TEST_URL, TEST_TIMEOUT_MS).is_err());
+    }
+
+    #[test]
+    fn node_name_is_one_encoded_path_segment() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let name = "白月光 HK/01 #2";
+        let url = delay_url(&base, name, DEFAULT_TEST_URL, TEST_TIMEOUT_MS).unwrap();
+        let segments: Vec<String> = url.path_segments().unwrap().map(str::to_string).collect();
+        assert_eq!(
+            segments.len(),
+            3,
+            "a slash in the name must not add a segment"
+        );
+        assert_eq!(segments[0], "proxies");
+        assert_eq!(segments[2], "delay");
+        assert_eq!(percent_decode(&segments[1]), name);
+    }
+
+    #[test]
+    fn delay_query_carries_test_url_and_timeout() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let url = delay_url(&base, "node", "https://example.com/204", TEST_TIMEOUT_MS).unwrap();
+        let query: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        assert_eq!(
+            query,
+            [
+                ("url".to_string(), "https://example.com/204".to_string()),
+                ("timeout".to_string(), "5000".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_providers_with_latest_history_delay() {
+        let body = r#"{"providers": {
+            "白月光": {
+                "name": "白月光", "type": "Proxy", "vehicleType": "Inline", "testUrl": "https://example.com/204",
+                "proxies": [
+                    {"name": "HK 01", "type": "Vless", "alive": true, "history": [{"time": "t1", "delay": 80}, {"time": "t2", "delay": 95}]},
+                    {"name": "HK 02", "type": "Shadowsocks", "alive": true, "history": []},
+                    {"name": "HK 03", "type": "Vless", "alive": false, "history": [{"time": "t3", "delay": 0}]}
+                ]
+            },
+            "default": {"name": "default", "type": "Proxy", "vehicleType": "Compatible", "proxies": []}
+        }}"#;
+        let mut providers = parse_providers(body).unwrap();
+        providers.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].name, "default");
+        let group = providers
+            .iter()
+            .find(|provider| provider.name == "白月光")
+            .unwrap();
+        assert_eq!(group.proxies.len(), 3);
+        assert_eq!(group.proxies[0].name, "HK 01");
+        assert_eq!(group.proxies[0].kind, "Vless");
+        assert_eq!(group.proxies[0].delay, Some(95));
+        assert_eq!(
+            group.proxies[1].delay, None,
+            "empty history means not tested"
+        );
+        assert!(group.proxies[1].alive);
+        assert_eq!(group.proxies[2].delay, None);
+        assert!(!group.proxies[2].alive);
+    }
+
+    #[test]
+    fn the_capabilities_of_a_node_are_read() {
+        let body = r#"{"providers": {
+            "白月光": {
+                "name": "白月光", "type": "Proxy", "vehicleType": "Inline",
+                "proxies": [
+                    {"name": "HK 01", "type": "Vless", "udp": true, "xudp": true},
+                    {"name": "HK 02", "type": "Vmess"}
+                ]
+            }
+        }}"#;
+        let providers = parse_providers(body).unwrap();
+        let group = &providers[0];
+        assert!(group.proxies[0].udp);
+        assert!(group.proxies[0].xudp);
+        assert!(
+            !group.proxies[1].udp && !group.proxies[1].xudp,
+            "a core that does not report the fields means no capability"
+        );
+    }
+
+    #[test]
+    fn a_provider_without_a_name_falls_back_to_its_key() {
+        let body = r#"{"providers": {"白月光": {"proxies": []}}}"#;
+        let providers = parse_providers(body).unwrap();
+        assert_eq!(providers[0].name, "白月光");
+    }
+
+    #[test]
+    fn empty_providers_object_is_an_empty_list_not_an_error() {
+        assert_eq!(parse_providers(r#"{"providers": {}}"#), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn providers_body_of_the_wrong_shape_is_an_error() {
+        assert!(matches!(
+            parse_providers("{}"),
+            Err(DelayError::BadResponse(_))
+        ));
+        assert!(matches!(
+            parse_providers(r#"{"providers": []}"#),
+            Err(DelayError::BadResponse(_))
+        ));
+    }
+
+    #[test]
+    fn healthcheck_asks_the_core_to_test_one_provider() {
+        let (port, requests) = serve_once("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        assert_eq!(
+            healthcheck_provider(&base, "白月光", Duration::from_secs(30)),
+            Ok(())
+        );
+        let request = requests.recv().unwrap();
+        let line = request.lines().next().unwrap();
+        assert_eq!(
+            line,
+            "GET /providers/proxies/%E7%99%BD%E6%9C%88%E5%85%89/healthcheck HTTP/1.1"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn healthcheck_with_no_core_reports_core_not_running() {
+        let port = closed_port();
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
+            Err(DelayError::CoreNotRunning)
+        );
+    }
+
+    #[test]
+    fn healthcheck_of_an_unknown_provider_reports_the_provider() {
+        let (port, _requests) = serve_once("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
+            Err(DelayError::ProviderNotFound)
+        );
+    }
+
+    #[test]
+    fn the_local_endpoint_is_read_from_the_runtime_configuration() {
+        let parsed = controller_from_str(
+            "external-controller: 127.0.0.1:9091\nexternal-controller-unix: /tmp/mihomo.sock\n",
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        assert_eq!(
+            parsed.local,
+            Some(LocalEndpoint::Unix("/tmp/mihomo.sock".to_string()))
+        );
+        #[cfg(windows)]
+        assert!(parsed.local.is_none(), "windows uses the named pipe");
+    }
+
+    #[test]
+    fn a_runtime_configuration_without_a_socket_has_no_local_endpoint() {
+        let parsed = controller_from_str("external-controller: 127.0.0.1:9091\n").unwrap();
+        assert_eq!(parsed.local, None);
+    }
+
+    #[test]
+    fn an_http_response_is_read_into_its_status_and_body() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"delay\": 88}";
+        let (status, body) = parse_http_response(response).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "{\"delay\": 88}");
+    }
+
+    #[test]
+    fn a_chunked_response_is_decoded() {
+        let response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let (status, body) = parse_http_response(response).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "hello");
+    }
+
+    #[test]
+    fn a_response_without_a_status_line_is_an_error() {
+        assert!(parse_http_response(b"not http").is_err());
+        assert!(parse_http_response(b"HTTP/1.1\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn a_request_over_the_socket_carries_the_path_and_the_secret() {
+        let url =
+            Url::parse("http://127.0.0.1:9090/proxies/HK%2001/delay?url=x&timeout=5000").unwrap();
+        let request = local_request(&url, "s3cret");
+        assert!(request.starts_with("GET /proxies/HK%2001/delay?url=x&timeout=5000 HTTP/1.1\r\n"));
+        assert!(request.contains("Authorization: Bearer s3cret\r\n"));
+        assert!(request.contains("Connection: close\r\n"));
+        assert!(request.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn a_request_without_a_secret_has_no_authorization_header() {
+        let url = Url::parse("http://127.0.0.1:9090/version").unwrap();
+        let request = local_request(&url, "");
+        assert!(!request.contains("Authorization"));
+    }
+
+    #[test]
+    fn success_body_yields_the_delay() {
+        assert_eq!(parse_delay(StatusCode::OK, r#"{"delay": 120}"#), Ok(120));
+    }
+
+    #[test]
+    fn zero_delay_means_unreachable() {
+        assert_eq!(
+            parse_delay(StatusCode::OK, r#"{"delay": 0}"#),
+            Err(DelayError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn malformed_success_body_is_reported_not_guessed() {
+        assert!(matches!(
+            parse_delay(StatusCode::OK, "not json"),
+            Err(DelayError::BadResponse(_))
+        ));
+        assert!(matches!(
+            parse_delay(StatusCode::OK, r#"{"latency": 3}"#),
+            Err(DelayError::BadResponse(_))
+        ));
+    }
+
+    #[test]
+    fn error_statuses_map_to_specific_reasons() {
+        assert_eq!(
+            parse_delay(StatusCode::UNAUTHORIZED, ""),
+            Err(DelayError::Unauthorized)
+        );
+        assert_eq!(
+            parse_delay(StatusCode::FORBIDDEN, ""),
+            Err(DelayError::Unauthorized)
+        );
+        assert_eq!(
+            parse_delay(StatusCode::NOT_FOUND, ""),
+            Err(DelayError::NodeNotFound)
+        );
+        assert_eq!(
+            parse_delay(StatusCode::GATEWAY_TIMEOUT, ""),
+            Err(DelayError::Timeout)
+        );
+        assert_eq!(
+            parse_delay(StatusCode::INTERNAL_SERVER_ERROR, ""),
+            Err(DelayError::Status(500))
+        );
+    }
+
+    #[test]
+    fn a_provider_is_read_on_its_own() {
+        let body = r#"{"name":"HK香港","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"a","type":"Vless","alive":true,"history":[{"time":"t","delay":70}]}]}"#;
+        let provider = parse_provider(body).unwrap();
+        assert_eq!(provider.name, "HK香港");
+        assert_eq!(provider.proxies.len(), 1);
+        assert_eq!(provider.proxies[0].delay, Some(70));
+        assert!(provider.proxies[0].alive);
+    }
+
+    #[test]
+    fn a_provider_body_of_the_wrong_shape_is_an_error() {
+        assert!(matches!(
+            parse_provider("not json"),
+            Err(DelayError::BadResponse(_))
+        ));
+    }
+
+    #[test]
+    fn a_node_of_a_provider_is_addressed_through_the_provider() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let url = provider_delay_url(&base, "白月光", "HK 01", DEFAULT_TEST_URL, 5000).unwrap();
+        assert_eq!(
+            url.path(),
+            "/providers/proxies/%E7%99%BD%E6%9C%88%E5%85%89/HK%2001/healthcheck"
+        );
+        assert_eq!(
+            url.query(),
+            Some("url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000")
+        );
+    }
+
+    #[test]
+    fn a_node_of_a_provider_is_tested_through_the_provider() {
+        let (port, requests) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 88}",
+        );
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            test_node_delay(
+                &base,
+                Some("白月光"),
+                "HK 01",
+                DEFAULT_TEST_URL,
+                TEST_TIMEOUT_MS
+            ),
+            Ok(88)
+        );
+        let request = requests.recv().unwrap();
+        let line = request.lines().next().unwrap();
+        assert_eq!(
+            line,
+            "GET /providers/proxies/%E7%99%BD%E6%9C%88%E5%85%89/HK%2001/healthcheck?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn a_failed_test_is_reported_as_a_test_failure_not_a_status_code() {
+        let body = r#"{"message":"An error occurred in the delay test"}"#;
+        assert_eq!(
+            parse_delay(StatusCode::SERVICE_UNAVAILABLE, body),
+            Err(DelayError::TestFailed(String::new()))
+        );
+        let message = DelayError::TestFailed(String::new()).message();
+        assert!(message.contains("测试 URL"), "{message}");
+        assert!(message.contains("interface-name"), "{message}");
+        assert!(!message.contains("503"), "{message}");
+    }
+
+    #[test]
+    fn the_core_explanation_is_kept_when_it_says_something() {
+        let body = r#"{"message":"dial tcp: no such network interface"}"#;
+        assert_eq!(
+            parse_delay(StatusCode::SERVICE_UNAVAILABLE, body),
+            Err(DelayError::TestFailed(
+                "dial tcp: no such network interface".to_string()
+            ))
+        );
+        let message =
+            DelayError::TestFailed("dial tcp: no such network interface".to_string()).message();
+        assert!(message.contains("no such network interface"), "{message}");
+    }
+
+    #[test]
+    fn a_body_without_a_usable_message_is_not_shown() {
+        assert_eq!(
+            parse_delay(StatusCode::SERVICE_UNAVAILABLE, "not json"),
+            Err(DelayError::TestFailed(String::new()))
+        );
+        assert_eq!(
+            parse_delay(StatusCode::SERVICE_UNAVAILABLE, r#"{"message":""}"#),
+            Err(DelayError::TestFailed(String::new()))
+        );
+    }
+
+    #[test]
+    fn a_refused_request_is_reported_as_a_bad_request() {
+        assert_eq!(
+            parse_delay(StatusCode::BAD_REQUEST, ""),
+            Err(DelayError::BadRequest(String::new()))
+        );
+        let message = DelayError::BadRequest(String::new()).message();
+        assert!(message.contains("超时"), "{message}");
+    }
+
+    /// Decodes `%XX` escapes in a path segment, enough to check what was sent.
+    fn percent_decode(segment: &str) -> String {
+        let bytes = segment.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
+                out.push(u8::from_str_radix(hex, 16).unwrap());
+                index += 3;
+            } else {
+                out.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    /// A port that was free a moment ago. Nothing listens on it, so connecting fails.
+    fn closed_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn stopped_core_is_reported_as_core_not_running() {
+        let port = closed_port();
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            test_node_delay(&base, None, "node", DEFAULT_TEST_URL, TEST_TIMEOUT_MS),
+            Err(DelayError::CoreNotRunning)
+        );
+    }
+
+    /// Serves one canned HTTP response and returns the request line and auth header.
+    fn serve_once(response: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let length = stream.read(&mut buffer).unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buffer[..length]).into_owned());
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn sends_bearer_secret_and_reads_the_delay() {
+        let (port, requests) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 88}",
+        );
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        assert_eq!(
+            test_node_delay(&base, None, "HK 01", DEFAULT_TEST_URL, TEST_TIMEOUT_MS),
+            Ok(88)
+        );
+        let request = requests.recv().unwrap();
+        let line = request.lines().next().unwrap();
+        assert_eq!(
+            line,
+            "GET /proxies/HK%2001/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn fetch_providers_sends_the_secret_and_parses_the_list() {
+        let body = r#"{"providers":{"白月光":{"name":"白月光","type":"Proxy","vehicleType":"Inline","proxies":[{"name":"HK 01","type":"Vless","alive":true,"history":[{"time":"t","delay":66}]}]}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, requests) = serve_once(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        let providers = fetch_providers(&base).unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name, "白月光");
+        assert_eq!(providers[0].proxies[0].name, "HK 01");
+        assert_eq!(providers[0].proxies[0].delay, Some(66));
+        let request = requests.recv().unwrap();
+        assert!(
+            request.starts_with("GET /providers/proxies HTTP/1.1"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn fetch_providers_with_no_core_reports_core_not_running() {
+        let port = closed_port();
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(fetch_providers(&base), Err(DelayError::CoreNotRunning));
+    }
+
+    #[test]
+    fn sends_the_configured_test_url_and_timeout_on_the_wire() {
+        let (port, requests) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"delay\": 9}",
+        );
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            test_node_delay(&base, None, "HK 01", "http://example.com/204?x=a b", 3000),
+            Ok(9)
+        );
+        let request = requests.recv().unwrap();
+        let line = request.lines().next().unwrap();
+        assert_eq!(
+            line,
+            "GET /proxies/HK%2001/delay?url=http%3A%2F%2Fexample.com%2F204%3Fx%3Da%20b&timeout=3000 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn omits_authorization_when_no_secret_is_set() {
+        let (port, requests) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 12}",
+        );
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            test_node_delay(&base, None, "node", DEFAULT_TEST_URL, TEST_TIMEOUT_MS),
+            Ok(12)
+        );
+        let request = requests.recv().unwrap();
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization"),
+            "{request}"
+        );
+    }
+}

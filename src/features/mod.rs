@@ -1,0 +1,20 @@
+//! Reusable business capabilities used by pages.
+
+pub mod application_config;
+pub mod cleanip;
+pub mod color_schemes;
+pub mod config_support;
+pub mod core_check;
+pub mod core_manager;
+pub mod icons;
+pub mod logging;
+pub mod mihomo_config;
+pub mod mihomo_controller;
+pub mod node_groups;
+pub mod node_latency;
+pub mod policy_groups;
+pub mod policy_presets;
+pub mod routing_rules;
+pub mod runtime_config;
+pub mod subscription_manager;
+pub mod web_image;

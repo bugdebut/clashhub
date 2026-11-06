@@ -1,0 +1,93 @@
+# Architecture
+
+## Two-layer UI architecture
+
+```text
+main.rs
+└── app.rs                              App state: navigation, initialization, settings, background tasks
+    ├── ui/shell.rs                     Shared shell composition
+    │   ├── ui/main_menu.rs             Title bar and theme toggle
+    │   ├── ui/sidebar.rs               Hierarchical page navigation
+    │   ├── ui/workspace.rs             Full-size page host only
+    │   │   └── pages/mod.rs            Page enum and dispatch
+    │   │       ├── pages/dashboard.rs
+    │   │       ├── pages/initialization.rs
+    │   │       ├── pages/proxy.rs and other navigation pages
+    │   │       ├── pages/subscriptions/mod.rs    Subscription file manager
+    │   │       ├── pages/projects.rs and pages/tasks.rs (unlisted legacy pages)
+    │   │       ├── pages/settings/mod.rs            Program settings dispatcher
+    │   │       ├── pages/settings/application_settings.rs Application YAML settings form
+    │   │       ├── pages/settings/rules.rs          Rule settings
+    │   │       ├── pages/settings/core.rs           Core version management
+    │   │       ├── pages/settings/global_settings.rs YAML-driven Mihomo form
+    │   │       ├── pages/settings/release_modal.rs  Core release picker with Markdown notes
+    │   │       └── pages/settings/state.rs          Settings UI state
+    │   └── ui/status_bar.rs
+    └── features/
+         ├── application_config/          Application YAML defaults, overrides, and the color scheme
+         ├── color_schemes/               The color schemes GPUI Kit ships with (a light and a dark theme each), read from the bundled theme files
+         ├── config_support/              Shared YAML merge/diff/prune/atomic-write helpers
+         ├── core_manager/                Core installation, updates, update checks, geodata pre-download, and process control (PID record, start/stop, identity check)
+         ├── mihomo_config/               Flat Mihomo YAML schema, sparse persistence, and runtime merging
+         ├── runtime_config/              Builds runtime.yaml from custom config and the nodes in the database (one proxy provider per subscription, ADR 0018; local controller socket, ADR 0020; proxy groups from the node groups and the policy groups, ADR 0021 and ADR 0022)
+         ├── mihomo_controller/           Reads controller address/secret from runtime.yaml; talks HTTP over the local socket first (ADR 0020); node list via GET /providers/proxies; per-node speed test via /proxies/{name}/delay and group test via /providers/proxies/{name}/healthcheck (WHATWG encodeURIComponent rules, ADR 0015; 503/400 mapped to readable reasons, ADR 0017)
+         ├── node_latency/                The latency result shown on the node page (measurement is done by the core)
+         ├── node_groups/                 Exit groups: named groups of nodes chosen by conditions; the groups live in the database with the nodes and become proxy groups of the core (ADR 0021); the built-in 兜底 catches every node
+         ├── policy_groups/               Routing groups whose members are picked by hand (exit groups or single nodes); every group holds DIRECT and REJECT (ADR 0022)
+         ├── policy_presets/              Saved configurations of the policy: the plain YAML file format, the geo settings a configuration depends on, and the files in the policies folder
+         ├── routing_rules/               The rules that send the traffic they match to a policy group, in the mihomo rule format; the order is the priority (ADR 0023)
+         ├── core_check/                  Asks the core whether it accepts a runtime configuration, by writing it to a temporary file and running `mihomo -t` (ADR 0024)
+         └── subscription_manager/        Subscription download/validation plus the SQLite catalog (subscriptions, nodes, node groups, policy groups)
+```
+
+## Feature dependency direction
+
+```text
+mihomo_config ──► runtime_config ──► subscription_manager ──► config_support, core_manager
+app.rs ──────────► runtime_config
+```
+
+- `runtime_config` must not depend on `mihomo_config` or `app.rs`; it receives the custom config as a `serde_yaml::Value`.
+- `mihomo_config` calls `runtime_config::regenerate` after a successful save, so `runtime.yaml` follows `settings.yaml`.
+- `app.rs` calls the same entry point after subscription add, update, enable/disable, edit, and delete.
+- `core_manager/geodata.rs` has no GPUI or `App` dependency. `app.rs` runs it on the start worker before runtime generation and `mihomo -t`; a download failure stops the start, so the core never runs on partial data. The list holds the geo data and the mmdb databases the core reads, including `ASN.mmdb`, which the rules that match an IP by its autonomous system need (ADR 0025).
+- `core_manager/process.rs` has no GPUI or `App` dependency. `app.rs` owns `CoreRunState`, runs start/stop on background threads, and reports results back to the UI thread.
+- `pages/settings/core.rs` never touches processes directly; it calls `App` methods (`start_core`, `stop_core`, `restart_core`, `open_runtime_config`).
+- Navigation to `page.core` goes through `App::enter_page`, which refreshes the installed version and core state.
+- `features/node_groups` owns the exit group model, the condition evaluation and the validation; it depends on the node list type but not on the page. `pages/policy_groups/exits.rs` only presents it.
+- `features/policy_groups` owns the policy group model, the member expansion (which adds `DIRECT` and `REJECT`) and the validation.
+- `features/icons` owns the icon set (the 离歌 icon pack, two files read as one), the update of it from its source and the local cache of the icon pictures. The icons are remote images, and the desktop GPUI has no HTTP client, so the pictures are fetched by this feature and kept in the application data directory.
+- `features/routing_rules` owns the rule model, the rule types and the line the core reads. A rule points at a policy group by its id; `runtime_config` resolves the id to the name the core knows. The built-in exit group 兜底 is not stored, but it is a target the rules can point at, so `runtime_config` resolves its id too. The rule kinds are the ones mihomo reads in the simple `类型,内容,目标` form, grouped by what they match (ADR 0025).
+- `features/cleanip` owns the CleanIP report: it reads the report SVG of the site and the parts of it the overview page shows. `features/web_image` owns the pictures that come from the network: the desktop GPUI has no HTTP client, so they are fetched by the application and kept in the application data directory.
+- `features/core_check` owns the temporary configuration and the `mihomo -t` run. `runtime_config` builds the configuration the change would produce; the check asks the core whether it accepts it (ADR 0024). The exit groups, the policy groups and the routing rules all go through this check before they are saved. It reuses the strategy and parameter types of the exit groups, so both kinds of group behave the same in the core. `pages/policy_groups/` only presents it.
+- `runtime.yaml` is a derived file in the application data directory. Deleting it does not affect `settings.yaml`, `application.yaml`, or subscription data.
+- `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020).
+
+## Ownership
+
+- `main.rs`: startup, framework initialization, window creation.
+- `tray.rs`: the icon of the application (the Dock on macOS) and the menu bar / system tray icon, plus the window handle the tray reopens. The Dock icon of a bundled application comes from its `Info.plist`; the runtime setter only covers the bare executable (ADR 0026).
+- `build.rs`: embeds the icon of the executable into the binary on Windows only (ADR 0026).
+- `scripts/`: the packaging scripts. `build-macos-app.sh` writes `dist/Yanet-Clash.app`, which is the way to run the application without a terminal window (ADR 0026).
+- `app.rs`: app-level state, including current route/page, settings, subscription list state, and background task ownership.
+- `ui/shell.rs`: top-level layout and shell-region composition.
+- `ui/main_menu.rs`: top bar title and the light/dark button, which switches between the two themes of the current color scheme; page navigation belongs to the sidebar.
+- `ui/sidebar.rs`: hierarchical page navigation only.
+- `ui/workspace.rs`: full-size host for the selected page; no padding or page-specific business logic.
+- `pages/mod.rs`: page IDs, titles, and dispatch to page modules.
+- `pages/<page>.rs`: page-level presentation. Grow complex pages into `pages/<page>/mod.rs` plus local components/state/tests.
+- `pages/components/`: components more than one page uses, e.g. the node card the node page and the node group page share.
+- `pages/policy_groups/`: the 分流策略 page — `groups.rs` (policy groups), `rules.rs` (routing rules), `exits.rs` (exit groups) and `view.rs` (the sankey diagram of the whole policy).
+- `features/<feature>/`: reusable business capabilities/use cases that can be used by multiple pages.
+- `domain/`: stable business types and rules.
+- `infrastructure/`: persistence, filesystem, network, and external integrations.
+
+## Rules
+
+1. Each page has a stable ID, a source module, clear ownership, and tests.
+2. Shell regions and pages are different concepts. Never place a whole page implementation in `workspace.rs`.
+3. Navigation changes app-level page state; page content is rendered by the page dispatcher.
+4. Page-specific logic belongs to the page or a domain/feature module, not in the shell.
+5. When a page grows, use a directory: `src/pages/projects/{mod.rs, components/, state.rs, tests.rs}` (or equivalent Rust module layout).
+6. Prefer explicit data flow over hidden globals; avoid circular dependencies.
+7. Prefer documented GPUI Kit components for common controls.

@@ -1,0 +1,161 @@
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubscriptionUsage {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: Option<u64>,
+}
+
+impl SubscriptionUsage {
+    pub fn percent(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            ((self.upload.saturating_add(self.download) as f64 / self.total as f64) * 100.0)
+                .clamp(0.0, 100.0) as f32
+        }
+    }
+
+    pub fn expiring_soon(&self, now: u64) -> bool {
+        self.expire
+            .is_some_and(|expire| expire > now && expire.saturating_sub(now) < 7 * 24 * 60 * 60)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionPayload {
+    pub name: Option<String>,
+    pub usage: SubscriptionUsage,
+    pub profile_text: String,
+    /// Share-link lines that were skipped during conversion; 0 for YAML subscriptions.
+    pub skipped: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub user_agent: String,
+    pub enabled: bool,
+    pub file_name: String,
+    pub usage: SubscriptionUsage,
+    pub updated_at: u64,
+    /// When the subscription was added. Stable across updates, unlike `updated_at`.
+    pub created_at: u64,
+    /// Prefix added to every node name from this subscription in the runtime config.
+    /// Empty means no prefix.
+    pub name_prefix: String,
+    pub last_error: Option<String>,
+    /// How many nodes the subscription has in the database.
+    pub node_count: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SubscriptionListState {
+    pub items: Vec<Subscription>,
+    pub loading: bool,
+    pub add_error: Option<String>,
+    pub add_notice: Option<String>,
+    pub action_error: Option<String>,
+    pub busy_ids: Vec<String>,
+    pub edit_target: Option<Subscription>,
+    pub edit_dialog_open: bool,
+    pub delete_target: Option<Subscription>,
+    pub delete_dialog_open: bool,
+    /// Where the node page's list comes from: the running core.
+    pub node_source: super::nodes::NodeSource,
+    /// Subscriptions whose stored YAML could not be read while listing nodes.
+    pub node_problems: Vec<String>,
+    /// Selected node tab: `None` is the "全部" tab, otherwise a subscription name.
+    pub node_tab: Option<String>,
+    /// Sort order of the node cards.
+    pub node_sort: super::nodes::NodeSort,
+    /// Latency of each node by display name. In memory only; cleared on restart.
+    pub latency: std::collections::HashMap<String, crate::features::node_latency::Latency>,
+    /// What each node can carry (UDP, XUDP), by display name. The core reports
+    /// it, so it is empty while the core is not running.
+    pub node_caps:
+        std::collections::HashMap<String, crate::features::subscription_manager::nodes::NodeCaps>,
+    /// A latency test is running; starting another is refused until it finishes.
+    pub latency_running: bool,
+    /// Runtime name of the node whose speed test is running, shown as "测试中".
+    pub latency_target: Option<String>,
+    /// Why the last latency test could not complete, shown on the node page.
+    pub latency_error: Option<String>,
+    /// Why the last speed-test settings change was refused, shown on the node page.
+    pub speed_test_error: Option<String>,
+}
+
+impl SubscriptionListState {
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.busy_ids.iter().any(|busy_id| busy_id == id)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubscriptionSettingsPatch {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub user_agent: Option<String>,
+    pub enabled: Option<bool>,
+    /// `Some("")` clears the prefix; `None` leaves it unchanged.
+    pub name_prefix: Option<String>,
+}
+
+/// Formats a timestamp as the time that has passed since then.
+///
+/// A time in the last minute reads "刚刚", then the minutes, the hours and the
+/// days that have passed.
+pub fn format_relative_time(timestamp: u64, now: u64) -> String {
+    let elapsed = now.saturating_sub(timestamp);
+    let minutes = elapsed / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    if elapsed < 60 {
+        "刚刚".to_string()
+    } else if minutes < 60 {
+        format!("{minutes} 分钟前")
+    } else if hours < 24 {
+        format!("{hours} 小时前")
+    } else {
+        format!("{days} 天前")
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.2} {}", UNITS[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recent_time_reads_as_just_now() {
+        assert_eq!(format_relative_time(100, 100), "刚刚");
+        assert_eq!(format_relative_time(100, 159), "刚刚");
+    }
+
+    #[test]
+    fn minutes_hours_and_days_are_counted() {
+        assert_eq!(format_relative_time(0, 60), "1 分钟前");
+        assert_eq!(format_relative_time(0, 59 * 60), "59 分钟前");
+        assert_eq!(format_relative_time(0, 60 * 60), "1 小时前");
+        assert_eq!(format_relative_time(0, 23 * 3600), "23 小时前");
+        assert_eq!(format_relative_time(0, 24 * 3600), "1 天前");
+        assert_eq!(format_relative_time(0, 3 * 24 * 3600), "3 天前");
+    }
+
+    #[test]
+    fn a_time_in_the_future_does_not_turn_negative() {
+        assert_eq!(format_relative_time(200, 100), "刚刚");
+    }
+}

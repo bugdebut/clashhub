@@ -1,0 +1,401 @@
+//! The icons a group can be given.
+//!
+//! The icons come from the 离歌 icon pack: two JSON files that list the icons
+//! and where to fetch them. The files are shipped with the application, so the
+//! picker works without a network, and the picker can update them from the
+//! source.
+//!
+//! The two files are read as one set: the first file comes first, and an icon
+//! the second file has under the same name is left out.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::{App, Global};
+use serde::{Deserialize, Serialize};
+
+/// The icon set of the 离歌 icon pack.
+pub const LIGE_ICON_URL: &str =
+    "https://raw.githubusercontent.com/lige47/lige_icon/main/ligeicon.json";
+
+/// The icon set of the 离歌 Emby icon pack.
+pub const LIGE_EMBY_ICON_URL: &str =
+    "https://raw.githubusercontent.com/lige47/lige_icon/main/lige-emby-icon.json";
+
+/// The folder the icons of the pack live in.
+///
+/// The addresses of the icons all start with it, and the folder below it says
+/// what the icon is.
+const PACK_PATH: &str = "https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/";
+
+/// The icon files that come with the application, in the order they are read.
+const BUNDLED: [(&str, &str); 2] = [
+    (
+        "离歌图标包",
+        include_str!("../../config/icons/ligeicon.json"),
+    ),
+    (
+        "离歌 Emby 图标包",
+        include_str!("../../config/icons/lige-emby-icon.json"),
+    ),
+];
+
+/// The name of the file the updated icon set is written to.
+const CACHE_FILE: &str = "icons.json";
+
+/// The directory the pictures of the icons are kept in.
+const PICTURE_DIR: &str = "icons";
+
+/// How long a request for the icon files may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The largest icon file the application accepts.
+const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
+
+/// One icon of the set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Icon {
+    /// The name of the icon, as the source file lists it.
+    pub name: String,
+    /// Where the image of the icon is fetched from.
+    pub url: String,
+}
+
+impl Icon {
+    /// The folder the icon is in, below the folder of the pack.
+    ///
+    /// The icons of the pack are sorted into folders, and the folder says what
+    /// the icon is (a country, an airport, a program …). The icons that are
+    /// directly in the folder of the pack have no folder of their own.
+    pub fn folder(&self) -> String {
+        let Some(rest) = self.url.strip_prefix(PACK_PATH) else {
+            // An address from somewhere else: the icon has no folder of its own.
+            return String::new();
+        };
+        match rest.trim_end_matches('/').split_once('/') {
+            Some((folder, _file)) => folder.to_string(),
+            None => String::new(),
+        }
+    }
+}
+
+/// The icons of one folder of the pack.
+#[derive(Clone, Debug)]
+pub struct IconGroup {
+    /// The folder the addresses of the icons end with.
+    pub folder: String,
+    /// The name of the group, as the page shows it.
+    pub name: String,
+    /// The icons of the group.
+    pub icons: Rc<Vec<Icon>>,
+}
+
+/// The name of a group of icons, as the page shows it.
+///
+/// The folders of the pack have names of their own; the ones the application
+/// knows are shown with a name of its own, the others with the name of the
+/// folder.
+pub fn group_name(folder: &str) -> String {
+    match folder {
+        "" => "常用".to_string(),
+        "01Country" => "国家地区".to_string(),
+        "02ProxySoftLogo" => "代理工具".to_string(),
+        "03CNSoft" => "国内应用".to_string(),
+        "04ProxySoft" => "国外应用".to_string(),
+        "05icon" => "规则图标".to_string(),
+        "06jichang" => "机场".to_string(),
+        "emby" => "Emby".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The file the icon set comes in.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct IconFile {
+    /// The icons of the file.
+    #[serde(default)]
+    icons: Vec<Icon>,
+}
+
+/// The icons the application offers.
+#[derive(Clone, Debug, Default)]
+pub struct IconSet {
+    /// The icons, in the order the source files list them.
+    pub icons: Vec<Icon>,
+    /// Where the set came from: the name of the file it was read from, or
+    /// 「内置」for the set that comes with the application.
+    pub source: String,
+    /// The icons by their address, so a group can be shown the name of its
+    /// icon without walking the whole set.
+    by_url: HashMap<String, String>,
+}
+
+impl Global for IconSet {}
+
+impl IconSet {
+    /// The set that comes with the application.
+    ///
+    /// The two files are read as one set: the icons of the first file come
+    /// first, and an icon the second file has under the same name is left out.
+    pub fn bundled() -> Self {
+        let mut icons = Vec::new();
+        for content in BUNDLED.iter().map(|(_, content)| *content) {
+            // The files are compiled into the application, so a broken one is a
+            // mistake in the build, not something the user can fix.
+            if let Ok(file) = parse_file(content) {
+                icons.push(file);
+            }
+        }
+        Self::new(merge(icons), "内置".to_string())
+    }
+
+    /// A set of icons.
+    pub fn new(icons: Vec<Icon>, source: String) -> Self {
+        let by_url = icons
+            .iter()
+            .map(|icon| (icon.url.clone(), icon.name.clone()))
+            .collect();
+        Self {
+            icons,
+            source,
+            by_url,
+        }
+    }
+
+    /// The name of the icon with this address.
+    ///
+    /// An icon that is not in the set keeps its address as its name.
+    pub fn name_of(&self, url: &str) -> String {
+        self.by_url
+            .get(url)
+            .cloned()
+            .unwrap_or_else(|| url.to_string())
+    }
+
+    /// Puts another set in place of this one.
+    pub fn replace(&mut self, set: IconSet) {
+        *self = set;
+    }
+
+    /// The icons whose name holds the text.
+    ///
+    /// The text is matched in the name, without regard to case. An empty text
+    /// matches every icon.
+    pub fn search(&self, query: &str) -> Vec<&Icon> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return self.icons.iter().collect();
+        }
+        self.icons
+            .iter()
+            .filter(|icon| icon.name.to_lowercase().contains(&query))
+            .collect()
+    }
+
+    /// The icons, sorted into the folders their addresses end with.
+    ///
+    /// The groups come in the order the icons do, so the folders of the pack
+    /// stay in their order.
+    pub fn grouped(&self, query: &str) -> Vec<IconGroup> {
+        let mut groups: Vec<IconGroup> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
+        for icon in self.search(query) {
+            let folder = icon.folder();
+            match places.get(&folder).copied() {
+                Some(place) => Rc::make_mut(&mut groups[place].icons).push(icon.clone()),
+                None => {
+                    places.insert(folder.clone(), groups.len());
+                    groups.push(IconGroup {
+                        name: group_name(&folder),
+                        folder,
+                        icons: Rc::new(vec![icon.clone()]),
+                    });
+                }
+            }
+        }
+        groups
+    }
+}
+
+/// Reads one icon file.
+fn parse_file(content: &str) -> Result<Vec<Icon>, String> {
+    let file: IconFile =
+        serde_json::from_str(content).map_err(|error| format!("图标文件解析失败：{error}"))?;
+    Ok(file
+        .icons
+        .into_iter()
+        .filter(|icon| !icon.name.trim().is_empty() && !icon.url.trim().is_empty())
+        .collect())
+}
+
+/// Reads the icon files as one set.
+///
+/// The files come in order, and an icon a later file has under the name of an
+/// earlier one is left out, so the first file wins.
+fn merge(files: Vec<Vec<Icon>>) -> Vec<Icon> {
+    let mut icons = Vec::new();
+    let mut names = Vec::new();
+    for file in files {
+        for icon in file {
+            if names.contains(&icon.name) {
+                continue;
+            }
+            names.push(icon.name.clone());
+            icons.push(icon);
+        }
+    }
+    icons
+}
+
+/// The file the updated icon set is written to.
+fn cache_path() -> Result<PathBuf, String> {
+    let directory = crate::features::core_manager::app_data_dir()
+        .map_err(|error| format!("无法确定程序目录：{error}"))?;
+    Ok(directory.join(CACHE_FILE))
+}
+
+/// The icon set the application uses.
+///
+/// The set that was fetched last is preferred; when there is none, the set
+/// that comes with the application is used.
+pub fn load() -> IconSet {
+    let path = match cache_path() {
+        Ok(path) => path,
+        Err(_) => return IconSet::bundled(),
+    };
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return IconSet::bundled();
+    };
+    match parse_file(&content) {
+        Ok(icons) => IconSet::new(icons, "已更新".to_string()),
+        Err(_) => IconSet::bundled(),
+    }
+}
+
+/// Writes the icon set, so it is used the next time the application starts.
+pub fn store(set: &IconSet) -> Result<(), String> {
+    let path = cache_path()?;
+    let file = IconFile {
+        icons: set.icons.clone(),
+    };
+    let content =
+        serde_json::to_string(&file).map_err(|error| format!("图标集序列化失败：{error}"))?;
+    std::fs::write(&path, content).map_err(|error| format!("保存图标集失败：{error}"))
+}
+
+/// Downloads the icon files and reads them as one set.
+///
+/// This blocks, so it belongs on a thread of its own.
+pub fn fetch() -> Result<IconSet, String> {
+    use reqwest::blocking::Client;
+
+    let client = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| format!("创建图标请求失败：{error}"))?;
+    let mut files = Vec::new();
+    let mut source = String::new();
+    for (name, url) in [
+        ("离歌图标包", LIGE_ICON_URL),
+        ("离歌 Emby 图标包", LIGE_EMBY_ICON_URL),
+    ] {
+        let response = client
+            .get(url)
+            .send()
+            .map_err(|error| format!("下载图标集失败：{error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("下载图标集失败：HTTP {}", response.status()));
+        }
+        let bytes = response
+            .bytes()
+            .map_err(|error| format!("读取图标集失败：{error}"))?;
+        if bytes.len() > MAX_ICON_BYTES {
+            return Err("图标集超过 4MB 大小限制".to_string());
+        }
+        let content = String::from_utf8(bytes.to_vec())
+            .map_err(|_| "图标集不是有效 UTF-8 文本".to_string())?;
+        files.push(parse_file(&content)?);
+        if source.is_empty() {
+            source = name.to_string();
+        }
+    }
+    Ok(IconSet::new(merge(files), source))
+}
+
+/// Puts the icon set in place, so the pages can use it.
+pub fn init(cx: &mut App) {
+    cx.set_global(load());
+}
+
+/// The file the picture of an icon is kept in, when it is there.
+pub fn cached_picture(url: &str) -> Option<PathBuf> {
+    crate::features::web_image::cached(PICTURE_DIR, url)
+}
+
+/// Downloads the picture of an icon and keeps it.
+///
+/// The picture is kept in the program directory, so it is drawn right away the
+/// next time it is shown.
+///
+/// This blocks, so it belongs on a thread of its own.
+pub fn download_picture(url: &str) -> Result<PathBuf, String> {
+    crate::features::web_image::download(PICTURE_DIR, url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_set_comes_with_the_application() {
+        let set = IconSet::bundled();
+        assert!(set.icons.len() > 1000, "the icon pack has more icons");
+        assert!(set.icons.iter().any(|icon| icon.name == "lige"));
+        assert!(set
+            .icons
+            .iter()
+            .all(|icon| icon.url.starts_with("https://")));
+    }
+
+    #[test]
+    fn the_two_files_are_read_as_one_set() {
+        let set = IconSet::bundled();
+        let mut names: Vec<&str> = set.icons.iter().map(|icon| icon.name.as_str()).collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "every icon has its own name");
+        // The first file comes first, so its icons are the ones that are kept
+        // when both files have an icon under the same name.
+        assert_eq!(set.icons[0].name, "lige");
+    }
+
+    #[test]
+    fn the_search_finds_the_icons_by_name() {
+        let set = IconSet::bundled();
+        let found = set.search("netflix");
+        assert!(!found.is_empty(), "the pack has netflix icons");
+        assert!(found.iter().all(|icon| icon.name.contains("netflix")));
+        assert_eq!(set.search("").len(), set.icons.len());
+        assert!(set.search("no-such-icon-anywhere").is_empty());
+    }
+
+    #[test]
+    fn the_name_of_an_icon_is_found_by_its_address() {
+        let set = IconSet::bundled();
+        let icon = &set.icons[0];
+        assert_eq!(set.name_of(&icon.url), icon.name);
+        assert_eq!(
+            set.name_of("https://example.com/none.png"),
+            "https://example.com/none.png"
+        );
+    }
+
+    #[test]
+    fn a_broken_icon_file_is_refused() {
+        assert!(parse_file("not json").is_err());
+        assert!(parse_file("{\"icons\": []}").is_ok());
+    }
+}

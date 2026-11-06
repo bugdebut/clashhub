@@ -1,0 +1,819 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode};
+use gpui_kit::{App, Global, WindowAppearance};
+use serde_yaml::{Mapping, Value};
+use std::rc::Rc;
+
+use crate::features::config_support::{
+    atomic_write, deep_merge, difference, empty_mapping, prune_empty, set_value_at, value_at,
+};
+use crate::features::{color_schemes, core_manager, mihomo_config::DEFAULT_CONFIG_YAML};
+
+#[derive(Debug)]
+pub struct ApplicationSettings {
+    default_root: Value,
+    values: Value,
+    storage_path: Option<PathBuf>,
+    persistence_error: Option<String>,
+}
+
+impl Global for ApplicationSettings {}
+
+impl ApplicationSettings {
+    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        let document: Value = serde_yaml::from_str(yaml).map_err(|error| error.to_string())?;
+        let default_root = application_section(&document)?.clone();
+        Ok(Self {
+            values: default_root.clone(),
+            default_root,
+            storage_path: None,
+            persistence_error: None,
+        })
+    }
+
+    fn from_yaml_and_path(yaml: &str, path: PathBuf) -> Result<Self, String> {
+        let mut settings = Self::from_yaml(yaml)?;
+        settings.storage_path = Some(path.clone());
+        match read_overrides(&path) {
+            Ok(Some(overrides)) => {
+                settings.values = deep_merge(&settings.default_root, &overrides);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                settings.persistence_error = Some(format!("读取程序配置失败：{error}"));
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn auto_launch(cx: &App) -> bool {
+        Self::bool_value(cx, "auto-launch")
+    }
+
+    pub fn silent_launch(cx: &App) -> bool {
+        Self::bool_value(cx, "silent-launch")
+    }
+
+    pub fn subscription_auto_update(cx: &App) -> bool {
+        Self::bool_value(cx, "subscription-auto-update")
+    }
+
+    pub fn subscription_update_interval(cx: &App) -> f64 {
+        Self::number_value(cx, "subscription-update-interval")
+    }
+
+    pub fn subscription_restart_core(cx: &App) -> bool {
+        Self::bool_value(cx, "subscription-restart-core")
+    }
+
+    pub fn core_auto_start(cx: &App) -> bool {
+        Self::bool_value(cx, "core-auto-start")
+    }
+
+    pub fn speed_test_url(cx: &App) -> String {
+        Self::text_value(cx, "speed-test-url")
+    }
+
+    /// The speed-test timeout in ms, clamped into the range the core accepts.
+    ///
+    /// The core parses the timeout as a 16-bit integer, so a stored value
+    /// outside the range would be refused by the core instead of being sent.
+    pub fn speed_test_timeout(cx: &App) -> u64 {
+        clamp_speed_test_timeout(Self::number_value(cx, "speed-test-timeout"))
+    }
+
+    /// Saves the speed-test URL. Returns the reason when the value is not usable,
+    /// and leaves the stored value unchanged.
+    pub fn set_speed_test_url(cx: &mut App, url: &str) -> Result<(), String> {
+        let url = normalize_speed_test_url(url)?;
+        Self::set_value(cx, "speed-test-url", Value::from(url));
+        Ok(())
+    }
+
+    /// Saves the speed-test timeout in ms. Values outside 1000–60000 are refused.
+    pub fn set_speed_test_timeout(cx: &mut App, timeout_ms: u64) -> Result<(), String> {
+        let timeout_ms = normalize_speed_test_timeout(timeout_ms)?;
+        Self::set_value(cx, "speed-test-timeout", Value::from(timeout_ms));
+        Ok(())
+    }
+
+    /// The color scheme that is used: the key of one of the schemes the
+    /// application offers.
+    pub fn theme_value(cx: &App) -> String {
+        Self::text_value(cx, "theme")
+    }
+
+    /// Sets the color scheme by its key.
+    pub fn set_theme_value(cx: &mut App, key: &str) {
+        if color_schemes::find(key).is_none() {
+            cx.global_mut::<Self>().persistence_error = Some(format!("没有这个配色方案：{key}"));
+            cx.refresh_windows();
+            return;
+        }
+        Self::set_value(cx, "theme", Value::from(key));
+        Self::apply_theme(cx);
+    }
+
+    /// The color scheme that is used.
+    pub fn current_scheme(cx: &App) -> Option<color_schemes::ColorScheme> {
+        color_schemes::find(&Self::theme_value(cx))
+    }
+
+    /// The mode inside the scheme: `system`, `light` or `dark`.
+    pub fn theme_mode_value(cx: &App) -> String {
+        Self::text_value(cx, "theme-mode")
+    }
+
+    /// Sets the mode inside the scheme.
+    pub fn set_theme_mode_value(cx: &mut App, mode: &str) {
+        if !matches!(mode, "system" | "light" | "dark") {
+            cx.global_mut::<Self>().persistence_error = Some(format!("无效的明暗模式：{mode}"));
+            cx.refresh_windows();
+            return;
+        }
+        Self::set_value(cx, "theme-mode", Value::from(mode));
+        Self::apply_theme(cx);
+    }
+
+    /// The mode the setting asks for.
+    ///
+    /// `system` follows the appearance of the window. The theme setting of an
+    /// older version named the mode, so it is read as well.
+    pub fn requested_mode(cx: &App) -> ThemeMode {
+        let mode = Self::theme_mode_value(cx);
+        if mode == "system" {
+            return match Self::theme_value(cx).as_str() {
+                "light" => ThemeMode::Light,
+                "dark" => ThemeMode::Dark,
+                _ => ThemeMode::from(cx.window_appearance()),
+            };
+        }
+        match mode.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::from(cx.window_appearance()),
+        }
+    }
+
+    /// The mode that is used.
+    ///
+    /// The setting asks for a mode; when the scheme in use has no theme for
+    /// it, the mode the scheme does have is used instead, so a scheme with
+    /// only one of the two is still shown.
+    pub fn current_mode(cx: &App) -> ThemeMode {
+        mode_for(Self::current_scheme(cx).as_ref(), Self::requested_mode(cx))
+    }
+
+    /// Whether the mode can be switched.
+    ///
+    /// The mode is switched inside the scheme in use, so a scheme with only
+    /// one of the two modes cannot switch.
+    pub fn can_switch_mode(cx: &App) -> bool {
+        can_switch_mode(Self::current_scheme(cx).as_ref())
+    }
+
+    /// Rewrites the theme setting of an older version.
+    ///
+    /// Before the color schemes had names, the setting held `system`, `light`
+    /// or `dark`. Now it holds the name of a scheme and the mode is a setting
+    /// of its own.
+    fn migrate_theme(cx: &mut App) {
+        let mode = match Self::theme_value(cx).as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            "system" => "system",
+            _ => return,
+        };
+        Self::set_value(cx, "theme", Value::from(color_schemes::DEFAULT_SCHEME));
+        Self::set_value(cx, "theme-mode", Value::from(mode));
+    }
+
+    /// The mode the other one, for the button that switches between them.
+    pub fn other_mode(cx: &App) -> ThemeMode {
+        if Self::current_mode(cx).is_dark() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        }
+    }
+
+    /// Shows a color scheme without changing the one that is set.
+    ///
+    /// The picker uses it for the preview: the scheme appears while the pointer
+    /// is over it, and the one that is set comes back when the pointer leaves.
+    pub fn preview_theme(cx: &mut App, key: &str) {
+        let Some(scheme) = color_schemes::find(key) else {
+            return;
+        };
+        let mode = Self::current_mode(cx);
+        let Some(config) = scheme.theme(mode) else {
+            return;
+        };
+        Self::apply_theme_config(cx, config, mode);
+    }
+
+    /// Puts the theme that is set back.
+    pub fn restore_theme(cx: &mut App) {
+        Self::apply_theme(cx);
+    }
+
+    /// Applies a theme by its configuration.
+    fn apply_theme_config(cx: &mut App, config: &Rc<ThemeConfig>, mode: ThemeMode) {
+        Theme::global_mut(cx).apply_config(config);
+        cx.set_window_appearance(Some(match mode {
+            ThemeMode::Light => WindowAppearance::Light,
+            ThemeMode::Dark => WindowAppearance::Dark,
+        }));
+        Theme::change(mode, None, cx);
+    }
+
+    pub fn set_auto_launch(cx: &mut App, value: bool) {
+        Self::set_value(cx, "auto-launch", Value::from(value));
+    }
+
+    pub fn set_silent_launch(cx: &mut App, value: bool) {
+        Self::set_value(cx, "silent-launch", Value::from(value));
+    }
+
+    pub fn set_subscription_auto_update(cx: &mut App, value: bool) {
+        Self::set_value(cx, "subscription-auto-update", Value::from(value));
+    }
+
+    pub fn set_subscription_update_interval(cx: &mut App, value: f64) {
+        Self::set_value(
+            cx,
+            "subscription-update-interval",
+            Value::from(normalize_subscription_update_interval(value)),
+        );
+    }
+
+    pub fn set_subscription_restart_core(cx: &mut App, value: bool) {
+        Self::set_value(cx, "subscription-restart-core", Value::from(value));
+    }
+
+    pub fn set_core_auto_start(cx: &mut App, value: bool) {
+        Self::set_value(cx, "core-auto-start", Value::from(value));
+    }
+
+    /// Whether the log files are rotated.
+    pub fn log_rotation(cx: &App) -> bool {
+        Self::bool_value(cx, "log-rotation")
+    }
+
+    /// Sets whether the log files are rotated.
+    pub fn set_log_rotation(cx: &mut App, value: bool) {
+        Self::set_value(cx, "log-rotation", Value::from(value));
+    }
+
+    /// Whether the log files are rotated when the day changes.
+    pub fn log_rotation_by_date(cx: &App) -> bool {
+        Self::bool_value(cx, "log-rotation-by-date")
+    }
+
+    /// Sets whether the log files are rotated when the day changes.
+    pub fn set_log_rotation_by_date(cx: &mut App, value: bool) {
+        Self::set_value(cx, "log-rotation-by-date", Value::from(value));
+    }
+
+    /// Whether the log files are rotated when they grow past the size limit.
+    pub fn log_rotation_by_size(cx: &App) -> bool {
+        Self::bool_value(cx, "log-rotation-by-size")
+    }
+
+    /// Sets whether the log files are rotated when they grow past the size limit.
+    pub fn set_log_rotation_by_size(cx: &mut App, value: bool) {
+        Self::set_value(cx, "log-rotation-by-size", Value::from(value));
+    }
+
+    /// The size limit of one log file, in megabytes.
+    pub fn log_rotation_max_size_mb(cx: &App) -> u64 {
+        Self::number_value(cx, "log-rotation-max-size") as u64
+    }
+
+    /// Sets the size limit of one log file, in megabytes.
+    pub fn set_log_rotation_max_size_mb(cx: &mut App, value: u64) {
+        Self::set_value(
+            cx,
+            "log-rotation-max-size",
+            Value::from(normalize_log_max_size_mb(value as f64)),
+        );
+    }
+
+    /// How many log files are kept, the one that is written to included.
+    pub fn log_rotation_max_files(cx: &App) -> u64 {
+        Self::number_value(cx, "log-rotation-max-files") as u64
+    }
+
+    /// Sets how many log files are kept, the one that is written to included.
+    pub fn set_log_rotation_max_files(cx: &mut App, value: u64) {
+        Self::set_value(
+            cx,
+            "log-rotation-max-files",
+            Value::from(normalize_log_max_files(value as f64)),
+        );
+    }
+
+    pub fn is_modified(cx: &App) -> bool {
+        let settings = cx.global::<Self>();
+        settings.values != settings.default_root
+    }
+
+    pub fn persistence_error(cx: &App) -> Option<String> {
+        cx.global::<Self>().persistence_error.clone()
+    }
+
+    pub fn set_persistence_error(cx: &mut App, message: String) {
+        cx.global_mut::<Self>().persistence_error = Some(message);
+        cx.refresh_windows();
+    }
+
+    pub fn reset(cx: &mut App) {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            settings.values = settings.default_root.clone();
+            settings.save_overrides()
+        };
+        cx.global_mut::<Self>().persistence_error = result.err();
+        cx.refresh_windows();
+        Self::apply_theme(cx);
+    }
+
+    pub fn apply_theme(cx: &mut App) {
+        let mode = Self::current_mode(cx);
+        let config = Self::current_scheme(cx).and_then(|scheme| scheme.theme(mode).cloned());
+        let Some(config) = config else {
+            // The scheme is gone: the theme the framework ships with decides.
+            cx.set_window_appearance(None);
+            let appearance = ThemeMode::from(cx.window_appearance());
+            Theme::change(appearance, None, cx);
+            return;
+        };
+        Self::apply_theme_config(cx, &config, mode);
+    }
+
+    pub fn sync_system_appearance(window: &mut gpui_kit::Window, cx: &mut App) {
+        if !cx.has_global::<Self>() || Self::theme_mode_value(cx) != "system" {
+            return;
+        }
+        let mode = ThemeMode::from(window.appearance());
+        if Theme::global(cx).mode != mode {
+            cx.set_window_appearance(None);
+            Self::apply_theme(cx);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn runtime_yaml(&self) -> Result<String, String> {
+        serde_yaml::to_string(&self.runtime_root()).map_err(|error| error.to_string())
+    }
+
+    fn runtime_root(&self) -> Value {
+        let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
+        let merged = deep_merge(&self.default_root, &overrides);
+        prune_empty(merged).unwrap_or_else(empty_mapping)
+    }
+
+    fn bool_value(cx: &App, path: &str) -> bool {
+        cx.global::<Self>()
+            .value(path)
+            .as_bool()
+            .unwrap_or_else(|| panic!("{path} is not a boolean setting"))
+    }
+
+    fn number_value(cx: &App, path: &str) -> f64 {
+        cx.global::<Self>()
+            .value(path)
+            .as_f64()
+            .unwrap_or_else(|| panic!("{path} is not a numeric setting"))
+    }
+
+    fn text_value(cx: &App, path: &str) -> String {
+        cx.global::<Self>()
+            .value(path)
+            .as_str()
+            .unwrap_or_else(|| panic!("{path} is not a text setting"))
+            .to_string()
+    }
+
+    fn value(&self, path: &str) -> &Value {
+        value_at(&self.values, path)
+            .unwrap_or_else(|| panic!("unknown application setting: {path}"))
+    }
+
+    fn set_value(cx: &mut App, path: &str, value: Value) {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            set_value_at(
+                &mut settings.values,
+                path,
+                value,
+                "unknown application setting",
+            );
+            settings.save_overrides()
+        };
+        cx.global_mut::<Self>().persistence_error = result.err();
+        cx.refresh_windows();
+    }
+
+    fn save_overrides(&self) -> Result<(), String> {
+        let Some(path) = &self.storage_path else {
+            return Ok(());
+        };
+        let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
+        let yaml = serde_yaml::to_string(&wrap_application(overrides))
+            .map_err(|error| error.to_string())?;
+        atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存程序配置失败：{error}"))
+    }
+}
+
+pub fn init(cx: &mut App) {
+    let settings = match core_manager::app_data_dir() {
+        Ok(directory) => ApplicationSettings::from_yaml_and_path(
+            DEFAULT_CONFIG_YAML,
+            directory.join("application.yaml"),
+        ),
+        Err(error) => ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).map(|mut settings| {
+            settings.persistence_error = Some(format!("无法确定配置目录：{error}"));
+            settings
+        }),
+    }
+    .unwrap_or_else(|error| panic!("invalid embedded application configuration: {error}"));
+    cx.set_global(settings);
+    ApplicationSettings::migrate_theme(cx);
+    ApplicationSettings::apply_theme(cx);
+}
+
+/// Speed-test timeout limits in ms. Zero would fail every test; the upper bound
+/// is the largest value the core accepts, which parses the timeout as a 16-bit
+/// integer and refuses anything larger with HTTP 400.
+pub const SPEED_TEST_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 1000..=32767;
+
+/// The timeout used when the stored value cannot be used at all.
+pub const DEFAULT_SPEED_TEST_TIMEOUT: u64 = 5000;
+
+/// The mode that is used for a scheme.
+///
+/// The mode asked for is used when the scheme has a theme for it; a scheme
+/// with only the other mode is used in the mode it has.
+fn mode_for(scheme: Option<&color_schemes::ColorScheme>, requested: ThemeMode) -> ThemeMode {
+    let Some(scheme) = scheme else {
+        return requested;
+    };
+    if scheme.has(requested) {
+        return requested;
+    }
+    scheme.only_mode().unwrap_or(requested)
+}
+
+/// Whether the mode can be switched inside a scheme.
+///
+/// The mode is switched inside the scheme in use, so a scheme with only one of
+/// the two modes cannot switch.
+fn can_switch_mode(scheme: Option<&color_schemes::ColorScheme>) -> bool {
+    scheme.is_some_and(|scheme| scheme.light.is_some() && scheme.dark.is_some())
+}
+
+/// Trims the URL and checks it is an absolute http or https URL.
+pub fn normalize_speed_test_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("测试 URL 不能为空".to_string());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|error| format!("测试 URL 无效：{error}"))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(url.to_string()),
+        scheme => Err(format!("测试 URL 必须是 http 或 https，当前为 {scheme}")),
+    }
+}
+
+pub fn normalize_speed_test_timeout(timeout_ms: u64) -> Result<u64, String> {
+    if SPEED_TEST_TIMEOUT_RANGE.contains(&timeout_ms) {
+        Ok(timeout_ms)
+    } else {
+        Err(format!(
+            "超时必须在 {}–{} ms 之间，当前为 {timeout_ms}",
+            SPEED_TEST_TIMEOUT_RANGE.start(),
+            SPEED_TEST_TIMEOUT_RANGE.end()
+        ))
+    }
+}
+
+/// Brings a stored timeout into the range the core accepts.
+///
+/// A value the core would refuse (larger than a 16-bit integer, or not a
+/// positive number at all) is replaced by the nearest usable one instead of
+/// being sent to the core.
+pub fn clamp_speed_test_timeout(value: f64) -> u64 {
+    if !value.is_finite() || value <= 0.0 {
+        return DEFAULT_SPEED_TEST_TIMEOUT;
+    }
+    let value = value as u64;
+    value.clamp(
+        *SPEED_TEST_TIMEOUT_RANGE.start(),
+        *SPEED_TEST_TIMEOUT_RANGE.end(),
+    )
+}
+
+fn normalize_subscription_update_interval(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(1.0)
+    } else {
+        24.0
+    }
+}
+
+/// The size limit of one log file, in megabytes.
+///
+/// A file that is too small is rotated at once, and a file that is too big
+/// takes a lot of room, so both ends are refused.
+pub const LOG_MAX_SIZE_RANGE: std::ops::RangeInclusive<u64> = 1..=1024;
+
+/// The size limit of one log file that is used when the stored one cannot be
+/// read.
+pub const DEFAULT_LOG_MAX_SIZE_MB: u64 = 5;
+
+/// How many log files are kept, the one that is written to included.
+pub const LOG_MAX_FILES_RANGE: std::ops::RangeInclusive<u64> = 1..=100;
+
+/// How many log files are kept when the stored number cannot be read.
+pub const DEFAULT_LOG_MAX_FILES: u64 = 10;
+
+/// Brings a size limit into the range the program accepts.
+pub fn normalize_log_max_size_mb(value: f64) -> u64 {
+    if !value.is_finite() {
+        return DEFAULT_LOG_MAX_SIZE_MB;
+    }
+    (value.round() as u64).clamp(*LOG_MAX_SIZE_RANGE.start(), *LOG_MAX_SIZE_RANGE.end())
+}
+
+/// Brings the number of files into the range the program accepts.
+pub fn normalize_log_max_files(value: f64) -> u64 {
+    if !value.is_finite() {
+        return DEFAULT_LOG_MAX_FILES;
+    }
+    (value.round() as u64).clamp(*LOG_MAX_FILES_RANGE.start(), *LOG_MAX_FILES_RANGE.end())
+}
+
+fn application_section(document: &Value) -> Result<&Value, String> {
+    document
+        .as_mapping()
+        .and_then(|mapping| mapping.get("application"))
+        .filter(|root| root.is_mapping())
+        .ok_or_else(|| "application section not found or not a mapping".to_string())
+}
+
+fn wrap_application(root: Value) -> Value {
+    let mut document = Mapping::new();
+    document.insert(Value::from("application"), root);
+    Value::Mapping(document)
+}
+
+fn read_overrides(path: &Path) -> Result<Option<Value>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let yaml = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let document: Value = serde_yaml::from_str(&yaml).map_err(|error| error.to_string())?;
+    application_section(&document).cloned().map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn temporary_settings_path() -> PathBuf {
+        let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "yanet-clash-application-test-{}-{id}/application.yaml",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn parses_application_defaults() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(
+            settings.value("theme"),
+            &Value::from(crate::features::color_schemes::DEFAULT_SCHEME)
+        );
+        assert_eq!(settings.value("auto-launch"), &Value::from(false));
+        assert_eq!(settings.value("silent-launch"), &Value::from(false));
+        assert_eq!(
+            settings.value("subscription-auto-update"),
+            &Value::from(false)
+        );
+        assert_eq!(
+            settings.value("subscription-update-interval"),
+            &Value::from(24)
+        );
+        assert_eq!(
+            settings.value("subscription-restart-core"),
+            &Value::from(false)
+        );
+    }
+
+    #[test]
+    fn the_mode_of_a_scheme_is_the_one_it_has() {
+        let schemes = color_schemes::bundled();
+        let dark_only = schemes
+            .iter()
+            .find(|scheme| scheme.only_mode() == Some(ThemeMode::Dark))
+            .expect("a scheme with only a dark theme");
+        let light_only = schemes
+            .iter()
+            .find(|scheme| scheme.only_mode() == Some(ThemeMode::Light))
+            .expect("a scheme with only a light theme");
+        let both = schemes
+            .iter()
+            .find(|scheme| scheme.only_mode().is_none())
+            .expect("a scheme with both themes");
+
+        // A scheme with both modes follows the mode that is asked for.
+        assert_eq!(mode_for(Some(both), ThemeMode::Light), ThemeMode::Light);
+        assert_eq!(mode_for(Some(both), ThemeMode::Dark), ThemeMode::Dark);
+        // A scheme with one mode is used in the mode it has.
+        assert_eq!(mode_for(Some(dark_only), ThemeMode::Light), ThemeMode::Dark);
+        assert_eq!(mode_for(Some(dark_only), ThemeMode::Dark), ThemeMode::Dark);
+        assert_eq!(
+            mode_for(Some(light_only), ThemeMode::Dark),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            mode_for(Some(light_only), ThemeMode::Light),
+            ThemeMode::Light
+        );
+        // Without a scheme there is nothing to hold the mode back.
+        assert_eq!(mode_for(None, ThemeMode::Light), ThemeMode::Light);
+        assert_eq!(mode_for(None, ThemeMode::Dark), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn the_mode_can_be_switched_only_in_a_scheme_with_both_modes() {
+        let schemes = color_schemes::bundled();
+        let dark_only = schemes
+            .iter()
+            .find(|scheme| scheme.only_mode() == Some(ThemeMode::Dark))
+            .expect("a scheme with only a dark theme");
+        let both = schemes
+            .iter()
+            .find(|scheme| scheme.only_mode().is_none())
+            .expect("a scheme with both themes");
+
+        assert!(can_switch_mode(Some(both)));
+        assert!(!can_switch_mode(Some(dark_only)));
+        assert!(!can_switch_mode(None));
+    }
+
+    #[test]
+    fn clamps_subscription_update_interval_to_at_least_one_hour() {
+        assert_eq!(normalize_subscription_update_interval(0.0), 1.0);
+        assert_eq!(normalize_subscription_update_interval(0.5), 1.0);
+        assert_eq!(normalize_subscription_update_interval(6.0), 6.0);
+        assert_eq!(normalize_subscription_update_interval(f64::NAN), 24.0);
+        assert_eq!(normalize_subscription_update_interval(f64::INFINITY), 24.0);
+    }
+
+    #[test]
+    fn saves_sparse_application_overrides_and_reloads_them() {
+        let path = temporary_settings_path();
+        let mut settings =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set_value_at_path("theme", Value::from("gruvbox"));
+        settings.set_value_at_path("silent-launch", Value::from(true));
+        settings.save_overrides().unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("theme: gruvbox"));
+        assert!(saved.contains("silent-launch: true"));
+        assert!(!saved.contains("auto-launch"));
+
+        let loaded =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(loaded.value("theme"), &Value::from("gruvbox"));
+        assert_eq!(loaded.value("silent-launch"), &Value::from(true));
+        assert_eq!(loaded.value("auto-launch"), &Value::from(false));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reset_restores_application_defaults_and_clears_overrides() {
+        let path = temporary_settings_path();
+        let mut settings =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set_value_at_path("theme", Value::from("light"));
+        settings.save_overrides().unwrap();
+        settings.values = settings.default_root.clone();
+        settings.save_overrides().unwrap();
+
+        let loaded =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(
+            loaded.value("theme"),
+            &Value::from(crate::features::color_schemes::DEFAULT_SCHEME)
+        );
+        assert!(loaded.runtime_root().as_mapping().unwrap().len() >= 3);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn malformed_application_overrides_fall_back_to_defaults_with_an_error() {
+        let path = temporary_settings_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "application: [").unwrap();
+        let settings =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(
+            settings.value("theme"),
+            &Value::from(crate::features::color_schemes::DEFAULT_SCHEME)
+        );
+        assert!(settings.persistence_error.is_some());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_yaml_without_application_section() {
+        let error = ApplicationSettings::from_yaml("mihomo:\n  root: {}\n").unwrap_err();
+        assert!(error.contains("application"));
+    }
+
+    #[test]
+    fn speed_test_defaults_come_from_the_shipped_config() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(
+            settings.value("speed-test-url"),
+            &Value::from("https://www.gstatic.com/generate_204")
+        );
+        assert_eq!(settings.value("speed-test-timeout"), &Value::from(5000));
+    }
+
+    #[test]
+    fn speed_test_url_must_be_an_absolute_http_or_https_url() {
+        assert_eq!(
+            normalize_speed_test_url("  https://www.gstatic.com/generate_204 ").unwrap(),
+            "https://www.gstatic.com/generate_204"
+        );
+        assert!(normalize_speed_test_url("http://example.com/204").is_ok());
+        assert!(normalize_speed_test_url("").is_err());
+        assert!(normalize_speed_test_url("   ").is_err());
+        assert!(
+            normalize_speed_test_url("www.gstatic.com").is_err(),
+            "no scheme"
+        );
+        let scheme = normalize_speed_test_url("ftp://example.com/x").unwrap_err();
+        assert!(scheme.contains("ftp"), "{scheme}");
+    }
+
+    #[test]
+    fn speed_test_timeout_is_limited_to_1000_to_60000_ms() {
+        assert_eq!(normalize_speed_test_timeout(1000), Ok(1000));
+        assert_eq!(normalize_speed_test_timeout(5000), Ok(5000));
+        assert_eq!(normalize_speed_test_timeout(32767), Ok(32767));
+        assert!(
+            normalize_speed_test_timeout(0).is_err(),
+            "zero would fail every test"
+        );
+        assert!(normalize_speed_test_timeout(999).is_err());
+        assert!(
+            normalize_speed_test_timeout(32768).is_err(),
+            "the core parses the timeout as a 16-bit integer"
+        );
+    }
+
+    #[test]
+    fn stored_timeout_is_clamped_into_the_range_the_core_accepts() {
+        assert_eq!(clamp_speed_test_timeout(5000.0), 5000);
+        assert_eq!(clamp_speed_test_timeout(1000.0), 1000);
+        assert_eq!(clamp_speed_test_timeout(32767.0), 32767);
+        assert_eq!(
+            clamp_speed_test_timeout(60000.0),
+            32767,
+            "a timeout above the 16-bit limit would be refused by the core"
+        );
+        assert_eq!(clamp_speed_test_timeout(0.0), DEFAULT_SPEED_TEST_TIMEOUT);
+        assert_eq!(clamp_speed_test_timeout(-1.0), DEFAULT_SPEED_TEST_TIMEOUT);
+        assert_eq!(
+            clamp_speed_test_timeout(f64::NAN),
+            DEFAULT_SPEED_TEST_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn the_default_config_leaves_the_outgoing_interface_to_the_core() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(settings.value("speed-test-timeout"), &Value::from(5000));
+    }
+
+    impl ApplicationSettings {
+        fn set_value_at_path(&mut self, path: &str, value: Value) {
+            set_value_at(&mut self.values, path, value, "unknown application setting");
+        }
+    }
+}

@@ -1,0 +1,213 @@
+//! The icon of the application in the menu bar (macOS) or the system tray
+//! (Windows).
+//!
+//! The icon keeps the application alive when the main window is closed: the
+//! window can be opened again from the menu of the icon, and the application
+//! quits only when the user asks for it.
+//!
+//! The artwork comes from `src/icon/` (the 猫头 icon pack) and is compiled into
+//! the executable, so the application does not have to look for the files.
+
+use std::time::Duration;
+
+use gpui_kit::*;
+
+/// The icon of the application.
+const APP_ICON: &[u8] = include_bytes!("icon/macos/icons/icon_256x256.png");
+
+/// The icon in the menu bar (macOS).
+///
+/// It is a template image: macOS draws it in the colour of the menu bar, so it
+/// is black with an alpha channel and the system inverts it when needed.
+const MENU_BAR_ICON: &[u8] = include_bytes!("icon/macos/menubar/CatHeadTemplate.png");
+
+/// The id of the menu item that opens the main window.
+const SHOW_WINDOW: &str = "show-window";
+
+/// The id of the menu item that quits the application.
+const QUIT: &str = "quit";
+
+/// The main window of the application and the icon that keeps it alive.
+#[derive(Default)]
+struct TrayTarget {
+    /// The main window, when it is open.
+    window: Option<AnyWindowHandle>,
+    /// The tray icon, so it lives as long as the application does.
+    tray: Option<tray_icon::TrayIcon>,
+}
+
+impl Global for TrayTarget {}
+
+/// The options of the main window, with the icon of the application.
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        icon: app_icon(),
+        ..WindowOptions::default()
+    }
+}
+
+/// The icon of the application, as the window shows it.
+fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    decode(APP_ICON).map(std::sync::Arc::new)
+}
+
+/// The picture of an icon, as the tray wants it.
+fn tray_icon() -> Option<tray_icon::Icon> {
+    let bytes = if cfg!(target_os = "macos") {
+        MENU_BAR_ICON
+    } else {
+        APP_ICON
+    };
+    let image = decode(bytes)?;
+    let (width, height) = (image.width(), image.height());
+    tray_icon::Icon::from_rgba(image.as_raw().clone(), width, height).ok()
+}
+
+/// Decodes a picture of an icon.
+fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
+    Some(image::load_from_memory(bytes).ok()?.to_rgba8())
+}
+
+/// Puts the icon of the application in the Dock (macOS).
+///
+/// Without a bundle of its own, the application has no icon of its own, so the
+/// Dock is given one here.
+///
+/// The Dock icon of a bundled application comes from its `Info.plist`; this
+/// only covers the bare executable. `setDockIcon:` is gone from the system, so
+/// the public setter `setApplicationIconImage:` (macOS 11 and later) is used.
+#[cfg(target_os = "macos")]
+pub fn set_application_icon() {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSBundle, NSData};
+
+    // A bundled application already has its icon: the bundle knows best.
+    if NSBundle::mainBundle().bundleIdentifier().is_some() {
+        return;
+    }
+
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
+    // The setter is an instance method, so the instance methods are the ones
+    // to look at. A class method of the same name would not be it.
+    if class
+        .instance_method(objc2::sel!(setApplicationIconImage:))
+        .is_none()
+    {
+        return;
+    }
+    // AppKit reads the picture from its bytes, so no file is written.
+    let data = NSData::with_bytes(APP_ICON);
+    unsafe {
+        let Some(image_class) = AnyClass::get(c"NSImage") else {
+            return;
+        };
+        let allocated: &AnyObject = msg_send![image_class, alloc];
+        let image: &AnyObject = msg_send![allocated, initWithData: &*data];
+        if std::ptr::eq(image, std::ptr::null::<AnyObject>()) {
+            return;
+        }
+        let application: &AnyObject = msg_send![class, sharedApplication];
+        let () = msg_send![application, setApplicationIconImage: image];
+    }
+}
+
+/// Puts the icon of the application in the Dock (macOS).
+#[cfg(not(target_os = "macos"))]
+pub fn set_application_icon() {}
+
+/// Sets the tray icon up.
+///
+/// Returns whether the icon is there: when it is not, the application quits with
+/// the main window, as it did before.
+pub fn install(cx: &mut App) -> bool {
+    let Some(icon) = tray_icon() else {
+        return false;
+    };
+    let menu = build_menu();
+    let built = tray_icon::TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        // The menu bar icon is a template image, so macOS draws it in the colour
+        // of the menu bar.
+        .with_icon_templated(icon)
+        .with_menu_on_left_click(false)
+        .with_menu_on_right_click(true)
+        .with_tooltip("Yanet-Clash")
+        .build();
+    let Ok(tray) = built else {
+        return false;
+    };
+    // The icon has to live as long as the application does.
+    cx.default_global::<TrayTarget>().tray = Some(tray);
+    watch_events(cx);
+    true
+}
+
+/// The menu of the tray icon.
+fn build_menu() -> tray_icon::menu::Menu {
+    use tray_icon::menu::{Menu, MenuItem};
+
+    let menu = Menu::new();
+    let show = MenuItem::with_id(SHOW_WINDOW, "显示主窗口", true, None);
+    let quit = MenuItem::with_id(QUIT, "退出", true, None);
+    let _ = menu.append(&show);
+    let _ = menu.append(&quit);
+    menu
+}
+
+/// Watches the events of the tray icon and of its menu.
+///
+/// The events arrive on their own threads, so they are read here and handed to
+/// the application.
+fn watch_events(cx: &mut App) {
+    cx.spawn(move |cx: &mut AsyncApp| {
+        let cx = cx.clone();
+        async move {
+            loop {
+                let mut acted = false;
+                // The menu of the icon.
+                while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                    acted = true;
+                    let id = event.id().as_ref().to_string();
+                    cx.update(|cx: &mut App| match id.as_str() {
+                        SHOW_WINDOW => open_main_window(cx),
+                        QUIT => cx.quit(),
+                        _ => {}
+                    });
+                }
+                // The icon itself.
+                while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                    acted = true;
+                    if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
+                        cx.update(|cx: &mut App| open_main_window(cx));
+                    }
+                }
+                if !acted {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// Opens the main window, or brings it to the front.
+pub fn open_main_window(cx: &mut App) {
+    if let Some(handle) = cx.default_global::<TrayTarget>().window {
+        // The window may be closed already; then a new one is opened.
+        let alive = handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok();
+        if alive {
+            return;
+        }
+    }
+    let window = gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(crate::app::build));
+    if let Ok((handle, _)) = window {
+        cx.default_global::<TrayTarget>().window = Some(handle);
+    }
+}

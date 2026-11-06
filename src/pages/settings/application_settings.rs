@@ -1,0 +1,656 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::form::{field, Form};
+use gpui_kit::component::group_box::GroupBoxVariant;
+use gpui_kit::component::input::{
+    InputEvent, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupInput, InputState,
+};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::theme::ThemeMode;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::IndexPath;
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::features::application_config::ApplicationSettings;
+use crate::features::color_schemes;
+use crate::pages::settings::app_entity;
+
+pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
+    let select = theme_select_state(window, cx);
+    let current = ApplicationSettings::theme_value(cx);
+    let page =
+        SettingPage::new("程序配置")
+            .default_open(true)
+            .group(
+                SettingGroup::new()
+                    .title("应用")
+                    .item(SettingItem::render(move |_, _, cx| {
+                        Form::new()
+                            .label_layout(Axis::Horizontal)
+                            .label_width(px(112.0))
+                            .children([
+                                field()
+                                    .label("配色主题")
+                                    .description("配色方案里带着亮色和暗色两套配色。")
+                                    .child(theme_field(select.clone(), current.clone())),
+                                field()
+                                    .label("明暗模式")
+                                    .description("在当前的配色方案里切换明暗。")
+                                    .child(theme_mode_field(cx)),
+                                field()
+                                    .label("开机自启动")
+                                    .description("当前仅保存配置；系统登录项接入尚未实现。")
+                                    .child(switch_field(
+                                        "auto-launch",
+                                        "开机自启动",
+                                        ApplicationSettings::auto_launch,
+                                        ApplicationSettings::set_auto_launch,
+                                        cx,
+                                    )),
+                                field()
+                                    .label("静默启动")
+                                    .description("当前仅保存配置；启动时隐藏窗口尚未实现。")
+                                    .child(switch_field(
+                                        "silent-launch",
+                                        "静默启动",
+                                        ApplicationSettings::silent_launch,
+                                        ApplicationSettings::set_silent_launch,
+                                        cx,
+                                    )),
+                            ])
+                    })),
+            )
+            .group(SettingGroup::new().title("订阅").item(SettingItem::render(
+                move |_, window, cx| {
+                    Form::new()
+                        .label_layout(Axis::Horizontal)
+                        .label_width(px(112.0))
+                        .children([
+                            field()
+                                .label("定期更新")
+                                .description("开启后按固定间隔更新已启用订阅。")
+                                .child(switch_field(
+                                    "subscription-auto-update",
+                                    "定期更新订阅",
+                                    ApplicationSettings::subscription_auto_update,
+                                    ApplicationSettings::set_subscription_auto_update,
+                                    cx,
+                                )),
+                            field()
+                                .label("更新间隔")
+                                .description("单位：小时；最小值为 1。")
+                                .child(subscription_interval_field(window, cx)),
+                            field()
+                                .label("更新后重启内核")
+                                .description("当前仅保存配置；内核进程管理尚未实现。")
+                                .child(switch_field(
+                                    "subscription-restart-core",
+                                    "更新后重启内核",
+                                    ApplicationSettings::subscription_restart_core,
+                                    ApplicationSettings::set_subscription_restart_core,
+                                    cx,
+                                )),
+                        ])
+                },
+            )))
+            .group(SettingGroup::new().title("日志").item(SettingItem::render(
+                move |_, window, cx| {
+                    Form::new()
+                        .label_layout(Axis::Horizontal)
+                        .label_width(px(112.0))
+                        .children([
+                            field()
+                                .label("自动轮转")
+                                .description("程序日志和内核日志都用这一套规则。")
+                                .child(log_switch_field(
+                                    "log-rotation",
+                                    "自动轮转日志",
+                                    ApplicationSettings::log_rotation,
+                                    ApplicationSettings::set_log_rotation,
+                                    cx,
+                                )),
+                            field()
+                                .label("按日期轮转")
+                                .description("本地时间跨天时换一个日志文件。")
+                                .child(log_switch_field(
+                                    "log-rotation-by-date",
+                                    "按日期轮转日志",
+                                    ApplicationSettings::log_rotation_by_date,
+                                    ApplicationSettings::set_log_rotation_by_date,
+                                    cx,
+                                )),
+                            field()
+                                .label("按大小轮转")
+                                .description("单个文件超过大小上限时换一个日志文件。")
+                                .child(log_switch_field(
+                                    "log-rotation-by-size",
+                                    "按大小轮转日志",
+                                    ApplicationSettings::log_rotation_by_size,
+                                    ApplicationSettings::set_log_rotation_by_size,
+                                    cx,
+                                )),
+                            field()
+                                .label("大小上限")
+                                .description("单个日志文件的大小上限，单位：MB；范围 1–1024。")
+                                .child(log_number_field(
+                                    window,
+                                    cx,
+                                    "log-rotation-max-size",
+                                    "日志文件大小上限（MB）",
+                                    ApplicationSettings::log_rotation_max_size_mb,
+                                    ApplicationSettings::set_log_rotation_max_size_mb,
+                                )),
+                            field()
+                                .label("保留数量")
+                                .description("最多保留的日志文件数量，含当前文件；范围 1–100。")
+                                .child(log_number_field(
+                                    window,
+                                    cx,
+                                    "log-rotation-max-files",
+                                    "保留的日志文件数量",
+                                    ApplicationSettings::log_rotation_max_files,
+                                    ApplicationSettings::set_log_rotation_max_files,
+                                )),
+                        ])
+                },
+            )));
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(page_header(cx))
+        .children(
+            ApplicationSettings::persistence_error(cx)
+                .map(|error| Alert::error("application-persistence-error", error).banner()),
+        )
+        .child(
+            div().flex_1().min_h_0().child(
+                Settings::new("application-settings")
+                    .with_group_variant(GroupBoxVariant::Outline)
+                    .page(page),
+            ),
+        )
+}
+
+fn page_header(cx: &mut Context<crate::app::App>) -> Div {
+    let reset = ApplicationSettings::is_modified(cx).then(|| {
+        Button::new("reset-application-settings")
+            .icon(Icon::new(IconName::Undo2))
+            .ghost()
+            .tooltip("恢复 YAML 默认值")
+            .on_click(|_, _, cx| ApplicationSettings::reset(cx))
+    });
+    let open_directory = Button::new("open-application-directory")
+        .label("打开程序目录")
+        .ghost()
+        .on_click(|_, _, cx| open_application_directory(cx));
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_lg().font_semibold().child("程序配置"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("根据 src/config/default.yaml 的 application 段生成。"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(open_directory)
+                        .when_some(reset, |this, reset| this.child(reset)),
+                ),
+        )
+}
+
+fn open_application_directory(cx: &mut gpui_kit::App) {
+    match crate::features::core_manager::app_data_dir() {
+        Ok(path) => cx.open_with_system(&path),
+        Err(error) => {
+            crate::features::application_config::ApplicationSettings::set_persistence_error(
+                cx,
+                format!("无法确定程序目录：{error}"),
+            );
+        }
+    }
+}
+
+/// One color scheme of the picker.
+#[derive(Clone, Debug)]
+struct SchemeOption {
+    /// The key of the scheme: the name of its file.
+    key: String,
+    /// The name shown.
+    label: String,
+    /// The colors of the scheme in the current mode, as the preview shows them.
+    preview: Vec<Hsla>,
+}
+
+impl SearchableListItem for SchemeOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.label.clone())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.key
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        query.is_empty()
+            || self.label.to_lowercase().contains(&query)
+            || self.key.to_lowercase().contains(&query)
+    }
+}
+
+/// The color schemes of the picker.
+struct SchemeDelegate {
+    items: Vec<SchemeOption>,
+}
+
+/// The schemes of the picker for the given mode.
+///
+/// A scheme with only a light theme is of no use in dark mode, and the other
+/// way around, so the list holds the schemes of the mode in use.
+fn scheme_delegate(mode: ThemeMode) -> SchemeDelegate {
+    let items = color_schemes::bundled_for(mode)
+        .into_iter()
+        .map(|scheme| SchemeOption {
+            label: scheme.name.to_string(),
+            preview: scheme.preview(mode),
+            key: scheme.key.clone(),
+        })
+        .collect();
+    SchemeDelegate { items }
+}
+
+impl SearchableListDelegate for SchemeDelegate {
+    type Item = SchemeOption;
+
+    fn items_count(&self, _section: usize) -> usize {
+        self.items.len()
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        self.items.get(ix.row)
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SearchableListItem<Value = V>,
+        V: PartialEq,
+    {
+        self.items
+            .iter()
+            .position(|item| item.value() == value)
+            .map(|index| IndexPath::default().row(index))
+    }
+
+    fn render_item(
+        &self,
+        _ix: IndexPath,
+        item: &Self::Item,
+        _checked: bool,
+        _window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Option<AnyElement> {
+        Some(
+            div()
+                // The mouse handlers need a hitbox, and a row of its own.
+                .id(SharedString::from(format!("scheme-option-{}", item.key)))
+                // The whole row is the target of the hover, so the preview
+                // follows the option that is highlighted and not only the
+                // name of it.
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().text_sm().child(item.label.clone()))
+                .child(scheme_swatches(&item.preview, cx.theme().border))
+                // Hovering a scheme shows it right away, so the choice can be
+                // made by looking at it.
+                .on_hover({
+                    let key = item.key.clone();
+                    move |hovered, window, cx| {
+                        let Some(app) = app_entity(window, cx) else {
+                            return;
+                        };
+                        app.update(cx, |app, cx| {
+                            if *hovered {
+                                app.preview_theme(&key, cx);
+                            } else {
+                                app.restore_theme(&key, cx);
+                            }
+                        });
+                    }
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+/// The swatches of a scheme: the colors the preview shows.
+fn scheme_swatches(colors: &[Hsla], border: Hsla) -> impl IntoElement {
+    let mut row = div().flex().items_center().gap_1();
+    for color in colors {
+        row = row.child(
+            div()
+                .size_3()
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(*color),
+        );
+    }
+    row
+}
+
+/// The state of the scheme picker.
+struct SchemeSelectState {
+    select: Entity<SelectState<SchemeDelegate>>,
+    /// The mode the list of schemes was built for.
+    mode: ThemeMode,
+    _subscription: gpui_kit::Subscription,
+    _dismiss_subscription: gpui_kit::Subscription,
+}
+
+/// The picker of the color scheme.
+///
+/// The state is built once and kept by the window, so the picker survives the
+/// frames the settings page is rendered in.
+fn theme_select_state(
+    window: &mut Window,
+    cx: &mut Context<crate::app::App>,
+) -> Entity<SelectState<SchemeDelegate>> {
+    let current = ApplicationSettings::theme_value(cx);
+    let mode = ApplicationSettings::current_mode(cx);
+    // The application itself, so the picker can change the theme.
+    let weak_app = cx.entity().downgrade();
+    let state = window.use_keyed_state(
+        SharedString::from("application-theme-select"),
+        cx,
+        |window, cx| {
+            let delegate = scheme_delegate(mode);
+            let selected = delegate.position(&current);
+            let select = cx.new(|cx| SelectState::new(delegate, selected, window, cx));
+            // Picking a scheme applies it and keeps it.
+            let weak = weak_app.clone();
+            let subscription = cx.subscribe(
+                &select,
+                move |_state: &mut SchemeSelectState,
+                      _,
+                      event: &SelectEvent<SchemeDelegate>,
+                      cx: &mut gpui_kit::Context<SchemeSelectState>| {
+                    let SelectEvent::Confirm(Some(key)) = event else {
+                        return;
+                    };
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    app.update(cx, |app, cx| {
+                        app.theme_preview = None;
+                        ApplicationSettings::set_theme_value(cx, key);
+                    });
+                },
+            );
+            // The list of schemes closes, so the scheme that was hovered is
+            // gone and its preview ends with it.
+            let weak = weak_app.clone();
+            let dismiss_subscription = cx.subscribe(
+                &select,
+                move |_state: &mut SchemeSelectState,
+                      _,
+                      _event: &DismissEvent,
+                      cx: &mut gpui_kit::Context<SchemeSelectState>| {
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    app.update(cx, |app, cx| app.restore_previewed_theme(cx));
+                },
+            );
+            SchemeSelectState {
+                select,
+                mode,
+                _subscription: subscription,
+                _dismiss_subscription: dismiss_subscription,
+            }
+        },
+    );
+    // The list holds the schemes of the mode in use; another mode means
+    // another list.
+    let outdated = state.read(cx).mode != mode;
+    if outdated {
+        let delegate = scheme_delegate(mode);
+        let select = state.read(cx).select.clone();
+        select.update(cx, |select, cx| select.set_items(delegate, window, cx));
+        state.update(cx, |state, _cx| state.mode = mode);
+    }
+    state.read(cx).select.clone()
+}
+
+/// The picker of the color scheme, as the settings page shows it.
+fn theme_field(select: Entity<SelectState<SchemeDelegate>>, current: String) -> AnyElement {
+    let label = color_schemes::find(&current)
+        .map(|scheme| scheme.name.to_string())
+        .unwrap_or(current);
+    Select::new(&select)
+        .w_full()
+        .placeholder(label)
+        .accessibility_label("配色主题")
+        .into_any_element()
+}
+
+/// The mode inside the color scheme: 跟随系统 / 浅色 / 深色.
+///
+/// The mode is switched inside the scheme in use, so a scheme with only one
+/// of the two modes has no mode to choose.
+fn theme_mode_field(cx: &App) -> impl IntoElement {
+    let value = ApplicationSettings::theme_mode_value(cx);
+    let options = [
+        ("system".to_string(), "跟随系统".to_string()),
+        ("light".to_string(), "浅色".to_string()),
+        ("dark".to_string(), "深色".to_string()),
+    ];
+    let label = options
+        .iter()
+        .find(|(option, _)| option == &value)
+        .map(|(_, label)| label.clone())
+        .unwrap_or(value);
+    Button::new("application-theme-mode")
+        .label(label)
+        .accessibility_label("明暗模式")
+        .dropdown_caret(true)
+        .w_full()
+        .disabled(!ApplicationSettings::can_switch_mode(cx))
+        .dropdown_menu(move |mut menu, _, _| {
+            for (value, label) in &options {
+                let value = value.clone();
+                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                    ApplicationSettings::set_theme_mode_value(cx, &value);
+                }));
+            }
+            menu
+        })
+}
+
+struct SubscriptionIntervalState {
+    input: Entity<InputState>,
+    value: f64,
+    _subscription: gpui_kit::Subscription,
+}
+
+fn subscription_interval_field(window: &mut Window, cx: &mut App) -> InputGroup {
+    let value = ApplicationSettings::subscription_update_interval(cx);
+    let state = window.use_keyed_state(
+        SharedString::from("application-subscription-update-interval"),
+        cx,
+        |window, cx| {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).default_value(format_interval(value)));
+            let _subscription = cx.subscribe_in(&input, window, {
+                move |state: &mut SubscriptionIntervalState, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if let Ok(parsed) = input.read(cx).value().parse::<f64>() {
+                            if parsed.is_finite() {
+                                let value = parsed.max(1.0);
+                                ApplicationSettings::set_subscription_update_interval(cx, value);
+                                state.value = value;
+                            }
+                        }
+                    }
+                }
+            });
+            SubscriptionIntervalState {
+                input,
+                value,
+                _subscription,
+            }
+        },
+    );
+    state.update(cx, |state, cx| {
+        if state.value != value {
+            state.value = value;
+            state.input.update(cx, |input, cx| {
+                input.set_value(format_interval(value), window, cx);
+            });
+        }
+    });
+    let input = state.read(cx).input.clone();
+    InputGroup::new("application-subscription-update-interval-group")
+        .aria_label("订阅更新间隔")
+        .input(InputGroupInput::new(&input).aria_label("订阅更新间隔（小时）"))
+        .addon(
+            InputGroupAddon::new("application-subscription-update-interval-unit")
+                .align(InputGroupAddonAlignment::InlineEnd)
+                .child(
+                    div()
+                        .px_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("小时"),
+                ),
+        )
+}
+
+fn format_interval(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+fn switch_field(
+    id: &'static str,
+    title: &'static str,
+    value: fn(&App) -> bool,
+    set_value: fn(&mut App, bool),
+    cx: &App,
+) -> Switch {
+    Switch::new(SharedString::from(format!("application-switch-{id}")))
+        .accessibility_label(title)
+        .checked(value(cx))
+        .on_click(move |checked, _, cx| set_value(cx, *checked))
+}
+
+/// A switch of the log settings.
+///
+/// The rules of the log are used the next time a line is written, so they are
+/// handed to the log right away.
+fn log_switch_field(
+    id: &'static str,
+    title: &'static str,
+    value: fn(&App) -> bool,
+    set_value: fn(&mut App, bool),
+    cx: &App,
+) -> Switch {
+    Switch::new(SharedString::from(format!("application-switch-{id}")))
+        .accessibility_label(title)
+        .checked(value(cx))
+        .on_click(move |checked, _, cx| {
+            set_value(cx, *checked);
+            crate::features::logging::apply_policy(cx);
+        })
+}
+
+/// The state of a number of the log settings.
+struct LogNumberState {
+    input: Entity<InputState>,
+    value: u64,
+    _subscription: gpui_kit::Subscription,
+}
+
+/// A number of the log settings, as the settings page shows it.
+fn log_number_field(
+    window: &mut Window,
+    cx: &mut App,
+    id: &'static str,
+    label: &'static str,
+    value: fn(&App) -> u64,
+    set_value: fn(&mut App, u64),
+) -> InputGroup {
+    let current = value(cx);
+    let state = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current.to_string()));
+        let _subscription = cx.subscribe_in(&input, window, {
+            move |state: &mut LogNumberState, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Ok(parsed) = input.read(cx).value().parse::<f64>() {
+                        if parsed.is_finite() {
+                            let value = parsed.round().max(1.0) as u64;
+                            set_value(cx, value);
+                            state.value = value;
+                            crate::features::logging::apply_policy(cx);
+                        }
+                    }
+                }
+            }
+        });
+        LogNumberState {
+            input,
+            value: current,
+            _subscription,
+        }
+    });
+    state.update(cx, |state, cx| {
+        if state.value != current {
+            state.value = current;
+            state.input.update(cx, |input, cx| {
+                input.set_value(current.to_string(), window, cx);
+            });
+        }
+    });
+    let input = state.read(cx).input.clone();
+    InputGroup::new(SharedString::from(format!("application-{id}-group")))
+        .aria_label(label)
+        .input(InputGroupInput::new(&input).aria_label(label))
+}

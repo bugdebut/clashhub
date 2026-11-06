@@ -1,0 +1,146 @@
+# 技术栈清单
+
+## Rust toolchain
+
+- **Configuration:** repository-root `rust-toolchain.toml`
+- **Channel policy:** `stable` until the project validates a specific pinned release against GPUI Kit and its platform requirements
+- **Profile/components:** `minimal`, `rustfmt`, `clippy`
+- **Ownership:** this file is the single source of truth for the channel and components; do not duplicate a conflicting version elsewhere
+- **Change validation:** record the reason and compatibility evidence, then run `rustc --version`, `cargo check`, `cargo fmt --check`, and `cargo clippy --all-targets --all-features -- -D warnings` where supported
+
+本文件是项目当前采用技术的事实清单。技术升级后，应更新本文件，不要仅依赖 `Cargo.toml` 推断用途和架构约束。
+
+## 当前技术
+
+| 技术 | 状态 | 版本/策略 | 用途 | 使用边界 | 官方文档 |
+|---|---|---|---|---|---|
+| Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
+| Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
+| GPUI Kit | 已采用 | 以 `Cargo.toml` 的版本约束为准；升级前核对变更 | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
+| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.8.1），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
+| serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
+| reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
+| serde / serde_json | 已采用 | 精确版本见 `Cargo.toml` | GitHub Release API JSON 解析 | `src/features/core_manager/`、`src/domain/` | https://serde.rs/ |
+| flate2 | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo `.gz` 包 | `src/features/core_manager/` | https://docs.rs/flate2/ |
+| zip | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo Windows `.zip` 包 | `src/features/core_manager/` | https://docs.rs/zip/ |
+| rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
+| base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置 | 仅 `src/features/subscription_manager/` | https://docs.rs/base64/ |
+| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.8.1`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
+| tree-sitter 与 tree-sitter-yaml | 已采用（经 gpui-component 特性引入） | `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`（gpui-component 的 tree-sitter 特性依赖）；以 lockfile 为准 | 增量语法解析，驱动 YAML 高亮与折叠区间 | 仅经 gpui-component 间接使用，项目代码不直接调用 tree-sitter API | https://tree-sitter.github.io/tree-sitter/ |
+| objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData` | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
+| tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |
+| image | 已采用 | `0.25`，仅 `png` 特性 | 解码应用图标（PNG）与托盘图标的像素 | 仅 `src/tray.rs` | https://docs.rs/image/ |
+| winres | 已采用（仅 Windows 目标，构建期） | `0.1` | 把 `src/icon/windows/CatHead-color.ico` 嵌进可执行文件的资源 | 仅 `build.rs`（`cfg(windows)` 分支） | https://docs.rs/winres/ |
+| Rust 测试工具链 | 已采用 | 随 Rust 工具链及所选测试依赖 | 单元测试、集成测试与质量门禁 | `src/` 与 `tests/` | https://doc.rust-lang.org/book/ch11-00-testing.html |
+
+> 上表记录的是项目设计约定，不代表已在所有操作系统完成验证。依赖的实际解析版本以 lockfile 和构建结果为准。
+
+### GPUI Kit Assets（Lucide 图标）
+
+- **状态：** 已采用，通过 `gpui_kit::assets` 和 `gpui_kit::component::Icon` 使用，不直接引用 assets crate。
+- **用途：** 为颜色模式切换、导航和配置操作提供 Lucide SVG 图标。
+- **版本策略：** 与 GPUI Kit 同版本（当前 0.8.1，内置 Lucide 1.43.0）；升级 GPUI Kit 时同步验证。
+- **使用范围：** `src/main.rs` 的 `AppAssets` 资源组合及 UI 图标的声明。
+- **禁止范围：** 业务/功能模块不得直接依赖图标资源；不得改用 `AllAssets` 嵌入完整图标目录。
+- **选择理由：** 统一 `IconName` 与资源加载接口，避免应用绕过 GPUI Kit facade；`icon_assets!` 宏可按需只编译额外 SVG。
+- **替代方案：** `lucide-gpui` 会引入另一套 GPUI 类型，不采用；直接依赖 `gpui-kit-assets` 已无必要（见 `docs/decisions/0005-theme-and-lucide-assets.md`）。
+- **官方文档：** https://gpui-kit.com/component/icon/、https://docs.rs/gpui-kit-assets/、https://lucide.dev/
+- **依赖入口：** `Cargo.toml` 仅声明 `gpui-kit`；`src/main.rs` 使用 `gpui_kit::assets::icon_assets!(ExtraIcons, [Sun, Moon])`。
+- **验证命令：** `cargo check`、`cargo test`、`cargo build`；额外图标未注册时按钮空白，可通过运行应用目视确认。
+- **风险与约束：** 图标 ID 写错会在编译期报错；运行时资源缺失表现为空白图标；许可证为 Apache-2.0（crate）/ ISC（Lucide SVG），随依赖保留声明。
+- **升级与回退：** 随 GPUI Kit 升级并检查图标变体；回退时可恢复直接 assets 依赖，但需保持版本一致。
+- **关联文档：** `docs/decisions/0005-theme-and-lucide-assets.md`、`docs/plans/gpui-kit-mihomo-persistence.md`。
+
+### serde_yaml
+
+- **状态：** 已采用；上游 0.9 标记 deprecated，后续升级必须复核维护状态。
+- **用途：** 解析默认 YAML、`settings.yaml` 和 `application.yaml`，生成字段元数据，计算稀疏覆盖、深合并、空值清理及运行时 YAML。
+- **版本策略：** `serde_yaml = "0.9"`，实际锁定为 `0.9.34+deprecated`；与现有 serde 技术栈保持一致。
+- **使用范围：** `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/`；页面通过对应功能接口访问，不直接操作 YAML Value。
+- **选择理由：** 完整支持 YAML 类型、转义、映射、数组与序列化，避免继续扩展手写解析器。
+- **替代方案：** 手写解析器无法可靠覆盖需求；迁移其他 YAML crate 需先验证 API、维护状态与输出兼容性。
+- **验证命令：** `cargo test features::application_config`、`cargo test features::mihomo_config`、`cargo test`、`cargo clippy --all-targets --all-features -- -D warnings`。
+- **风险与约束：** 配置可能包含 secret/TLS 私钥，不写日志或仓库；原子写入并在 Unix 使用 0600。损坏的自定义文件回退默认并显示错误。
+- **回退策略：** 配置模块隔离依赖，可替换实现；回退不得删除用户 `settings.yaml` 或 `application.yaml`。
+- **关联文档：** `docs/decisions/0006-mihomo-yaml-persistence.md`、`docs/designs/gpui-kit-mihomo-persistence.md`。
+
+### rusqlite（SQLite）
+
+- **状态：** 已采用。
+- **用途：** 保存订阅名称、URL、User-Agent、启用状态、响应头解析出的用量/过期信息、更新时间、错误信息和唯一本地文件名。
+- **版本策略：** `rusqlite = { version = "0.32", features = ["bundled"] }`；lockfile 锁定实际版本，升级时核对 SQLite 版本与 rusqlite 迁移说明。
+- **使用范围：** 仅 `src/features/subscription_manager/`；页面通过订阅仓库接口访问，不直接写 SQL。
+- **禁止范围：** 不用于 Mihomo 程序配置、内核元数据或通用键值存储；不把数据库路径传给 UI 层拼接。
+- **选择理由：** 嵌入式事务和唯一约束适合本地订阅元数据；`bundled` 避免依赖系统 SQLite，提升跨平台一致性。
+- **替代方案：** YAML/JSON 文件实现简单，但缺少事务和唯一约束；系统 SQLite 可减少编译时间但增加平台差异。
+- **官方文档：** https://docs.rs/rusqlite/、https://www.sqlite.org/docs.html
+- **依赖入口：** `Cargo.toml` 的 `rusqlite`；数据库文件为应用数据目录 `subscriptions.sqlite3`。
+- **验证命令：** `cargo test features::subscription_manager`、`cargo check`、`cargo clippy --all-targets --all-features -- -D warnings`。
+- **风险与约束：** `bundled` 增加首次编译时间；订阅内容可能敏感，不写日志或仓库；删除订阅必须同时处理数据库记录和本地文件。
+- **升级策略：** 仅在需要 SQLite 新特性或安全修复时升级；升级后运行订阅仓库测试和完整质量门禁。
+- **回退策略：** 可移除订阅模块并保留数据库/文件；回退不得自动删除用户订阅数据。
+- **关联文档：** `docs/decisions/0007-subscription-sqlite-flat-mihomo-config.md`。
+
+### base64
+
+- **状态：** 已采用。
+- **用途：** 解码 Base64 编码的远程订阅正文，再按 YAML 验证并保存明文配置。
+- **版本策略：** `base64 = "0.22"`；lockfile 锁定补丁版本。
+- **使用范围：** 仅 `src/features/subscription_manager/`。
+- **禁止范围：** 不用于其他配置或网络协议字段。
+- **选择理由：** 成熟实现覆盖 padding、字符集和错误边界；避免手写解码。
+- **替代方案：** 手写解码可减少依赖，但容易引入边界错误。
+- **官方文档：** https://docs.rs/base64/
+- **依赖入口：** `Cargo.toml` 的 `base64`。
+- **验证命令：** `cargo test features::subscription_manager`。
+- **风险与约束：** Base64 解码成功不代表 YAML 合法，必须继续通过 serde_yaml 验证。
+- **升级策略：** 跟随兼容版本升级并运行订阅解析测试。
+- **回退策略：** 移除 Base64 支持会影响需求，不建议；如回退必须先发布格式说明。
+- **关联文档：** `docs/decisions/0007-subscription-sqlite-flat-mihomo-config.md`。
+
+### gpui-component 与 tree-sitter（YAML 高亮与折叠）
+
+- **状态：** 已采用（见 `docs/decisions/0009-tree-sitter-yaml-highlighting.md`）。
+- **用途：** 运行时配置查看器的 YAML 语法高亮与代码折叠。
+- **版本策略：** `gpui-component = "0.8.1"`，与 `gpui-kit` 的版本一致，避免两份组件类型并存。`tree-sitter` 等由 gpui-component 的可选特性拉入，锁定在 lockfile 中。
+- **使用范围：** 仅经 gpui-component 的编辑器组件使用；项目代码不直接调用 tree-sitter API。
+- **禁止范围：** 不为其他语言启用高亮特性（只启用 `tree-sitter-yaml`，不启用 `tree-sitter-languages`）。
+- **选择理由：** gpui-component 提供的 YAML 高亮只在 tree-sitter 路径下存在（syntect 路径不含 YAML）；只启用 YAML 特性，新增依赖最少。
+- **替代方案：** 只做搜索、行号、只读，不做高亮与折叠（零新依赖，但不满足需求）；自实现 YAML 着色与折叠（维护成本高）。
+- **依赖入口：** `Cargo.toml` 中的 `gpui-component`。
+- **许可证：** `tree-sitter` 与 `tree-sitter-yaml`、`tree-sitter-json`、`tree-sitter-language` 为 MIT；`streaming-iterator` 为 MIT OR Apache-2.0。已在 crates.io 核对，均未撤回。
+- **构建前提：** `tree-sitter` 包含 C 代码，需要 C 编译器（macOS 上的 Apple clang 已验证可用）。`tree-sitter-language` 要求 Rust 1.90 或更新版本，当前工具链 1.99.1 满足。
+- **新增依赖（已验证）：** `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`、`tree-sitter-language 0.1.9`、`streaming-iterator 0.1.9`。
+- **验证命令：** `cargo check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`；运行应用中目视确认高亮与折叠。
+- **风险与约束：** 增加编译时间与二进制体积（未测量具体数值，后续若作为性能指标需补充基线）；tree-sitter 语法版本随 gpui-component 升级一起核对。
+- **升级策略：** 随 gpui-component 升级，检查 `tree-sitter` 主版本变化与 YAML 高亮是否仍正常。
+- **回退策略：** 从 `Cargo.toml` 移除 `gpui-component` 依赖，并把编辑器替换回只读文本视图（运行时配置查看器已有的降级形式）。
+
+## 技术登记模板
+
+新增一项技术时，按需复制下面的结构并填写完整：
+
+### 技术名称
+
+- **状态：** 评估中 / 已采用 / 弃用中 / 已移除
+- **用途：** 要解决的具体问题
+- **版本策略：** 精确版本、兼容范围、升级频率和锁定策略
+- **使用范围：** 哪些 crate、模块或页面可以使用
+- **禁止范围：** 哪些模块不应直接依赖它
+- **选择理由：** 与项目目标相关的可验证理由
+- **替代方案：** 至少一个候选项及未选择原因
+- **官方文档：** 与采用版本匹配的文档、迁移指南和示例
+- **依赖入口：** Cargo.toml、配置文件或构建脚本位置
+- **验证命令：** 格式化、构建、测试、静态检查、安全/许可证检查
+- **风险与约束：** 兼容性、跨平台、性能、体积、安全、许可证、维护状态
+- **升级策略：** 何时升级、升级前后需要检查什么
+- **回退策略：** 如何禁用、替换或回滚
+- **关联文档：** 架构、ADR、计划、设计和 UI 区域映射
+
+## 依赖边界建议
+
+- 页面代码不应直接承担数据库、网络或文件系统适配细节。
+- 外部技术优先放在 `infrastructure/` 或对应的适配模块中。
+- 业务规则放在 `features/` 或 `domain/`，尽量避免依赖具体 UI 框架。
+- 若技术只服务一个功能，先限定在该功能内；确认需要共享后再抽取公共接口。
+- 不要为了“架构完整”提前引入未使用的框架或重复功能的依赖。

@@ -1,0 +1,406 @@
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::App;
+use crate::features::application_config::ApplicationSettings;
+use crate::features::node_latency::Latency;
+use crate::features::subscription_manager::nodes::{
+    nodes_for_tab, source_subscriptions, NodeSort, NodeSource,
+};
+use crate::pages::components::node_card::{card_columns, node_card};
+
+/// Page ID: page.nodes
+/// Aliases: 节点, 节点列表
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    let source = &app.subscriptions.node_source;
+    let problems = &app.subscriptions.node_problems;
+    let missing = match source {
+        NodeSource::Ready { missing, .. } => *missing,
+        _ => 0,
+    };
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(page_header(source.nodes().len(), app, cx))
+        .children(problems.iter().enumerate().map(|(index, problem)| {
+            Alert::warning(
+                SharedString::from(format!("node-problem-{index}")),
+                problem.clone(),
+            )
+            .banner()
+        }))
+        .when(missing > 0, |this| {
+            this.child(
+                Alert::warning(
+                    SharedString::from("node-missing-from-core"),
+                    format!(
+                        "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
+                    ),
+                )
+                .banner(),
+            )
+        })
+        .children(app.subscriptions.latency_error.iter().map(|error| {
+            Alert::error(SharedString::from("node-latency-error"), error.clone()).banner()
+        }))
+        .children(app.subscriptions.speed_test_error.iter().map(|error| {
+            Alert::error(SharedString::from("node-speed-settings-error"), error.clone()).banner()
+        }))
+        .child(speed_test_settings(window, cx))
+        .when(matches!(source, NodeSource::Ready { .. }), |this| {
+            this.child(node_toolbar(app, cx))
+        })
+        .child(node_content(app, window, cx))
+}
+
+fn page_header(count: usize, app: &App, cx: &mut Context<App>) -> Div {
+    let testing = app.subscriptions.latency_running;
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .p_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_lg().font_semibold().child("节点"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("启用订阅中的全部节点，共 {count} 个。")),
+                ),
+        )
+        .child(
+            Button::new("node-latency-test")
+                .small()
+                .label(if testing {
+                    "测试中…"
+                } else {
+                    "测试延迟"
+                })
+                .disabled(testing || count == 0)
+                .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                    if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.measure_providers_latency(cx));
+                    }
+                }),
+        )
+}
+
+/// Tabs grouped by source subscription, plus the sort menu.
+fn node_toolbar(app: &App, cx: &mut Context<App>) -> Div {
+    let sources = source_subscriptions(app.subscriptions.node_source.nodes());
+    let selected = effective_tab(app);
+
+    let mut tabs = vec![Tab::new().label("全部")];
+    tabs.extend(
+        sources
+            .iter()
+            .map(|source| Tab::new().label(source.clone())),
+    );
+    let selected_index = match &selected {
+        None => 0,
+        Some(name) => sources
+            .iter()
+            .position(|source| source == name)
+            .map_or(0, |i| i + 1),
+    };
+    let tab_sources: Vec<Option<String>> = std::iter::once(None)
+        .chain(sources.iter().cloned().map(Some))
+        .collect();
+
+    let current_sort = app.subscriptions.node_sort;
+    let current_label = sort_label(current_sort);
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            TabBar::new("node-source-tabs")
+                .underline()
+                .selected_index(selected_index)
+                .children(tabs)
+                .on_click(move |index, window, cx| {
+                    let tab = tab_sources.get(*index).cloned().flatten();
+                    if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.select_node_tab(tab, cx));
+                    }
+                }),
+        )
+        .child(
+            Button::new("node-sort-menu")
+                .ghost()
+                .small()
+                .label(current_label)
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for sort in [
+                        NodeSort::NameAscending,
+                        NodeSort::NameDescending,
+                        NodeSort::LatencyAscending,
+                    ] {
+                        let checked = sort == current_sort;
+                        menu = menu.item(
+                            PopupMenuItem::new(sort_label(sort))
+                                .checked(checked)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(app) =
+                                        crate::pages::settings::app_entity(window, cx)
+                                    {
+                                        app.update(cx, |app, cx| app.set_node_sort(sort, cx));
+                                    }
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+}
+
+fn sort_label(sort: NodeSort) -> &'static str {
+    match sort {
+        NodeSort::NameAscending => "名称 A→Z",
+        NodeSort::NameDescending => "名称 Z→A",
+        NodeSort::LatencyAscending => "延迟从低到高",
+    }
+}
+
+/// The tab the user chose, or "全部" if that subscription no longer has nodes.
+fn effective_tab(app: &App) -> Option<String> {
+    let sources = source_subscriptions(app.subscriptions.node_source.nodes());
+    match &app.subscriptions.node_tab {
+        Some(name) if sources.contains(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement {
+    let nodes = match &app.subscriptions.node_source {
+        NodeSource::Idle | NodeSource::Loading => return loading_state(),
+        NodeSource::NotRunning { nodes } => nodes,
+        NodeSource::Failed(reason) => return failed_state(reason, cx),
+        NodeSource::Ready { nodes, .. } => nodes,
+    };
+    if nodes.is_empty() && !app.subscriptions.node_source.core_is_down() {
+        return div()
+            .flex_1()
+            .size_full()
+            .child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("内核中没有订阅节点"))
+                        .description(
+                            EmptyDescription::new()
+                                .child("请先在订阅页添加并启用订阅，然后启动内核。"),
+                        ),
+                ),
+            )
+            .into_any_element();
+    }
+
+    let shown = nodes_for_tab(
+        nodes,
+        effective_tab(app).as_deref(),
+        app.subscriptions.node_sort,
+        &app.subscriptions.latency,
+    );
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .when(app.subscriptions.node_source.core_is_down(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Alert::warning(
+                            SharedString::from("node-core-down"),
+                            "内核未启动，下面显示的是上次测速的结果。".to_string(),
+                        )
+                        .banner(),
+                    )
+                    .child(start_core_button(cx)),
+            )
+        })
+        .child(
+            div()
+                .grid()
+                .grid_cols(card_columns(window))
+                .gap_4()
+                .children(shown.iter().enumerate().map(|(index, node)| {
+                    let latency = app
+                        .subscriptions
+                        .latency
+                        .get(&node.runtime_name)
+                        .cloned()
+                        .unwrap_or(Latency::Pending);
+                    let testing = app.subscriptions.latency_target.as_deref()
+                        == Some(node.runtime_name.as_str());
+                    let caps = app
+                        .subscriptions
+                        .node_caps
+                        .get(&node.runtime_name)
+                        .copied()
+                        .unwrap_or_default();
+                    node_card("node", index, node, caps, &latency, testing, cx)
+                })),
+        )
+        .into_any_element()
+}
+
+/// Same responsive breakpoints as the subscriptions grid.
+fn loading_state() -> AnyElement {
+    div()
+        .flex_1()
+        .size_full()
+        .child(
+            Empty::new()
+                .header(EmptyHeader::new().title(EmptyTitle::new().child("正在从内核读取节点…"))),
+        )
+        .into_any_element()
+}
+
+/// Shown instead of any node list when the core is stopped. It offers the same
+/// start action as the core page.
+/// The button that starts the core, shown while it is not running.
+fn start_core_button(_cx: &mut Context<App>) -> AnyElement {
+    Button::new("node-start-core")
+        .primary()
+        .small()
+        .label("启动内核")
+        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+            if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                app.update(cx, |app, cx| app.start_core(cx));
+            }
+        })
+        .into_any_element()
+}
+
+fn failed_state(reason: &str, cx: &mut Context<App>) -> AnyElement {
+    div()
+        .flex_1()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .child(
+            Empty::new().header(
+                EmptyHeader::new()
+                    .title(EmptyTitle::new().child("无法读取内核中的节点"))
+                    .description(EmptyDescription::new().child(reason.to_string())),
+            ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("请检查内核的 controller 地址与密钥，然后切换到其他页面再返回。"),
+        )
+        .into_any_element()
+}
+
+/// Holds the two speed-test inputs across renders. The values are only written to
+/// the program config when 保存 is pressed.
+struct SpeedTestInputState {
+    url: Entity<InputState>,
+    timeout: Entity<InputState>,
+}
+
+/// Quick settings for the per-node speed test: the test URL and the timeout in ms.
+fn speed_test_settings(window: &mut Window, cx: &mut Context<App>) -> Div {
+    let inputs = window.use_keyed_state(
+        SharedString::from("speed-test-settings"),
+        cx,
+        |window, cx| {
+            let url = ApplicationSettings::speed_test_url(cx);
+            let timeout = ApplicationSettings::speed_test_timeout(cx);
+            SpeedTestInputState {
+                url: cx.new(|cx| InputState::new(window, cx).default_value(url)),
+                timeout: cx
+                    .new(|cx| InputState::new(window, cx).default_value(timeout.to_string())),
+            }
+        },
+    );
+    let url_input = inputs.read(cx).url.clone();
+    let timeout_input = inputs.read(cx).timeout.clone();
+
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("测速"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(&url_input).aria_label("测速 URL").small()),
+        )
+        .child(
+            div().w(px(120.0)).child(
+                Input::new(&timeout_input)
+                    .aria_label("测速超时（毫秒）")
+                    .small(),
+            ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("ms"),
+        )
+        .child(
+            Button::new("speed-test-save")
+                .small()
+                .label("保存")
+                .on_click(move |_, window: &mut Window, cx: &mut gpui_kit::App| {
+                    let url = url_input.read(cx).value().to_string();
+                    let timeout = timeout_input.read(cx).value().to_string();
+                    if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                        app.update(cx, |app, cx| {
+                            app.save_speed_test_settings(&url, &timeout, cx)
+                        });
+                    }
+                }),
+        )
+}

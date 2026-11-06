@@ -1,0 +1,74 @@
+#!/bin/sh
+#
+# 提交信息检查。
+#
+# agent 的提交带 Co-Authored-By 尾注（见 CONTRIBUTING.md 的「提交」一节）。
+# 带这个尾注的提交，标题必须是 `<type>(<scope>): <subject>`，并且必须带上
+# CHANGELOG.md 的改动，好让更新记录跟得上。
+#
+# 别人的提交没有这个尾注，标题不受限制，因此这个钩子不会挡住人写的提交。
+
+set -eu
+
+message_file="$1"
+
+if [ ! -f "$message_file" ]; then
+    echo "提交信息文件不存在：$message_file" >&2
+    exit 1
+fi
+
+# 没有 agent 尾注就不是 agent 的提交，放行。
+if ! grep -Eq '^[[:space:]]*(Co-Authored-By|Agent):[[:space:]]*(Claude Code|Codex)' "$message_file"; then
+    exit 0
+fi
+
+# 标题是第一条既不是空行也不是注释的行。
+subject="$(sed -n '1{/^[[:space:]]*#/d;/^[[:space:]]*$/d;p;};q' "$message_file")"
+
+if ! printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|deps)\([a-z0-9][a-z0-9._/-]*\): .+'; then
+    cat >&2 <<'EOF'
+提交标题不符合 agent 的格式。
+
+agent 的提交标题必须是：
+
+    <type>(<scope>): <subject>
+
+type 取这些之一：
+    feat     新功能
+    fix      修问题
+    docs     文档
+    style    只改格式
+    refactor 重构
+    perf     性能
+    test     测试
+    build    构建
+    ci       持续集成
+    chore    杂务
+    revert   回退
+    deps     依赖
+
+scope 是小写的模块名，例如 nodes、policy-groups、docs、build。
+subject 用一句话说清改了什么，句末不加句号。
+
+例子：
+    feat(nodes): 节点卡片显示协议与 UDP 能力
+    fix(policy-groups): 出口分组不显示已删除的成员
+EOF
+    exit 1
+fi
+
+# 标题不超过 100 个字符（按字符算，中文一个字算一个）。
+length="$(printf '%s' "$subject" | wc -m | tr -d ' ')"
+if [ "$length" -gt 100 ]; then
+    echo "提交标题过长：$length 个字符，最多 100 个。" >&2
+    exit 1
+fi
+
+# agent 的提交要带上更新记录。
+repository_root="$(git rev-parse --show-toplevel)"
+if ! git -C "$repository_root" diff --cached --name-only --diff-filter=ACMR | grep -Fxq 'CHANGELOG.md'; then
+    echo "agent 的提交要在 CHANGELOG.md 的 Unreleased 里写一条更新记录。" >&2
+    exit 1
+fi
+
+exit 0

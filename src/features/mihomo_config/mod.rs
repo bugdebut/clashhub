@@ -1,0 +1,861 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use gpui_kit::{App, Global, Task};
+use serde_yaml::{Mapping, Value};
+
+use crate::features::config_support::{
+    atomic_write, deep_merge, difference, empty_mapping, parse_list, prune_empty, scalar_text,
+    set_value_at, value_at,
+};
+use crate::features::core_manager;
+use crate::features::runtime_config;
+use crate::features::subscription_manager::store::SubscriptionStore;
+
+pub const DEFAULT_CONFIG_YAML: &str = include_str!("../../config/default.yaml");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigCategory {
+    Global,
+    Dns,
+    Tun,
+    Ntp,
+}
+
+impl ConfigCategory {
+    pub const ALL: [Self; 4] = [Self::Global, Self::Dns, Self::Tun, Self::Ntp];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Global => "全局配置",
+            Self::Dns => "DNS 配置",
+            Self::Tun => "TUN 配置",
+            Self::Ntp => "NTP 配置",
+        }
+    }
+
+    fn from_path(path: &str) -> Self {
+        match path.split('.').next() {
+            Some("dns") => Self::Dns,
+            Some("tun") => Self::Tun,
+            Some("ntp") => Self::Ntp,
+            _ => Self::Global,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigFieldKind {
+    Switch,
+    Input,
+    Textarea,
+    Dropdown(Vec<(String, String)>),
+    NumberInput { min: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigField {
+    pub path: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub kind: ConfigFieldKind,
+    pub default: Value,
+}
+
+impl ConfigField {
+    pub fn is_list(&self) -> bool {
+        self.default.is_sequence()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigGroup {
+    pub category: ConfigCategory,
+    pub title: String,
+    pub fields: Vec<ConfigField>,
+}
+
+#[derive(Debug)]
+pub struct MihomoSettings {
+    default_root: Value,
+    values: Value,
+    groups: Vec<ConfigGroup>,
+    storage_path: Option<PathBuf>,
+    persistence_error: Option<String>,
+    save_task: Option<Task<()>>,
+    save_generation: u64,
+}
+
+impl Global for MihomoSettings {}
+
+impl MihomoSettings {
+    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        let document: Value = serde_yaml::from_str(yaml).map_err(|error| error.to_string())?;
+        let default_root = mihomo_root(&document)?;
+        let groups = build_groups(&default_root)?;
+        Ok(Self {
+            values: default_root.clone(),
+            default_root,
+            groups,
+            storage_path: None,
+            persistence_error: None,
+            save_task: None,
+            save_generation: 0,
+        })
+    }
+
+    fn from_yaml_and_path(yaml: &str, path: PathBuf) -> Result<Self, String> {
+        let mut settings = Self::from_yaml(yaml)?;
+        settings.storage_path = Some(path.clone());
+        match read_overrides(&path) {
+            Ok(Some(overrides)) => {
+                settings.values = deep_merge(&settings.default_root, &overrides);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                settings.persistence_error = Some(format!("读取自定义配置失败：{error}"));
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn groups_for(&self, category: ConfigCategory) -> Vec<ConfigGroup> {
+        self.groups
+            .iter()
+            .filter(|group| group.category == category)
+            .cloned()
+            .collect()
+    }
+
+    pub fn bool_value(cx: &App, path: &str) -> bool {
+        cx.global::<Self>()
+            .value(path)
+            .as_bool()
+            .unwrap_or_else(|| panic!("{path} is not a boolean setting"))
+    }
+
+    pub fn text_value(cx: &App, path: &str) -> String {
+        cx.global::<Self>()
+            .value(path)
+            .as_str()
+            .unwrap_or_else(|| panic!("{path} is not a text setting"))
+            .to_string()
+    }
+
+    pub fn list_value(cx: &App, path: &str) -> String {
+        cx.global::<Self>()
+            .value(path)
+            .as_sequence()
+            .unwrap_or_else(|| panic!("{path} is not a list setting"))
+            .iter()
+            .map(scalar_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn number_value(cx: &App, path: &str) -> f64 {
+        cx.global::<Self>()
+            .value(path)
+            .as_f64()
+            .unwrap_or_else(|| panic!("{path} is not a numeric setting"))
+    }
+
+    /// The text of a setting, by its path.
+    ///
+    /// The path may point into a setting, e.g. `geox-url.geosite`.
+    pub fn text_at(&self, path: &str) -> String {
+        self.value(path).as_str().unwrap_or_default().to_string()
+    }
+
+    /// Whether a setting is on, by its path.
+    pub fn bool_at(&self, path: &str) -> bool {
+        self.value(path).as_bool().unwrap_or_default()
+    }
+
+    pub fn set_bool(cx: &mut App, path: &str, value: bool) {
+        Self::set_value(cx, path, Value::from(value), false);
+    }
+
+    pub fn set_text(cx: &mut App, path: &str, value: String) {
+        Self::set_value(cx, path, Value::from(value), true);
+    }
+
+    pub fn set_list(cx: &mut App, path: &str, value: String) {
+        let numeric = cx.global::<Self>().list_is_numeric(path);
+        let values = match parse_list(&value, numeric, path) {
+            Ok(values) => values,
+            Err(error) => {
+                cx.global_mut::<Self>().persistence_error = Some(error);
+                cx.refresh_windows();
+                return;
+            }
+        };
+        Self::set_value(cx, path, Value::Sequence(values), true);
+    }
+
+    pub fn set_number(cx: &mut App, path: &str, value: f64) {
+        Self::set_value(cx, path, Value::from(value), false);
+    }
+
+    pub fn is_modified(cx: &App) -> bool {
+        let settings = cx.global::<Self>();
+        settings.values != settings.default_root
+    }
+
+    pub fn persistence_error(cx: &App) -> Option<String> {
+        cx.global::<Self>().persistence_error.clone()
+    }
+
+    pub fn reset(cx: &mut App) {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            settings.save_generation += 1;
+            settings.save_task = None;
+            settings.values = settings.default_root.clone();
+            settings.save_overrides()
+        };
+        cx.global_mut::<Self>().persistence_error = result.err();
+        if cx.global::<Self>().persistence_error.is_none() {
+            regenerate_runtime(cx);
+        }
+        cx.refresh_windows();
+    }
+
+    #[allow(dead_code)]
+    pub fn runtime_yaml(&self) -> Result<String, String> {
+        serde_yaml::to_string(&self.runtime_root()).map_err(|error| error.to_string())
+    }
+
+    pub fn runtime_value(&self) -> Value {
+        self.runtime_root()
+    }
+
+    fn runtime_root(&self) -> Value {
+        let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
+        let merged = deep_merge(&self.default_root, &overrides);
+        prune_empty(merged).unwrap_or_else(empty_mapping)
+    }
+
+    fn value(&self, path: &str) -> &Value {
+        value_at(&self.values, path).unwrap_or_else(|| panic!("unknown mihomo setting: {path}"))
+    }
+
+    pub fn is_list(&self, path: &str) -> bool {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.fields)
+            .find(|field| field.path == path)
+            .is_some_and(ConfigField::is_list)
+    }
+
+    fn list_is_numeric(&self, path: &str) -> bool {
+        let default = &self
+            .groups
+            .iter()
+            .flat_map(|group| &group.fields)
+            .find(|field| field.path == path)
+            .unwrap_or_else(|| panic!("unknown mihomo setting: {path}"))
+            .default;
+        default
+            .as_sequence()
+            .and_then(|items| items.first())
+            .is_some_and(Value::is_number)
+            || matches!(
+                path,
+                "tun.include-uid-range"
+                    | "tun.exclude-uid"
+                    | "tun.exclude-uid-range"
+                    | "tun.include-android-user"
+            )
+    }
+
+    fn set(&mut self, path: &str, value: Value) {
+        set_value_at(&mut self.values, path, value, "unknown mihomo setting");
+    }
+
+    fn set_value(cx: &mut App, path: &str, value: Value, debounce: bool) {
+        let should_schedule = {
+            let settings = cx.global_mut::<Self>();
+            settings.set(path, value);
+            if debounce {
+                if settings.storage_path.is_some() {
+                    settings.save_generation += 1;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                let result = settings.save_overrides();
+                settings.persistence_error = result.err();
+                false
+            }
+        };
+        if should_schedule {
+            Self::schedule_save(cx);
+        }
+        if !debounce {
+            cx.refresh_windows();
+        }
+    }
+
+    fn schedule_save(cx: &mut App) {
+        let generation = cx.global::<Self>().save_generation;
+        let task = cx.spawn(move |cx: &mut gpui_kit::AsyncApp| {
+            let cx = cx.clone();
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                cx.update(|cx| {
+                    let result = {
+                        let settings = cx.global_mut::<Self>();
+                        if settings.save_generation != generation {
+                            return;
+                        }
+                        let result = settings.save_overrides();
+                        settings.persistence_error = result.as_ref().err().cloned();
+                        Some(result)
+                    };
+                    if result.is_some() {
+                        regenerate_runtime(cx);
+                        cx.refresh_windows();
+                    }
+                });
+            }
+        });
+        cx.global_mut::<Self>().save_task = Some(task);
+    }
+
+    fn save_overrides(&self) -> Result<(), String> {
+        let Some(path) = &self.storage_path else {
+            return Ok(());
+        };
+        let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
+        let yaml =
+            serde_yaml::to_string(&wrap_root(overrides)).map_err(|error| error.to_string())?;
+        atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存自定义配置失败：{error}"))
+    }
+}
+
+fn regenerate_runtime(cx: &mut App) {
+    let settings = cx.global::<MihomoSettings>();
+    let Some(directory) = settings
+        .storage_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        return;
+    };
+    let custom = settings.runtime_value();
+    let health_check = crate::features::runtime_config::ProviderHealthCheck {
+        url: crate::features::application_config::ApplicationSettings::speed_test_url(cx),
+        timeout_ms: crate::features::application_config::ApplicationSettings::speed_test_timeout(
+            cx,
+        ),
+    };
+    let problem = match SubscriptionStore::from_app_data() {
+        Ok(store) => runtime_config::regenerate(
+            &custom,
+            &store,
+            &directory.join("runtime.yaml"),
+            &health_check,
+        ),
+        Err(error) => Some(format!("生成运行时配置失败：{error}")),
+    };
+    if let Some(problem) = problem {
+        let settings = cx.global_mut::<MihomoSettings>();
+        settings.persistence_error = Some(append_error(settings.persistence_error.take(), problem));
+    }
+}
+
+fn append_error(existing: Option<String>, problem: String) -> String {
+    match existing {
+        Some(existing) => format!("{existing}；{problem}"),
+        None => problem,
+    }
+}
+
+pub fn init(cx: &mut App) {
+    let settings = match core_manager::app_data_dir() {
+        Ok(directory) => {
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, directory.join("settings.yaml"))
+        }
+        Err(error) => MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).map(|mut settings| {
+            settings.persistence_error = Some(format!("无法确定配置目录：{error}"));
+            settings
+        }),
+    }
+    .unwrap_or_else(|error| panic!("invalid embedded mihomo configuration: {error}"));
+    cx.set_global(settings);
+}
+
+fn mihomo_root(document: &Value) -> Result<Value, String> {
+    if let Some(root) = document
+        .as_mapping()
+        .and_then(|mapping| mapping.get("mihomo"))
+        .and_then(Value::as_mapping)
+        .and_then(|mapping| mapping.get("root"))
+        .filter(|root| root.is_mapping())
+    {
+        return Ok(root.clone());
+    }
+
+    let mut root = document.clone();
+    let is_empty = root
+        .as_mapping_mut()
+        .map(|mapping| {
+            mapping.remove(Value::from("application"));
+            mapping.is_empty()
+        })
+        .unwrap_or(true);
+    if is_empty
+        && document
+            .as_mapping()
+            .is_some_and(|mapping| mapping.is_empty())
+    {
+        return Ok(empty_mapping());
+    }
+    if is_empty {
+        Err("mihomo configuration not found or not a mapping".to_string())
+    } else {
+        Ok(root)
+    }
+}
+
+fn wrap_root(root: Value) -> Value {
+    root
+}
+
+fn read_overrides(path: &Path) -> Result<Option<Value>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let yaml = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let document: Value = serde_yaml::from_str(&yaml).map_err(|error| error.to_string())?;
+    mihomo_root(&document).map(Some)
+}
+
+fn build_groups(root: &Value) -> Result<Vec<ConfigGroup>, String> {
+    let root = root
+        .as_mapping()
+        .ok_or_else(|| "mihomo.root must be a mapping".to_string())?;
+    let mut global_fields = Vec::new();
+    let mut nested_groups = Vec::new();
+    for (key, value) in root {
+        let key = key
+            .as_str()
+            .ok_or_else(|| "mihomo.root contains a non-string key".to_string())?;
+        let category = ConfigCategory::from_path(key);
+        if category == ConfigCategory::Global {
+            if let Value::Mapping(mapping) = value {
+                append_mapping_groups(&mut nested_groups, category, key, key, mapping);
+            } else {
+                global_fields.push(make_field(key, key, value));
+            }
+        } else {
+            let mapping = value
+                .as_mapping()
+                .ok_or_else(|| format!("{key} must be a mapping"))?;
+            append_mapping_groups(&mut nested_groups, category, key, "基础设置", mapping);
+        }
+    }
+    let mut groups = Vec::new();
+    if !global_fields.is_empty() {
+        groups.push(ConfigGroup {
+            category: ConfigCategory::Global,
+            title: "基础设置".to_string(),
+            fields: global_fields,
+        });
+    }
+    groups.extend(nested_groups);
+    Ok(groups)
+}
+
+fn append_mapping_groups(
+    groups: &mut Vec<ConfigGroup>,
+    category: ConfigCategory,
+    prefix: &str,
+    title: &str,
+    mapping: &Mapping,
+) {
+    let mut fields = Vec::new();
+    for (key, value) in mapping {
+        let Some(key) = key.as_str() else {
+            continue;
+        };
+        let path = format!("{prefix}.{key}");
+        if let Value::Mapping(mapping) = value {
+            append_mapping_groups(groups, category, &path, key, mapping);
+        } else {
+            fields.push(make_field(&path, key, value));
+        }
+    }
+    if !fields.is_empty() {
+        groups.push(ConfigGroup {
+            category,
+            title: title.to_string(),
+            fields,
+        });
+    }
+}
+
+fn make_field(path: &str, title: &str, value: &Value) -> ConfigField {
+    ConfigField {
+        path: path.to_string(),
+        title: title.to_string(),
+        description: if value.is_sequence() {
+            Some("每行一个值，空行会被忽略".to_string())
+        } else if path == "tls.ech-key" {
+            Some("支持多行文本".to_string())
+        } else if path == "interface-name" {
+            Some(
+                "出口网卡；留空由内核按系统路由自动选择。写成本机没有 IP 地址的网卡会让内核连不上任何节点，节点测速会返回 503"
+                    .to_string(),
+            )
+        } else {
+            None
+        },
+        kind: field_kind(path, value),
+        default: value.clone(),
+    }
+}
+
+fn field_kind(path: &str, value: &Value) -> ConfigFieldKind {
+    let dropdown = |options: &[(&str, &str)]| {
+        ConfigFieldKind::Dropdown(
+            options
+                .iter()
+                .map(|(value, label)| (value.to_string(), label.to_string()))
+                .collect(),
+        )
+    };
+    match path {
+        "mode" => dropdown(&[
+            ("rule", "规则匹配"),
+            ("global", "全局代理"),
+            ("direct", "全局直连"),
+        ]),
+        "log-level" => dropdown(&[
+            ("silent", "silent"),
+            ("error", "error"),
+            ("warning", "warning"),
+            ("info", "info"),
+            ("debug", "debug"),
+        ]),
+        "find-process-mode" => dropdown(&[("always", "开启"), ("strict", "默认"), ("off", "关闭")]),
+        "geodata-loader" => dropdown(&[
+            ("standard", "标准加载器"),
+            ("memconservative", "优化加载器"),
+        ]),
+        "dns.cache-algorithm" => dropdown(&[("lru", "LRU"), ("arc", "ARC")]),
+        "dns.enhanced-mode" => dropdown(&[("fake-ip", "Fake IP"), ("redir-host", "Redir Host")]),
+        "dns.fake-ip-filter-mode" => dropdown(&[
+            ("blacklist", "黑名单"),
+            ("whitelist", "白名单"),
+            ("rule", "规则"),
+        ]),
+        "tun.stack" => dropdown(&[
+            ("system", "System"),
+            ("gvisor", "gVisor"),
+            ("mixed", "Mixed"),
+            ("mips", "MIPS"),
+        ]),
+        "tun.dns-mode" => dropdown(&[
+            ("disabled", "Disabled"),
+            ("native", "Native"),
+            ("hijack", "Hijack"),
+        ]),
+        "tun.congestion-controller" => dropdown(&[
+            ("cubic", "CUBIC"),
+            ("reno", "Reno"),
+            ("bbr", "BBR"),
+            ("bbr3", "BBR3"),
+        ]),
+        _ => match value {
+            Value::Bool(_) => ConfigFieldKind::Switch,
+            Value::Number(_) => ConfigFieldKind::NumberInput { min: 0.0 },
+            Value::Sequence(_) => ConfigFieldKind::Textarea,
+            Value::String(_) if path == "tls.ech-key" => ConfigFieldKind::Textarea,
+            _ => ConfigFieldKind::Input,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn temporary_settings_path() -> PathBuf {
+        let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "yanet-clash-test-{}-{id}/settings.yaml",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn parses_four_configuration_categories() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        for category in ConfigCategory::ALL {
+            assert!(!settings.groups_for(category).is_empty(), "{category:?}");
+        }
+        assert!(settings.groups.iter().any(|group| group
+            .fields
+            .iter()
+            .any(|field| field.path == "dns.fallback-filter.geoip")));
+        assert!(settings.groups.iter().any(|group| group
+            .fields
+            .iter()
+            .any(|field| field.path == "tun.congestion-controller")));
+        assert!(settings.groups.iter().any(|group| group
+            .fields
+            .iter()
+            .any(|field| field.path == "ntp.dialer-proxy")));
+    }
+
+    #[test]
+    fn parses_lists_and_dropdowns() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let field = |path: &str| {
+            settings
+                .groups
+                .iter()
+                .flat_map(|group| &group.fields)
+                .find(|field| field.path == path)
+                .unwrap()
+        };
+        assert_eq!(field("lan-allowed-ips").kind, ConfigFieldKind::Textarea);
+        assert_eq!(
+            field("lan-allowed-ips").default,
+            Value::Sequence(vec![Value::from("0.0.0.0/0"), Value::from("::/0")])
+        );
+        assert!(settings.list_is_numeric("tun.include-uid"));
+        assert!(!settings.list_is_numeric("dns.nameserver"));
+        assert!(matches!(
+            field("tun.stack").kind,
+            ConfigFieldKind::Dropdown(_)
+        ));
+    }
+
+    #[test]
+    fn deep_merge_recurses_and_replaces_lists() {
+        let default: Value = serde_yaml::from_str(
+            "root:\n  enabled: false\n  count: 0\n  items: [a, b]\n  nested:\n    first: 1\n    second: 2\n",
+        )
+        .unwrap();
+        let custom: Value =
+            serde_yaml::from_str("root:\n  items: [c]\n  nested:\n    second: 3\n").unwrap();
+        let merged = deep_merge(
+            default.as_mapping().unwrap().get("root").unwrap(),
+            custom.as_mapping().unwrap().get("root").unwrap(),
+        );
+        assert_eq!(value_at(&merged, "enabled"), Some(&Value::from(false)));
+        assert_eq!(value_at(&merged, "count"), Some(&Value::from(0)));
+        assert_eq!(
+            value_at(&merged, "items"),
+            Some(&Value::Sequence(vec![Value::from("c")]))
+        );
+        assert_eq!(value_at(&merged, "nested.first"), Some(&Value::from(1)));
+        assert_eq!(value_at(&merged, "nested.second"), Some(&Value::from(3)));
+    }
+
+    #[test]
+    fn prunes_empty_values_but_keeps_false_and_zero() {
+        let value: Value = serde_yaml::from_str(
+            "empty_text: ''\nempty_list: []\nempty_map: {}\nkeep_false: false\nkeep_zero: 0\nnested:\n  empty: ''\n",
+        )
+        .unwrap();
+        let pruned = prune_empty(value).unwrap();
+        let mapping = pruned.as_mapping().unwrap();
+        assert_eq!(mapping.len(), 2);
+        assert_eq!(mapping.get("keep_false"), Some(&Value::from(false)));
+        assert_eq!(mapping.get("keep_zero"), Some(&Value::from(0)));
+    }
+
+    #[test]
+    fn saves_sparse_overrides_and_reloads_them() {
+        let path = temporary_settings_path();
+        let mut settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set("mode", Value::from("global"));
+        settings.set(
+            "dns.nameserver",
+            Value::Sequence(vec![Value::from("1.1.1.1")]),
+        );
+        settings.save_overrides().unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("mode: global"));
+        assert!(saved.contains("1.1.1.1"));
+        assert!(!saved.contains("allow-lan"));
+        assert!(!saved.contains("mihomo:"));
+
+        let loaded = MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(loaded.value("mode"), &Value::from("global"));
+        assert_eq!(
+            loaded.value("dns.nameserver"),
+            &Value::Sequence(vec![Value::from("1.1.1.1")])
+        );
+        assert_eq!(loaded.value("allow-lan"), &Value::from(false));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn reset_restores_defaults_and_clears_overrides() {
+        let path = temporary_settings_path();
+        let mut settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set("allow-lan", Value::from(true));
+        settings.save_overrides().unwrap();
+        settings.values = settings.default_root.clone();
+        settings.save_overrides().unwrap();
+
+        let loaded = MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(loaded.value("allow-lan"), &Value::from(false));
+        assert!(loaded
+            .runtime_root()
+            .as_mapping()
+            .unwrap()
+            .contains_key("dns"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn empty_saved_overrides_load_without_error() {
+        let path = temporary_settings_path();
+        let settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.save_overrides().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), "{}");
+
+        let loaded = MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert!(loaded.persistence_error.is_none());
+        assert_eq!(loaded.value("allow-lan"), &Value::from(false));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn malformed_overrides_fall_back_to_defaults_with_an_error() {
+        let path = temporary_settings_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "mihomo: [").unwrap();
+        let settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(settings.value("mode"), &Value::from("rule"));
+        assert!(settings.persistence_error.is_some());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn runtime_config_removes_empty_overrides() {
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        settings.set("secret", Value::from("token"));
+        settings.set("external-ui", Value::from(""));
+        settings.set("dns.nameserver", Value::Sequence(Vec::new()));
+        let runtime = settings.runtime_root();
+        assert_eq!(value_at(&runtime, "secret"), Some(&Value::from("token")));
+        assert!(value_at(&runtime, "external-ui").is_none());
+        assert!(value_at(&runtime, "dns.nameserver").is_none());
+        assert_eq!(value_at(&runtime, "allow-lan"), Some(&Value::from(false)));
+        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(0)));
+
+        let yaml = settings.runtime_yaml().unwrap();
+        let runtime_document: Value = serde_yaml::from_str(&yaml).unwrap();
+        assert!(runtime_document
+            .as_mapping()
+            .unwrap()
+            .get("mihomo")
+            .is_none());
+        assert_eq!(
+            value_at(&runtime_document, "secret"),
+            Some(&Value::from("token"))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_numeric_list_items_without_losing_valid_values() {
+        let error = parse_list("1000\ninvalid\n2000", true, "tun.include-uid").unwrap_err();
+        assert!(error.contains("invalid"));
+        assert_eq!(
+            parse_list("1000\n2000\n", true, "tun.include-uid").unwrap(),
+            vec![Value::from(1000.0), Value::from(2000.0)]
+        );
+        assert!(parse_list("NaN", true, "tun.include-uid").is_err());
+    }
+
+    #[test]
+    fn the_outgoing_interface_field_explains_the_risk() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let field = settings
+            .groups
+            .iter()
+            .flat_map(|group| &group.fields)
+            .find(|field| field.path == "interface-name")
+            .unwrap();
+        assert_eq!(field.title, "interface-name");
+        let description = field.description.clone().unwrap();
+        assert!(description.contains("503"), "{description}");
+        assert_eq!(
+            settings.value("interface-name"),
+            &Value::from(""),
+            "the default must not pin the outgoing interface to one network card"
+        );
+        assert!(
+            settings.runtime_value().get("interface-name").is_none(),
+            "an empty interface name is left out of the runtime configuration"
+        );
+    }
+
+    #[test]
+    fn rejects_yaml_without_mihomo_configuration() {
+        let error = MihomoSettings::from_yaml("application:\n  theme: system\n").unwrap_err();
+        assert!(error.contains("mihomo configuration"));
+    }
+
+    #[test]
+    fn reads_legacy_mihomo_root_overrides_and_saves_flat_overrides() {
+        let path = temporary_settings_path();
+        let _ = fs::create_dir_all(path.parent().unwrap());
+        fs::write(
+            &path,
+            "mihomo:\n  root:\n    allow-lan: true\n    dns:\n      enable: true\n",
+        )
+        .unwrap();
+        let mut settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(settings.value("allow-lan"), &Value::from(true));
+        assert_eq!(
+            value_at(&settings.values, "dns.enable"),
+            Some(&Value::from(true))
+        );
+
+        settings.set("mode", Value::from("global"));
+        settings.save_overrides().unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("mihomo:"));
+        assert!(saved.contains("allow-lan: true"));
+        assert!(saved.contains("mode: global"));
+
+        let loaded = MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(loaded.value("allow-lan"), &Value::from(true));
+        assert_eq!(loaded.value("mode"), &Value::from("global"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn runtime_error_is_appended_to_existing_save_error() {
+        assert_eq!(append_error(None, "运行时失败".to_string()), "运行时失败");
+        assert_eq!(
+            append_error(Some("保存失败".to_string()), "运行时失败".to_string()),
+            "保存失败；运行时失败"
+        );
+    }
+}

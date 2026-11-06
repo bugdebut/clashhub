@@ -1,0 +1,34 @@
+# Rust 的构建产物
+/target
+/vendor/*/target
+
+# 打包出来的应用（scripts/build-macos-app.sh 的产物）
+/dist
+
+# 运行时的数据：内核的日志、pid、临时文件
+/core
+/subscribes
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# 日志
+*.log
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 编辑器与 IDE
+/.idea
+/.vscode
+*.iml
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes

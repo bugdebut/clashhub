@@ -1,0 +1,551 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::form::{field, Form};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::App;
+use crate::features::subscription_manager::model::{
+    format_bytes, format_relative_time, Subscription, SubscriptionSettingsPatch,
+};
+use crate::features::subscription_manager::parser::format_unix_date;
+use crate::pages::settings::app_entity;
+
+/// Page ID: page.subscriptions
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    if app.subscriptions.edit_dialog_open && !window.has_active_dialog(cx) {
+        open_edit_dialog(window, cx, app.subscriptions.edit_target.clone());
+    }
+    if app.subscriptions.delete_dialog_open && !window.has_active_dialog(cx) {
+        open_delete_dialog(window, cx, app.subscriptions.delete_target.clone());
+    }
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(page_header(cx))
+        .children(app.subscriptions.add_error.clone().map(|error| {
+            Alert::error("subscription-add-error", error)
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.dismiss_subscription_add_error();
+                            cx.notify();
+                        });
+                    }
+                })
+        }))
+        .children(app.subscriptions.add_notice.clone().map(|notice| {
+            Alert::warning("subscription-add-notice", notice)
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.dismiss_subscription_add_notice();
+                            cx.notify();
+                        });
+                    }
+                })
+        }))
+        .children(app.subscriptions.action_error.clone().map(|error| {
+            Alert::error("subscription-action-error", error)
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.dismiss_subscription_action_error();
+                            cx.notify();
+                        });
+                    }
+                })
+        }))
+        .child(add_subscription_bar(app, window, cx))
+        .child(subscription_content(app, window, cx))
+}
+
+fn page_header(cx: &mut Context<App>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().text_lg().font_semibold().child("订阅"))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("下载并管理 mihomo 订阅文件；订阅正文保存为明文 YAML。"),
+        )
+}
+
+struct UrlInputState {
+    input: Entity<InputState>,
+}
+
+fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    let input_state = window.use_keyed_state(
+        SharedString::from("subscription-url-input"),
+        cx,
+        |window, cx| UrlInputState {
+            input: cx.new(|cx| InputState::new(window, cx).default_value("")),
+        },
+    );
+    let loading = app.subscriptions.loading;
+
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            Input::new(&input_state.read(cx).input)
+                .aria_label("订阅链接")
+                .w_full(),
+        )
+        .child(
+            Button::new("add-subscription")
+                .primary()
+                .label("添加订阅")
+                .loading(loading)
+                .disabled(loading)
+                .on_click(move |_, window, cx| {
+                    let url = input_state.read(cx).input.read(cx).value().to_string();
+                    if url.trim().is_empty() {
+                        if let Some(app) = app_entity(window, &*cx) {
+                            app.update(cx, |app, _| {
+                                app.subscriptions.add_error = Some("订阅链接不能为空".to_string());
+                            });
+                        }
+                        return;
+                    }
+                    input_state.update(cx, |state, cx| {
+                        state.input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    });
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| app.add_subscription(url, None, cx));
+                    }
+                }),
+        )
+}
+
+fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+    if app.subscriptions.items.is_empty() && !app.subscriptions.loading {
+        return div()
+            .flex_1()
+            .size_full()
+            .child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("暂无订阅"))
+                        .description(
+                            EmptyDescription::new()
+                                .child("在上方输入订阅链接，快速下载 mihomo 配置文件。"),
+                        ),
+                ),
+            )
+            .into_any_element();
+    }
+
+    let columns = if window.viewport_size().width >= px(1180.0) {
+        3
+    } else if window.viewport_size().width >= px(820.0) {
+        2
+    } else {
+        1
+    };
+    let items = app.subscriptions.items.clone();
+    div()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .p_4()
+        .child(
+            div()
+                .grid()
+                .grid_cols(columns)
+                .gap_4()
+                .children(items.iter().map(|subscription| {
+                    subscription_card(
+                        subscription,
+                        app.subscriptions.is_busy(&subscription.id),
+                        cx,
+                    )
+                })),
+        )
+        .into_any_element()
+}
+
+fn subscription_card(
+    subscription: &Subscription,
+    busy: bool,
+    cx: &mut Context<App>,
+) -> impl IntoElement {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let usage = &subscription.usage;
+    let used = usage.upload.saturating_add(usage.download);
+    let card_id = format!("subscription-card-{}", subscription.id);
+    let update_id = subscription.id.clone();
+    let edit_id = subscription.id.clone();
+    let toggle_id = subscription.id.clone();
+    let delete_id = subscription.id.clone();
+    let enabled = subscription.enabled;
+
+    div()
+        .id(SharedString::from(card_id.clone()))
+        .context_menu(move |menu, _, _| {
+            menu.item(PopupMenuItem::new("更新订阅").disabled(busy).on_click({
+                let update_id = update_id.clone();
+                move |_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.update_subscription(update_id.clone(), cx);
+                        });
+                    }
+                }
+            }))
+            .item(PopupMenuItem::new("编辑订阅").on_click({
+                let edit_id = edit_id.clone();
+                move |_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.open_subscription_editor(edit_id.clone(), cx);
+                        });
+                    }
+                }
+            }))
+            .item(
+                PopupMenuItem::new(if enabled {
+                    "停用订阅"
+                } else {
+                    "启用订阅"
+                })
+                .on_click({
+                    let toggle_id = toggle_id.clone();
+                    move |_, window, cx| {
+                        if let Some(app) = app_entity(window, &*cx) {
+                            app.update(cx, |app, cx| {
+                                app.toggle_subscription(toggle_id.clone(), cx);
+                            });
+                        }
+                    }
+                }),
+            )
+            .item(PopupMenuItem::separator())
+            .item(PopupMenuItem::new("删除订阅").on_click({
+                let delete_id = delete_id.clone();
+                move |_, window, cx| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| {
+                            app.request_delete_subscription(delete_id.clone(), cx);
+                        });
+                    }
+                }
+            }))
+        })
+        .w_full()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(enabled_dot(enabled, cx))
+                .child(
+                    div()
+                        .font_semibold()
+                        .truncate()
+                        .child(subscription.name.clone()),
+                )
+                .when(busy, |this| {
+                    this.child(Spinner::new().with_size(Size::Small))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{} 个节点", subscription.node_count))
+                        .child(format!(
+                            "更新于 {}",
+                            format_relative_time(subscription.updated_at, now)
+                        ))
+                        .child(match subscription.usage.expire {
+                            Some(expire) => format!("到期 {}", format_unix_date(expire)),
+                            None => "无到期信息".to_string(),
+                        }),
+                )
+                .child(expiry_badge(subscription, now, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_sm()
+                        .child(if usage.total == 0 {
+                            "未提供用量信息".to_string()
+                        } else {
+                            format!(
+                                "{} / {}（{:.1}%）",
+                                format_bytes(used),
+                                format_bytes(usage.total),
+                                usage.percent()
+                            )
+                        }),
+                )
+                .child(
+                    Progress::new(SharedString::from(format!(
+                        "subscription-usage-{}",
+                        subscription.id
+                    )))
+                    .accessibility_label("订阅用量")
+                    .value(usage.percent()),
+                ),
+        )
+}
+
+fn enabled_dot(enabled: bool, cx: &mut Context<App>) -> Div {
+    div().size(px(8.0)).rounded_full().bg(if enabled {
+        cx.theme().success
+    } else {
+        cx.theme().muted
+    })
+}
+
+fn expiry_badge(subscription: &Subscription, now: u64, cx: &mut Context<App>) -> Div {
+    if subscription.usage.expiring_soon(now) {
+        div()
+            .rounded_full()
+            .px_2()
+            .py_0p5()
+            .text_xs()
+            .font_medium()
+            .bg(cx.theme().warning.opacity(0.14))
+            .text_color(cx.theme().warning)
+            .child("即将过期")
+    } else {
+        div()
+    }
+}
+
+struct EditSubscriptionDialogState {
+    name: Entity<InputState>,
+    name_prefix: Entity<InputState>,
+    url: Entity<InputState>,
+    user_agent: Entity<InputState>,
+    enabled: bool,
+}
+
+fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<Subscription>) {
+    let Some(target) = target else {
+        return;
+    };
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let state = window.use_keyed_state(
+            SharedString::from(format!("edit-subscription-{}", target.id)),
+            cx,
+            |window, cx| EditSubscriptionDialogState {
+                name: cx.new(|cx| InputState::new(window, cx).default_value(target.name.clone())),
+                name_prefix: cx.new(|cx| {
+                    InputState::new(window, cx).default_value(target.name_prefix.clone())
+                }),
+                url: cx.new(|cx| InputState::new(window, cx).default_value(target.url.clone())),
+                user_agent: cx
+                    .new(|cx| InputState::new(window, cx).default_value(target.user_agent.clone())),
+                enabled: target.enabled,
+            },
+        );
+        let state_for_switch = state.clone();
+        let state_for_save = state.clone();
+        let save_id = target.id.clone();
+        let cancel_id = target.id.clone();
+
+        dialog
+            .title("编辑订阅")
+            .w(px(560.0))
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .on_close(|_, window, cx| {
+                if let Some(app) = app_entity(window, &*cx) {
+                    app.update(cx, |app, _| app.close_subscription_editor());
+                }
+            })
+            .child(
+                div().flex().flex_col().gap_4().child(
+                    Form::new()
+                        .label_layout(Axis::Horizontal)
+                        .label_width(px(96.0))
+                        .children([
+                            field()
+                                .label("名称")
+                                .child(Input::new(&state.read(cx).name).aria_label("订阅名称")),
+                            field().label("节点前缀").child(
+                                Input::new(&state.read(cx).name_prefix).aria_label("节点前缀"),
+                            ),
+                            field()
+                                .label("链接")
+                                .child(Input::new(&state.read(cx).url).aria_label("订阅链接")),
+                            field().label("User-Agent").child(
+                                Input::new(&state.read(cx).user_agent)
+                                    .aria_label("订阅 User-Agent"),
+                            ),
+                            field().label("启用").child(
+                                Switch::new(SharedString::from(format!(
+                                    "edit-subscription-enabled-{}",
+                                    target.id
+                                )))
+                                .accessibility_label("启用订阅")
+                                .checked(state.read(cx).enabled)
+                                .on_click(
+                                    move |checked, _, cx| {
+                                        state_for_switch.update(cx, |state, _| {
+                                            state.enabled = *checked;
+                                        });
+                                    },
+                                ),
+                            ),
+                        ]),
+                ),
+            )
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-subscription-edit")
+                            .label("取消")
+                            .on_click(move |_, window, cx| {
+                                if let Some(app) = app_entity(window, &*cx) {
+                                    app.update(cx, |app, _| {
+                                        app.close_subscription_editor();
+                                    });
+                                }
+                                let _ = cancel_id;
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("save-subscription-edit")
+                            .primary()
+                            .label("保存")
+                            .on_click(move |_, window, cx| {
+                                let snapshot = state_for_save.read(cx);
+                                let patch = SubscriptionSettingsPatch {
+                                    name: Some(snapshot.name.read(cx).value().to_string()),
+                                    url: Some(snapshot.url.read(cx).value().to_string()),
+                                    user_agent: Some(
+                                        snapshot.user_agent.read(cx).value().to_string(),
+                                    ),
+                                    enabled: Some(snapshot.enabled),
+                                    name_prefix: Some(
+                                        snapshot.name_prefix.read(cx).value().to_string(),
+                                    ),
+                                };
+                                if let Some(app) = app_entity(window, &*cx) {
+                                    app.update(cx, |app, cx| {
+                                        app.save_subscription_settings(save_id.clone(), patch, cx);
+                                    });
+                                }
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
+                    ),
+            )
+    });
+}
+
+fn open_delete_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<Subscription>) {
+    let Some(target) = target else {
+        return;
+    };
+
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title("删除订阅")
+            .w(px(420.0))
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .on_close(|_, window, cx| {
+                if let Some(app) = app_entity(window, &*cx) {
+                    app.update(cx, |app, cx| app.close_delete_subscription_dialog(cx));
+                }
+            })
+            .child(div().text_sm().child(format!(
+                "确定删除订阅“{}”吗？本地配置文件也会被删除。",
+                target.name
+            )))
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-delete-subscription")
+                            .label("取消")
+                            .on_click(|_, window, cx| {
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("confirm-delete-subscription")
+                            .primary()
+                            .label("删除")
+                            .on_click(move |_, window, cx| {
+                                if let Some(app) = app_entity(window, &*cx) {
+                                    app.update(cx, |app, cx| {
+                                        app.confirm_delete_subscription(cx);
+                                    });
+                                }
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
+                    ),
+            )
+    });
+}

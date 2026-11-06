@@ -1,0 +1,164 @@
+application:
+  theme: macos-classic # 配色方案：GPUI Kit 自带的配色方案的名字
+  theme-mode: system # 明暗模式：system 跟随系统;light 浅色;dark 深色
+  auto-launch: false # 开机自启动switch（当前仅保存配置，系统登录项接入尚未实现）
+  silent-launch: false # 静默启动switch（当前仅保存配置，启动时隐藏窗口尚未实现）
+  subscription-auto-update: false # 是否定期更新远程订阅switch
+  subscription-update-interval: 24 # 定期更新间隔（小时），最小 1
+  subscription-restart-core: false # 订阅更新后是否重启内核switch（当前仅保存配置，内核进程管理尚未实现）
+  core-auto-start: false # 应用启动时自动启动内核switch
+  speed-test-url: https://www.gstatic.com/generate_204 # 节点测速使用的测试 URL（http/https）
+  speed-test-timeout: 5000 # 节点测速超时（ms），1000–32767（内核按 int16 解析，超过 32767 会被拒绝）
+  log-rotation: true # 是否自动轮转日志文件switch
+  log-rotation-by-date: true # 跨天时轮转日志文件switch
+  log-rotation-by-size: true # 日志文件超过大小上限时轮转switch
+  log-rotation-max-size: 5 # 单个日志文件的大小上限（MB），1–1024
+  log-rotation-max-files: 10 # 最多保留的日志文件数量（含当前文件），1–100
+
+# 全局配置：https://wiki.metacubex.one/config/general/
+allow-lan: false
+bind-address: "127.0.0.1"
+lan-allowed-ips:
+  - 0.0.0.0/0
+  - ::/0
+lan-disallowed-ips: []
+authentication: []
+skip-auth-prefixes: []
+mode: rule
+log-level: info
+ipv6: true
+keep-alive-interval: 15
+keep-alive-idle: 15
+disable-keep-alive: false
+find-process-mode: strict
+external-controller: 127.0.0.1:9090
+external-controller-cors:
+  allow-origins:
+    - "*"
+  allow-private-network: true
+external-controller-tls: ""
+external-controller-routing-mark: 0
+external-doh-server: ""
+secret: ""
+external-ui: ""
+external-ui-name: ""
+external-ui-url: ""
+profile:
+  store-selected: true
+  store-fake-ip: true
+unified-delay: true
+tcp-concurrent: true
+interface-name: "" # 出口网卡；留空由内核按系统路由自动选择。写成本机没有 IP 地址的网卡会让内核连不上任何节点（测速返回 503）
+routing-mark: 0
+tls:
+  certificate: ""
+  private-key: ""
+  ech-key: ""
+global-client-fingerprint: ""
+geodata-mode: false
+geodata-loader: memconservative
+geo-auto-update: false
+geo-update-interval: 24
+geox-url:
+  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+  asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"
+global-ua: clash.meta
+etag-support: true
+
+# DNS 配置：https://wiki.metacubex.one/config/dns/
+dns:
+  enable: false
+  cache-algorithm: lru
+  prefer-h3: false
+  use-hosts: true
+  use-system-hosts: true
+  respect-rules: false
+  listen: 0.0.0.0:1053
+  ipv6: false
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  enhanced-mode: redir-host
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: ""
+  fake-ip-filter-mode: blacklist
+  fake-ip-filter:
+    - "*.lan"
+  fake-ip-ttl: 1
+  nameserver:
+    - https://doh.pub/dns-query
+    - https://dns.alidns.com/dns-query
+  fallback:
+    - tls://8.8.4.4
+    - tls://1.1.1.1
+  proxy-server-nameserver: []
+  direct-nameserver: []
+  direct-nameserver-follow-policy: false
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    geosite:
+      - gfw
+    ipcidr:
+      - 240.0.0.0/4
+      - 0.0.0.0/32
+      - 127.0.0.1/32
+      - 100.64.0.0/10
+    domain:
+      - "+.google.com"
+      - "+.facebook.com"
+      - "+.youtube.com"
+  fallback-lazy-query: false
+
+# TUN 配置：https://wiki.metacubex.one/config/inbound/tun/
+tun:
+  enable: false
+  stack: mips
+  auto-route: true
+  auto-redirect: false
+  auto-detect-interface: true
+  dns-mode: disabled
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  device: utun0
+  mtu: 9000
+  strict-route: false
+  gso: false
+  gso-max-size: 65536
+  inet6-address:
+    - fdfe:dcba:9876::1/126
+  udp-timeout: 300
+  iproute2-table-index: 2022
+  iproute2-rule-index: 9000
+  endpoint-independent-nat: false
+  congestion-controller: cubic
+  route-address-set: []
+  route-exclude-address-set: []
+  route-address: []
+  route-exclude-address: []
+  include-interface: []
+  exclude-interface: []
+  include-uid:
+    - 0
+  include-uid-range: []
+  exclude-uid: []
+  exclude-uid-range: []
+  include-mac-address: []
+  exclude-mac-address: []
+  include-android-user:
+    - 0
+    - 10
+  include-package: []
+  exclude-package: []
+
+# NTP 配置：https://wiki.metacubex.one/config/ntp/
+ntp:
+  enable: false
+  write-to-system: false
+  server: time.apple.com
+  port: 123
+  interval: 30
+  dialer-proxy: DIRECT

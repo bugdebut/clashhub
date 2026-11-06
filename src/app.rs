@@ -1,0 +1,3281 @@
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        mpsc::{channel, TryRecvError},
+        Arc, RwLock,
+    },
+    time::Duration,
+};
+
+use gpui_kit::*;
+
+use crate::{
+    features::application_config::ApplicationSettings,
+    features::core_check,
+    features::core_manager::{
+        self,
+        download::{
+            download_and_install, download_and_install_release, fetch_all_releases,
+            fetch_latest_release_tag, DownloadError, Release,
+        },
+        geodata::{self, GeodataProgress},
+        process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
+        DownloadProgress, InitializationState,
+    },
+    features::mihomo_config::MihomoSettings,
+    features::mihomo_controller::{self, CoreProvider, DelayError},
+    features::node_groups::{self, NodeGroup, NodeGroupsState},
+    features::node_latency::Latency,
+    features::policy_groups::{self, PolicyGroup, PolicyGroupsState, PolicyMember},
+    features::policy_presets,
+    features::routing_rules::{self, RoutingRule, RoutingRulesState},
+    features::runtime_config::{self, regenerate, ProviderHealthCheck},
+    features::subscription_manager::{
+        self,
+        download::fetch_subscription,
+        model::{Subscription, SubscriptionListState, SubscriptionSettingsPatch},
+        store::SubscriptionStore,
+    },
+    pages::{
+        settings::{CoreUpdateState, ReleaseLoadState, SettingsState},
+        Page,
+    },
+    ui::shell,
+};
+
+/// The health check the core runs for a proxy group.
+///
+/// It follows the program's speed-test settings, so the group test and the
+/// single node test use the same URL and timeout.
+fn provider_health_check(cx: &gpui_kit::App) -> ProviderHealthCheck {
+    ProviderHealthCheck {
+        url: ApplicationSettings::speed_test_url(cx),
+        timeout_ms: ApplicationSettings::speed_test_timeout(cx),
+    }
+}
+
+/// What the core said about a change to the runtime configuration.
+pub enum RuntimeCheck {
+    /// The core accepted the change, so it was written.
+    Saved,
+    /// The core refused the change, with the reason it gave.
+    Refused(String),
+}
+
+/// A change to the runtime configuration that the core has to accept first.
+///
+/// The node groups and the policy groups become proxy groups of the core, and
+/// the routing rules become its rules, so a change to any of them can make the
+/// runtime configuration unacceptable.
+enum RuntimeChange {
+    /// A node group, with the groups as they would be after the change.
+    NodeGroup {
+        group: NodeGroup,
+        groups: Vec<NodeGroup>,
+    },
+    /// A policy group, with the policy groups as they would be after the change.
+    PolicyGroup {
+        group: PolicyGroup,
+        policies: Vec<PolicyGroup>,
+    },
+    /// A routing rule, with the rules as they would be after the change.
+    RoutingRule {
+        rule: RoutingRule,
+        rules: Vec<RoutingRule>,
+    },
+    /// A whole configuration of the policy: the exit groups, the policy groups
+    /// and the rules, as they would be after the change.
+    PolicyConfig {
+        /// The name the configuration goes by.
+        name: String,
+        exit_groups: Vec<NodeGroup>,
+        policy_groups: Vec<PolicyGroup>,
+        rules: Vec<RoutingRule>,
+    },
+}
+
+/// The theme that is shown while the pointer is over a theme in the picker.
+///
+/// The theme is not kept: when the pointer leaves the list, the theme that is
+/// set comes back.
+#[derive(Clone, Debug)]
+pub struct ThemePreview {
+    /// The theme being shown.
+    pub name: String,
+}
+
+/// The CleanIP report of the address the machine goes out by.
+#[derive(Clone, Debug, Default)]
+pub struct CleanIpState {
+    /// The report, when it was read.
+    pub report: Option<crate::features::cleanip::Report>,
+    /// The file the flag of the report is kept in.
+    pub flag: Option<PathBuf>,
+    /// Whether the report is being read.
+    pub loading: bool,
+    /// Why the report could not be read.
+    pub error: Option<String>,
+}
+
+/// The page's state for the saved configurations of the policy.
+#[derive(Clone, Debug, Default)]
+pub struct PolicyPresetsState {
+    /// The saved configurations.
+    pub presets: Vec<policy_presets::store::Preset>,
+    /// Why the last action failed.
+    pub error: Option<String>,
+    /// What the last action did.
+    pub notice: Option<String>,
+    /// An import that waits for the user to say whether to go on, because the
+    /// geo settings of the file differ from the current ones.
+    pub pending: Option<PendingImport>,
+}
+
+/// An import that is waiting for the user to confirm the geo differences.
+#[derive(Clone, Debug)]
+pub struct PendingImport {
+    /// The name the configuration is kept under.
+    pub name: String,
+    /// The configuration that was read.
+    pub config: policy_presets::PolicyConfig,
+    /// The settings that differ, so the user can pick a side for each of them.
+    pub differences: Vec<policy_presets::GeoDifference>,
+    /// The difference of the two settings, for the diff component.
+    pub diff: Entity<gpui_kit::component::diff::DiffState>,
+    /// Which side the user keeps, by the path of the setting.
+    pub choices: std::collections::BTreeMap<String, policy_presets::MergeChoice>,
+}
+
+/// One proxy group the latency test covers.
+struct ProviderGroup {
+    /// The provider name, which is the subscription name.
+    name: String,
+    /// How many nodes the group holds.
+    nodes: usize,
+    /// How long the core may need to test the whole group.
+    request_timeout: Duration,
+}
+
+/// Application-level navigation state.
+/// Page contents live in `src/pages/`; the shell only composes the regions.
+pub struct App {
+    pub current_page: Page,
+    pub initialization: InitializationState,
+    pub settings: SettingsState,
+    pub subscription_store: Option<SubscriptionStore>,
+    pub subscriptions: SubscriptionListState,
+    /// The nodes of the enabled subscriptions, read from the database.
+    pub nodes: Vec<subscription_manager::nodes::NodeEntry>,
+    pub node_groups: NodeGroupsState,
+    pub policy_groups: PolicyGroupsState,
+    pub routing_rules: RoutingRulesState,
+    /// The saved configurations of the policy.
+    pub policy_presets: PolicyPresetsState,
+    /// The CleanIP report of the address the machine goes out by.
+    pub cleanip: CleanIpState,
+    /// The theme that is shown while the pointer is over a theme in the picker.
+    pub theme_preview: Option<ThemePreview>,
+    pub core_run: CoreRunState,
+    pending_core_start: bool,
+    _download_task: Option<Task<()>>,
+    _releases_task: Option<Task<()>>,
+    _core_update_task: Option<Task<()>>,
+    _core_update_check_task: Option<Task<()>>,
+    _subscription_task: Option<Task<()>>,
+    _core_process_task: Option<Task<()>>,
+    _core_probe_task: Option<Task<()>>,
+    _latency_task: Option<Task<()>>,
+    _node_speed_task: Option<Task<()>>,
+    _node_list_task: Option<Task<()>>,
+    /// The read of the member every group of the core points at.
+    _policy_selections_task: Option<Task<()>>,
+    /// The read of the CleanIP report.
+    _cleanip_task: Option<Task<()>>,
+    /// The check of a change to the groups, run before it is saved.
+    _group_check_task: Option<Task<()>>,
+    /// Whether the core is checking a change to the groups.
+    pub group_check_running: bool,
+}
+
+/// Maps the core's reply to the node page's state. Pure, so it can be tested.
+///
+/// The second value lists the subscriptions whose proxy provider the core does
+/// not have, which happens when the runtime config changed and the core was not
+/// restarted.
+fn node_source_from_core(
+    subscription_nodes: &[subscription_manager::nodes::NodeEntry],
+    result: Result<Vec<CoreProvider>, DelayError>,
+) -> (subscription_manager::nodes::NodeSource, Vec<String>) {
+    use subscription_manager::nodes::{match_core_nodes, missing_providers, NodeSource};
+    match result {
+        Ok(providers) => {
+            let (matched, missing) = match_core_nodes(subscription_nodes, &providers);
+            let nodes = matched
+                .into_iter()
+                .map(|node| {
+                    let mut entry = node.entry;
+                    entry.kind = node.kind;
+                    entry
+                })
+                .collect();
+            let problems = missing_providers(subscription_nodes, &providers)
+                .into_iter()
+                .map(|name| format!("订阅「{name}」的代理合集不在内核中，请重启内核后重试"))
+                .collect();
+            (NodeSource::Ready { nodes, missing }, problems)
+        }
+        Err(DelayError::CoreNotRunning) => (
+            NodeSource::NotRunning {
+                nodes: subscription_nodes.to_vec(),
+            },
+            Vec::new(),
+        ),
+        Err(error) => (NodeSource::Failed(error.message()), Vec::new()),
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        let current_version = core_manager::installed_version()
+            .unwrap_or_else(|error| format!("版本读取失败：{error}"));
+        let settings = SettingsState {
+            current_version,
+            ..SettingsState::default()
+        };
+        let (current_page, initialization) = if core_manager::is_mihomo_installed() {
+            (Page::Dashboard, InitializationState::NotNeeded)
+        } else {
+            (Page::Initialization, InitializationState::Checking)
+        };
+        let subscription_store = SubscriptionStore::from_app_data().ok();
+        let mut subscriptions = SubscriptionListState::default();
+        match &subscription_store {
+            Some(store) => match store.list() {
+                Ok(items) => subscriptions.items = items,
+                Err(error) => subscriptions.action_error = Some(error),
+            },
+            None => {
+                subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            }
+        }
+
+        let core_run = match core_paths() {
+            Ok((executable, pid_path, log_path)) => {
+                probe_recorded(&executable, &pid_path, &log_path)
+            }
+            Err(_) => CoreRunState::Stopped,
+        };
+
+        let mut app = Self {
+            current_page,
+            initialization,
+            settings,
+            subscription_store,
+            subscriptions,
+            nodes: Vec::new(),
+            node_groups: NodeGroupsState::default(),
+            policy_groups: PolicyGroupsState::default(),
+            routing_rules: RoutingRulesState::default(),
+            policy_presets: PolicyPresetsState::default(),
+            cleanip: CleanIpState::default(),
+            theme_preview: None,
+            core_run,
+            pending_core_start: false,
+            _download_task: None,
+            _releases_task: None,
+            _core_update_task: None,
+            _core_update_check_task: None,
+            _subscription_task: None,
+            _core_process_task: None,
+            _core_probe_task: None,
+            _latency_task: None,
+            _node_speed_task: None,
+            _node_list_task: None,
+            _policy_selections_task: None,
+            _cleanip_task: None,
+            _group_check_task: None,
+            group_check_running: false,
+        };
+        // The nodes of the subscriptions that were added before the database
+        // held them are written now.
+        app.sync_stored_nodes();
+        app.import_legacy_groups();
+        app.load_node_catalog();
+        app.load_policy_groups();
+        app.load_routing_rules();
+        app
+    }
+}
+
+impl App {
+    /// Starts the mihomo core download and installation flow if needed.
+    /// Call this once after constructing the model.
+    pub fn start_initialization(&mut self, cx: &mut Context<Self>) {
+        if core_manager::is_mihomo_installed() {
+            return;
+        }
+
+        self.initialization = InitializationState::Downloading {
+            progress: DownloadProgress::default(),
+            version: "最新版".to_string(),
+        };
+        cx.notify();
+
+        let progress = Arc::new(RwLock::new(DownloadProgress::default()));
+        let progress_for_task = Arc::clone(&progress);
+
+        let (tx, rx) = channel::<Result<String, DownloadError>>();
+
+        std::thread::spawn(move || {
+            let result = download_and_install(progress);
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let mut last_progress = DownloadProgress::default();
+
+                loop {
+                    if let Ok(p) = progress_for_task.read() {
+                        if *p != last_progress {
+                            last_progress = p.clone();
+                            this.update(&mut cx, |app, cx| {
+                                app.initialization = InitializationState::Downloading {
+                                    progress: last_progress.clone(),
+                                    version: last_progress.version.clone(),
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }
+
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            match result {
+                                Ok(version) => {
+                                    this.update(&mut cx, |app, cx| {
+                                        app.initialization = InitializationState::NotNeeded;
+                                        app.settings.current_version = version;
+                                        app.current_page = Page::Dashboard;
+                                        app.check_core_update(cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                                Err(e) => {
+                                    this.update(&mut cx, |app, cx| {
+                                        app.initialization =
+                                            InitializationState::Failed(e.to_string());
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            }
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+            }
+        });
+
+        self._download_task = Some(task);
+    }
+
+    pub fn open_release_modal(&mut self, cx: &mut Context<Self>) {
+        self.settings.release_modal_open = true;
+        if matches!(self.settings.releases, ReleaseLoadState::Idle) {
+            self.load_releases(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_release_modal(&mut self, cx: &mut Context<Self>) {
+        self.settings.release_modal_open = false;
+        cx.notify();
+    }
+
+    pub fn check_core_update(&mut self, cx: &mut Context<Self>) {
+        if !core_manager::is_mihomo_installed() {
+            self.settings.update_available = None;
+            return;
+        }
+
+        let current = self.settings.current_version.clone();
+        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_latest_release_tag());
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.update_available = match result {
+                                    Ok(latest)
+                                        if core_manager::is_newer_version(&latest, &current) =>
+                                    {
+                                        Some(latest)
+                                    }
+                                    _ => None,
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.update_available = None;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._core_update_check_task = Some(task);
+    }
+
+    pub fn load_releases(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.settings.releases, ReleaseLoadState::Loading) {
+            return;
+        }
+        self.settings.releases = ReleaseLoadState::Loading;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<Vec<Release>, DownloadError>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_all_releases());
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.releases = match result {
+                                    Ok(releases) => ReleaseLoadState::Loaded(releases),
+                                    Err(error) => ReleaseLoadState::Failed(error.to_string()),
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.releases = ReleaseLoadState::Failed(
+                                    "版本加载任务意外中断，请重试".to_string(),
+                                );
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._releases_task = Some(task);
+    }
+
+    pub fn install_release(&mut self, release: Release, cx: &mut Context<Self>) {
+        if self.settings.is_downloading() {
+            return;
+        }
+
+        let version = release.tag_name.clone();
+        let progress = Arc::new(RwLock::new(DownloadProgress {
+            version: version.clone(),
+            ..DownloadProgress::default()
+        }));
+        let progress_for_task = Arc::clone(&progress);
+        self.settings.core_update = CoreUpdateState::Downloading {
+            version: version.clone(),
+            progress: DownloadProgress::default(),
+        };
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(download_and_install_release(&release, progress));
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let mut last_progress = DownloadProgress::default();
+                loop {
+                    if let Ok(progress) = progress_for_task.read() {
+                        if *progress != last_progress {
+                            last_progress = progress.clone();
+                            this.update(&mut cx, |app, cx| {
+                                if let CoreUpdateState::Downloading { progress, .. } =
+                                    &mut app.settings.core_update
+                                {
+                                    *progress = last_progress.clone();
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }
+
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.core_update = match result {
+                                    Ok(version) => {
+                                        app.settings.current_version =
+                                            core_manager::installed_version()
+                                                .unwrap_or(version.clone());
+                                        CoreUpdateState::Succeeded(version)
+                                    }
+                                    Err(error) => CoreUpdateState::Failed {
+                                        version: version.clone(),
+                                        message: error.to_string(),
+                                    },
+                                };
+                                if matches!(app.settings.core_update, CoreUpdateState::Succeeded(_))
+                                {
+                                    app.check_core_update(cx);
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.core_update = CoreUpdateState::Failed {
+                                    version: version.clone(),
+                                    message: "下载任务意外中断，请重试".to_string(),
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._core_update_task = Some(task);
+    }
+
+    pub fn refresh_subscriptions(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            return;
+        };
+        match store.list() {
+            Ok(items) => self.subscriptions.items = items,
+            Err(error) => self.subscriptions.action_error = Some(error),
+        }
+    }
+
+    pub fn dismiss_subscription_add_error(&mut self) {
+        self.subscriptions.add_error = None;
+    }
+
+    pub fn dismiss_subscription_add_notice(&mut self) {
+        self.subscriptions.add_notice = None;
+    }
+
+    pub fn dismiss_subscription_action_error(&mut self) {
+        self.subscriptions.action_error = None;
+    }
+
+    fn regenerate_runtime(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let path = match core_manager::app_data_dir() {
+            Ok(directory) => directory.join("runtime.yaml"),
+            Err(error) => {
+                self.subscriptions.action_error = Some(format!("生成运行时配置失败：{error}"));
+                return;
+            }
+        };
+        let health_check = provider_health_check(cx);
+        if let Some(problem) = regenerate(&custom, store, &path, &health_check) {
+            self.subscriptions.action_error = Some(problem);
+        }
+    }
+
+    pub fn add_subscription(
+        &mut self,
+        url: String,
+        user_agent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.subscriptions.loading = true;
+        self.subscriptions.add_error = None;
+        self.subscriptions.add_notice = None;
+        self.subscriptions.action_error = None;
+        cx.notify();
+
+        let Some(store) = self.subscription_store.clone() else {
+            self.subscriptions.loading = false;
+            self.subscriptions.add_error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let user_agent = user_agent
+            .unwrap_or_else(|| subscription_manager::download::DEFAULT_USER_AGENT.to_string());
+        let (tx, rx) = channel::<Result<(Subscription, usize), String>>();
+        std::thread::spawn(move || {
+            let result = fetch_subscription(&url, &user_agent).and_then(|payload| {
+                let skipped = payload.skipped;
+                store
+                    .add(&url, &user_agent, &payload)
+                    .map(|subscription| (subscription, skipped))
+            });
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.loading = false;
+                                match result {
+                                    Ok((_, skipped)) => {
+                                        app.subscriptions.add_error = None;
+                                        app.subscriptions.add_notice = (skipped > 0).then(|| {
+                                            format!("已添加订阅，但有 {skipped} 行无法转换，已跳过")
+                                        });
+                                        crate::features::logging::info(
+                                            "subscription",
+                                            &format!("订阅已添加，跳过 {skipped} 行"),
+                                        );
+                                        app.refresh_subscriptions();
+                                        app.regenerate_runtime(cx);
+                                    }
+                                    Err(error) => {
+                                        crate::features::logging::error(
+                                            "subscription",
+                                            &format!("添加订阅失败：{error}"),
+                                        );
+                                        app.subscriptions.add_error = Some(error);
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.loading = false;
+                                app.subscriptions.add_error =
+                                    Some("添加订阅任务意外中断".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._subscription_task = Some(task);
+    }
+
+    pub fn update_subscription(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(subscription) = self
+            .subscriptions
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            self.subscriptions.action_error = Some("未找到要更新的订阅".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(store) = self.subscription_store.clone() else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+
+        self.subscriptions.action_error = None;
+        if !self.subscriptions.busy_ids.contains(&id) {
+            self.subscriptions.busy_ids.push(id.clone());
+        }
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<Subscription, String>>();
+        let update_id = id.clone();
+        std::thread::spawn(move || {
+            let result = fetch_subscription(&subscription.url, &subscription.user_agent)
+                .and_then(|payload| store.mark_updated(&update_id, &payload))
+                .inspect_err(|error| {
+                    let _ = store.set_error(&update_id, error);
+                });
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
+                                if let Err(error) = result {
+                                    crate::features::logging::error(
+                                        "subscription",
+                                        &format!("更新订阅失败：{error}"),
+                                    );
+                                    app.subscriptions.action_error = Some(error);
+                                } else {
+                                    crate::features::logging::info("subscription", "订阅已更新");
+                                }
+                                app.refresh_subscriptions();
+                                app.regenerate_runtime(cx);
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
+                                app.subscriptions.action_error =
+                                    Some("更新订阅任务意外中断".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._subscription_task = Some(task);
+    }
+
+    pub fn save_subscription_settings(
+        &mut self,
+        id: String,
+        patch: SubscriptionSettingsPatch,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.subscription_store.clone() else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        match store.update_settings(&id, patch) {
+            Ok(_) => {
+                self.subscriptions.action_error = None;
+                self.close_subscription_editor();
+            }
+            Err(error) => self.subscriptions.action_error = Some(error),
+        }
+        self.refresh_subscriptions();
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_subscription(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(subscription) = self
+            .subscriptions
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+        else {
+            self.subscriptions.action_error = Some("未找到订阅".to_string());
+            cx.notify();
+            return;
+        };
+        let patch = SubscriptionSettingsPatch {
+            enabled: Some(!subscription.enabled),
+            ..SubscriptionSettingsPatch::default()
+        };
+        self.save_subscription_settings(id, patch, cx);
+    }
+
+    pub fn open_subscription_editor(&mut self, id: String, cx: &mut Context<Self>) {
+        self.subscriptions.edit_target = self
+            .subscriptions
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned();
+        self.subscriptions.edit_dialog_open = self.subscriptions.edit_target.is_some();
+        cx.notify();
+    }
+
+    pub fn close_subscription_editor(&mut self) {
+        self.subscriptions.edit_dialog_open = false;
+        self.subscriptions.edit_target = None;
+    }
+
+    pub fn request_delete_subscription(&mut self, id: String, cx: &mut Context<Self>) {
+        self.subscriptions.delete_target = self
+            .subscriptions
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned();
+        self.subscriptions.delete_dialog_open = self.subscriptions.delete_target.is_some();
+        cx.notify();
+    }
+
+    pub fn close_delete_subscription_dialog(&mut self, cx: &mut Context<Self>) {
+        self.subscriptions.delete_dialog_open = false;
+        self.subscriptions.delete_target = None;
+        cx.notify();
+    }
+
+    pub fn confirm_delete_subscription(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.subscriptions.delete_target.clone() else {
+            return;
+        };
+        if let Some(store) = &self.subscription_store {
+            if let Err(error) = store.remove(&target.id) {
+                self.subscriptions.action_error = Some(error);
+            }
+        } else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+        }
+        self.refresh_subscriptions();
+        self.regenerate_runtime(cx);
+        self.close_delete_subscription_dialog(cx);
+        cx.notify();
+    }
+
+    pub fn start_core(&mut self, cx: &mut Context<Self>) {
+        if self.core_run.is_busy() || self.core_run.running_pid().is_some() {
+            return;
+        }
+        crate::features::logging::info("core", "开始启动内核");
+        let (executable, pid_path, log_path) = match core_paths() {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.core_run = CoreRunState::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
+        if !executable.exists() {
+            self.core_run = CoreRunState::Failed("内核未安装，请先安装 mihomo".to_string());
+            cx.notify();
+            return;
+        }
+        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let health_check = provider_health_check(cx);
+        let config = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.core_run = CoreRunState::Failed(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let Some(store) = self.subscription_store.clone() else {
+            self.core_run =
+                CoreRunState::Failed("订阅数据库不可用，无法生成运行时配置".to_string());
+            cx.notify();
+            return;
+        };
+        let data_dir = match core_manager::app_data_dir() {
+            Ok(path) => path,
+            Err(error) => {
+                self.core_run = CoreRunState::Failed(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+
+        self.core_run = CoreRunState::Starting { geodata: None };
+        cx.notify();
+
+        let geodata_progress = Arc::new(RwLock::new(GeodataProgress::default()));
+        let geodata_for_worker = Arc::clone(&geodata_progress);
+        let (tx, rx) = channel::<Result<u32, String>>();
+        std::thread::spawn(move || {
+            let result = match geodata::download_missing(&data_dir, &geodata_for_worker) {
+                Err(problem) => Err(problem),
+                Ok(()) => match regenerate(&custom, &store, &config, &health_check) {
+                    Some(problem) => Err(problem),
+                    None => start_managed(&executable, &data_dir, &config, &pid_path, &log_path),
+                },
+            };
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.core_run = match result {
+                                    Ok(pid) => CoreRunState::Running { pid },
+                                    Err(message) => CoreRunState::Failed(message),
+                                };
+                                match &app.core_run {
+                                    CoreRunState::Running { pid } => {
+                                        crate::features::logging::info(
+                                            "core",
+                                            &format!("内核已启动（PID {pid}）"),
+                                        );
+                                    }
+                                    CoreRunState::Failed(message) => {
+                                        crate::features::logging::error(
+                                            "core",
+                                            &format!("内核启动失败：{message}"),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                                app._core_process_task = None;
+                                app.start_core_watch(cx);
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            let snapshot = geodata_progress
+                                .read()
+                                .ok()
+                                .map(|p| p.clone())
+                                .filter(|p| p.total_files > 0);
+                            this.update(&mut cx, |app, cx| {
+                                if let (CoreRunState::Starting { geodata }, Some(snapshot)) =
+                                    (&mut app.core_run, snapshot)
+                                {
+                                    if geodata.as_ref() != Some(&snapshot) {
+                                        *geodata = Some(snapshot);
+                                        cx.notify();
+                                    }
+                                }
+                            })
+                            .ok();
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._core_process_task = Some(task);
+    }
+
+    pub fn stop_core(&mut self, cx: &mut Context<Self>) {
+        if self.core_run.is_busy() {
+            return;
+        }
+        crate::features::logging::info("core", "开始停止内核");
+        let (executable, pid_path, _) = match core_paths() {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.core_run = CoreRunState::Failed(error);
+                cx.notify();
+                return;
+            }
+        };
+
+        self.core_run = CoreRunState::Stopping;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<bool, String>>();
+        std::thread::spawn(move || {
+            let result = stop_recorded(&executable, &pid_path, std::time::Duration::from_secs(5));
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app._core_process_task = None;
+                                match result {
+                                    Ok(_) if app.pending_core_start => {
+                                        app.pending_core_start = false;
+                                        app.core_run = CoreRunState::Stopped;
+                                        app.start_core(cx);
+                                    }
+                                    Ok(_) => app.core_run = CoreRunState::Stopped,
+                                    Err(message) => {
+                                        app.pending_core_start = false;
+                                        app.core_run = CoreRunState::Failed(message);
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._core_process_task = Some(task);
+    }
+
+    pub fn restart_core(&mut self, cx: &mut Context<Self>) {
+        if self.core_run.is_busy() {
+            return;
+        }
+        crate::features::logging::info("core", "重启内核");
+        self.pending_core_start = true;
+        self.stop_core(cx);
+    }
+
+    /// Reads the CleanIP report of the address the machine goes out by.
+    ///
+    /// The report is drawn by CleanIP as an SVG; the application reads the
+    /// words out of it. The site is asked on a background thread, so the page
+    /// stays responsive.
+    pub fn refresh_cleanip(&mut self, cx: &mut Context<Self>) {
+        self.cleanip.loading = true;
+        self.cleanip.error = None;
+        cx.notify();
+        let (tx, rx) = channel::<Result<crate::features::cleanip::Report, String>>();
+        std::thread::spawn(move || {
+            let result = crate::features::cleanip::fetch();
+            // The icon of the site is fetched as well, so the link to the site
+            // can show it.
+            let _ = crate::features::cleanip::download_favicon();
+            let _ = tx.send(result);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.cleanip.loading = false;
+                                match result {
+                                    Ok(report) => {
+                                        // The flag of the place is a picture
+                                        // inside the report, so it is kept on
+                                        // its own.
+                                        app.cleanip.flag =
+                                            report.flag.as_deref().and_then(|flag| {
+                                                crate::features::cleanip::save_flag(flag).ok()
+                                            });
+                                        app.cleanip.report = Some(report);
+                                        app.cleanip.error = None;
+                                    }
+                                    Err(error) => {
+                                        crate::features::logging::warn(
+                                            "cleanip",
+                                            &format!("读取出口地址报告失败：{error}"),
+                                        );
+                                        app.cleanip.error = Some(error)
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._cleanip_task = Some(task);
+    }
+
+    /// Navigates to `page` and refreshes any state that page depends on.
+    pub fn enter_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.current_page = page;
+        if page == Page::Core {
+            self.refresh_installed_version();
+            self.refresh_core_state(cx);
+        }
+        if page == Page::Dashboard {
+            // The overview shows the report of the address the machine goes
+            // out by.
+            self.refresh_cleanip(cx);
+        }
+        if page == Page::Nodes || page == Page::PolicyGroups {
+            self.refresh_nodes(cx);
+        }
+        if page == Page::PolicyGroups {
+            // A policy group picks exit groups and nodes, so both have to be
+            // known before the page is shown. The rules point at the policy
+            // groups, so they are read as well. The saved configurations are
+            // listed in the policy management.
+            self.load_node_groups(cx);
+            self.load_policy_groups();
+            self.load_routing_rules();
+            self.load_policy_presets();
+            // The core says which member every group has picked, so the page
+            // can show the delay of the node a group is really using.
+            self.refresh_policy_selections(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the node groups from the database.
+    ///
+    /// The groups and their nodes are recomputed, so the relation in the
+    /// database follows the nodes and the conditions.
+    pub fn load_node_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        match node_groups::store::load(store) {
+            Ok(groups) => {
+                self.node_groups.groups = groups;
+                self.node_groups.error = None;
+                self.sync_group_members(cx);
+            }
+            Err(error) => self.node_groups.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Writes the nodes of every group into the database.
+    fn sync_group_members(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let groups = self.node_groups.groups.clone();
+        let nodes = self.node_entries();
+        if let Err(error) = node_groups::store::sync_members(store, &groups, &nodes) {
+            self.node_groups.error = Some(error);
+        }
+        // The page shows the node names of every group.
+        let mut members = std::collections::HashMap::new();
+        for group in &groups {
+            let names: Vec<String> = node_groups::matching_nodes(group, &nodes)
+                .into_iter()
+                .map(|node| node.runtime_name.clone())
+                .collect();
+            members.insert(group.id.clone(), names);
+        }
+        self.node_groups.members = members;
+        cx.notify();
+    }
+
+    /// Shows or hides the nodes of a group.
+    pub fn toggle_node_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.node_groups.expanded.iter().any(|item| item == id) {
+            self.node_groups.expanded.retain(|item| item != id);
+        } else {
+            self.node_groups.expanded.push(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Imports the groups of an earlier version from `node-groups.yaml`.
+    ///
+    /// The groups moved into the database. A file that is still there is read
+    /// once and then set aside, so the groups of an existing installation are
+    /// not lost.
+    fn import_legacy_groups(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let Ok(directory) = core_manager::app_data_dir() else {
+            return;
+        };
+        let path = directory.join("node-groups.yaml");
+        if !path.exists() {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        #[derive(serde::Deserialize)]
+        struct LegacyGroups {
+            #[serde(default)]
+            groups: Vec<NodeGroup>,
+        }
+        let legacy: LegacyGroups = match serde_yaml::from_str(&text) {
+            Ok(legacy) => legacy,
+            Err(_) => return,
+        };
+        for (position, mut group) in legacy.groups.into_iter().enumerate() {
+            group.position = position as i64;
+            if node_groups::store::save(store, &group).is_err() {
+                return;
+            }
+        }
+        let _ = std::fs::rename(&path, path.with_extension("yaml.migrated"));
+    }
+
+    /// Writes the nodes of the subscriptions that have none in the database.
+    ///
+    /// Subscriptions that were added before the database held the nodes are
+    /// filled from their stored YAML, so an existing installation keeps its
+    /// nodes without touching the subscriptions.
+    fn sync_stored_nodes(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let Ok(subscriptions) = store.list() else {
+            return;
+        };
+        for subscription in subscriptions {
+            if subscription.node_count > 0 {
+                continue;
+            }
+            let Ok(yaml) = store.read_profile(&subscription) else {
+                continue;
+            };
+            let nodes = subscription_manager::nodes::nodes_from_profile(&subscription.id, &yaml);
+            if nodes.is_empty() {
+                continue;
+            }
+            let _ = store.sync_nodes(&subscription.id, &nodes);
+        }
+    }
+
+    /// The nodes of the enabled subscriptions, as the pages show them.
+    fn node_entries(&self) -> Vec<subscription_manager::nodes::NodeEntry> {
+        self.nodes.clone()
+    }
+
+    /// Reads the nodes and the delays that were measured before.
+    ///
+    /// The delays are stored in the database, so every page can show the last
+    /// result even when the core is not running.
+    fn load_node_catalog(&mut self) {
+        if let Ok(nodes) = self.read_node_entries() {
+            self.nodes = nodes;
+        }
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let delays = match store.list_node_delays() {
+            Ok(delays) => delays,
+            Err(error) => {
+                self.subscriptions.action_error = Some(error);
+                return;
+            }
+        };
+        self.subscriptions.latency =
+            subscription_manager::nodes::delays_by_runtime_name(&delays, &self.nodes);
+    }
+
+    /// Writes the measured delays to the database.
+    ///
+    /// The results are keyed by the runtime name; the database knows the nodes by
+    /// their own id.
+    fn save_measured_delays(&mut self, results: &[(String, Latency)]) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let ids: HashMap<&str, &str> = self
+            .nodes
+            .iter()
+            .map(|node| (node.runtime_name.as_str(), node.id.as_str()))
+            .collect();
+        let tested_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or_default();
+        let mut delays = Vec::new();
+        for (runtime_name, latency) in results {
+            let Some(node_id) = ids.get(runtime_name.as_str()) else {
+                continue;
+            };
+            let (delay, via) = match latency {
+                Latency::Measured { rtt, via } => (Some(rtt.as_millis() as u64), via.clone()),
+                Latency::Failed(reason) => (None, reason.clone()),
+                Latency::Pending => continue,
+            };
+            delays.push(subscription_manager::store::NodeDelay {
+                node_id: (*node_id).to_string(),
+                delay,
+                via,
+                tested_at,
+            });
+        }
+        if let Err(error) = store.save_node_delays(&delays) {
+            self.subscriptions.action_error = Some(error);
+        }
+    }
+
+    /// The node with the given runtime name, when it is known.
+    pub fn node_entry(
+        &self,
+        runtime_name: &str,
+    ) -> Option<&subscription_manager::nodes::NodeEntry> {
+        self.nodes
+            .iter()
+            .find(|node| node.runtime_name == runtime_name)
+    }
+
+    /// The nodes of the enabled subscriptions, or the reason they are missing.
+    ///
+    /// A database that cannot be read is reported instead of showing an empty
+    /// list, so a broken query is not mistaken for "no nodes".
+    fn read_node_entries(&self) -> Result<Vec<subscription_manager::nodes::NodeEntry>, String> {
+        let names: HashMap<String, String> = self
+            .subscriptions
+            .items
+            .iter()
+            .map(|subscription| (subscription.id.clone(), subscription.name.clone()))
+            .collect();
+        let prefixes: HashMap<String, String> = self
+            .subscriptions
+            .items
+            .iter()
+            .map(|subscription| (subscription.id.clone(), subscription.name_prefix.clone()))
+            .collect();
+        let Some(store) = &self.subscription_store else {
+            return Err("订阅数据库不可用".to_string());
+        };
+        let enabled: Vec<String> = self
+            .subscriptions
+            .items
+            .iter()
+            .filter(|subscription| subscription.enabled)
+            .map(|subscription| subscription.id.clone())
+            .collect();
+        let records = store
+            .list_nodes(&enabled)
+            .map_err(|error| format!("读取节点失败：{error}"))?;
+        Ok(subscription_manager::nodes::entries_from_records(
+            &records, &names, &prefixes,
+        ))
+    }
+
+    /// Saves a node group.
+    ///
+    /// The group is checked before it is written: the core is asked whether it
+    /// accepts the runtime configuration the group would produce. The check runs
+    /// on a worker thread, so the page stays responsive. `on_result` is called
+    /// on the interface thread with the outcome: `Ok` when the core accepted
+    /// the change and the group was written, `Err` with the reason when it did
+    /// not.
+    pub fn save_node_group(
+        &mut self,
+        group: NodeGroup,
+        on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(reason) = node_groups::validate(&group) {
+            self.node_groups.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        }
+        if self.group_check_running {
+            return;
+        }
+        let mut groups = self.node_groups.groups.clone();
+        let mut group = group;
+        match groups.iter().position(|existing| existing.id == group.id) {
+            Some(index) => {
+                group.position = groups[index].position;
+                groups[index] = group.clone();
+            }
+            None => {
+                group.position = groups.len() as i64;
+                groups.push(group.clone());
+            }
+        }
+        // The core is asked about the configuration the group would produce.
+        // Only when it accepts it is the group written.
+        let change = RuntimeChange::NodeGroup {
+            group: group.clone(),
+            groups: groups.clone(),
+        };
+        self.check_runtime_change(change, on_result, cx);
+    }
+
+    /// Asks the core whether it accepts a change to the groups.
+    ///
+    /// The runtime configuration the change would produce is built and checked
+    /// with the core. The check runs on a worker thread, so the page stays
+    /// responsive. When the core accepts the configuration the change is
+    /// written; when it refuses it, the reason is shown on the page.
+    fn check_runtime_change(
+        &mut self,
+        change: RuntimeChange,
+        on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.subscription_store.clone() else {
+            let reason = "订阅数据库不可用".to_string();
+            self.node_groups.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        };
+        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let health_check = provider_health_check(cx);
+
+        // The configuration the change would produce.
+        let candidate = match self.candidate_runtime(&store, &change, &custom, &health_check) {
+            Ok(value) => value,
+            Err(reason) => {
+                self.node_groups.error = Some(reason.clone());
+                on_result(cx, RuntimeCheck::Refused(reason));
+                cx.notify();
+                return;
+            }
+        };
+
+        self.group_check_running = true;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let result = core_check::check(&candidate);
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let result = loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                };
+                this.update(&mut cx, |app, cx| {
+                    app.group_check_running = false;
+                    match result {
+                        Ok(()) => {
+                            app.commit_runtime_change(&change, cx);
+                            on_result(cx, RuntimeCheck::Saved);
+                        }
+                        Err(reason) => {
+                            app.node_groups.error = Some(reason.clone());
+                            app.policy_groups.error = Some(reason.clone());
+                            on_result(cx, RuntimeCheck::Refused(reason));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._group_check_task = Some(task);
+    }
+
+    /// The runtime configuration a change would produce.
+    ///
+    /// The change is not written to the database; the configuration is only
+    /// built, so the core can be asked whether it accepts it.
+    fn candidate_runtime(
+        &self,
+        store: &SubscriptionStore,
+        change: &RuntimeChange,
+        custom: &serde_yaml::Value,
+        health_check: &ProviderHealthCheck,
+    ) -> Result<serde_yaml::Value, String> {
+        match change {
+            RuntimeChange::NodeGroup { groups, .. } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                Some(groups),
+                None,
+                None,
+                health_check,
+            ),
+            RuntimeChange::PolicyGroup { policies, .. } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                None,
+                Some(policies),
+                None,
+                health_check,
+            ),
+            RuntimeChange::RoutingRule { rules, .. } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                None,
+                None,
+                Some(rules),
+                health_check,
+            ),
+            RuntimeChange::PolicyConfig {
+                exit_groups,
+                policy_groups,
+                rules,
+                ..
+            } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                Some(exit_groups),
+                Some(policy_groups),
+                Some(rules),
+                health_check,
+            ),
+        }
+    }
+
+    /// Writes a change the core has accepted.
+    fn commit_runtime_change(&mut self, change: &RuntimeChange, cx: &mut Context<Self>) {
+        let Some(store) = self.subscription_store.clone() else {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            return;
+        };
+        match change {
+            RuntimeChange::NodeGroup { group, groups } => {
+                match node_groups::store::save(&store, group) {
+                    Ok(()) => {
+                        self.node_groups.groups = groups.clone();
+                        self.node_groups.error = None;
+                        self.sync_group_members(cx);
+                        // The node groups become the proxy groups of the core,
+                        // so the runtime configuration has to follow the change.
+                        self.regenerate_runtime(cx);
+                    }
+                    Err(error) => self.node_groups.error = Some(error),
+                }
+            }
+            RuntimeChange::PolicyGroup { group, policies } => {
+                match policy_groups::store::save(&store, group) {
+                    Ok(()) => {
+                        self.policy_groups.groups = policies.clone();
+                        self.policy_groups.error = None;
+                        // The policy groups become the proxy groups of the core,
+                        // so the runtime configuration has to follow the change.
+                        self.regenerate_runtime(cx);
+                    }
+                    Err(error) => self.policy_groups.error = Some(error),
+                }
+            }
+            RuntimeChange::RoutingRule { rule, rules } => {
+                match routing_rules::store::save(&store, rule) {
+                    Ok(()) => {
+                        self.routing_rules.rules = rules.clone();
+                        self.routing_rules.error = None;
+                        // The rules are part of the runtime configuration, so it
+                        // has to follow the change.
+                        self.regenerate_runtime(cx);
+                    }
+                    Err(error) => self.routing_rules.error = Some(error),
+                }
+            }
+            RuntimeChange::PolicyConfig {
+                name,
+                exit_groups,
+                policy_groups,
+                rules,
+            } => {
+                match policy_presets::apply_to_store(&store, exit_groups, policy_groups, rules) {
+                    Ok(()) => {
+                        self.policy_presets.error = None;
+                        self.policy_presets.notice = Some(format!("已应用「{name}」"));
+                        self.node_groups.groups = exit_groups.clone();
+                        self.policy_groups.groups = policy_groups.clone();
+                        self.routing_rules.rules = rules.clone();
+                        self.node_groups.error = None;
+                        self.policy_groups.error = None;
+                        self.routing_rules.error = None;
+                        // The nodes of the exit groups follow the nodes that are
+                        // there now.
+                        self.sync_group_members(cx);
+                        // The whole configuration is part of the runtime
+                        // configuration, so it has to follow the change.
+                        self.regenerate_runtime(cx);
+                    }
+                    Err(error) => self.policy_presets.error = Some(error),
+                }
+            }
+        }
+    }
+
+    /// Removes an exit group.
+    ///
+    /// The exit groups become the proxy groups of the core, and a policy group
+    /// may point at one, so the runtime configuration has to follow the change.
+    pub fn delete_node_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        if let Err(error) = node_groups::store::delete(store, id) {
+            self.node_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.node_groups.groups.retain(|group| group.id != id);
+        self.node_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Enables or disables an exit group.
+    ///
+    /// A disabled exit group does not become a proxy group of the core, so the
+    /// runtime configuration has to follow the change.
+    pub fn set_node_group_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let mut groups = self.node_groups.groups.clone();
+        let Some(group) = groups.iter_mut().find(|group| group.id == id) else {
+            return;
+        };
+        group.enabled = enabled;
+        let group = group.clone();
+        if let Err(error) = node_groups::store::save(store, &group) {
+            self.node_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.node_groups.groups = groups;
+        self.node_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Tests every node of a group through the core.
+    ///
+    /// The nodes of a group can come from several subscriptions; each of those
+    /// proxy providers is asked to test its nodes, which the core does in
+    /// parallel. Only the nodes of the group are written to the results.
+    pub fn measure_group_latency(&mut self, group_id: String, cx: &mut Context<Self>) {
+        if self.subscriptions.latency_running {
+            // One test at a time; the group that is being tested keeps its state.
+            self.node_groups.error = Some("已有测速任务在进行，请稍候".to_string());
+            cx.notify();
+            return;
+        }
+        let members = self
+            .node_groups
+            .members
+            .get(&group_id)
+            .cloned()
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        let group_name = self
+            .node_groups
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .map(|group| group.name.clone());
+        let Some(group_name) = group_name else {
+            return;
+        };
+        let config_path = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.node_groups.error = Some(format!("无法定位运行时配置：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let test_url = ApplicationSettings::speed_test_url(cx);
+        let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
+        self.subscriptions.latency_running = true;
+        // Only the group that was clicked is marked as tested, so the other
+        // groups keep their own state.
+        self.node_groups.testing = Some(group_id.clone());
+        self.node_groups.error = None;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<Vec<(String, Latency)>, String>>();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let controller = mihomo_controller::read_controller(&config_path)?;
+                // The core registers a proxy group as a provider of its own, so
+                // the group is asked to test its own members.
+                mihomo_controller::healthcheck_provider(
+                    &controller,
+                    &group_name,
+                    Duration::from_millis(timeout_ms * 4 + 30_000),
+                )
+                .map_err(|error| error.message())?;
+                let provider = mihomo_controller::fetch_provider(&controller, &group_name)
+                    .map_err(|error| error.message())?;
+                let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
+                let mut results = Vec::new();
+                for proxy in provider.proxies {
+                    let latency = match proxy.delay {
+                        Some(delay) => Latency::Measured {
+                            rtt: Duration::from_millis(delay),
+                            via: via.clone(),
+                        },
+                        None => Latency::Failed("节点不可达".to_string()),
+                    };
+                    results.push((proxy.name, latency));
+                }
+                Ok(results)
+            })();
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                match result {
+                                    Ok(results) => {
+                                        for (name, latency) in &results {
+                                            app.subscriptions
+                                                .latency
+                                                .insert(name.clone(), latency.clone());
+                                        }
+                                        // The results are kept in the database, so
+                                        // every page can show them later.
+                                        app.save_measured_delays(&results);
+                                    }
+                                    Err(reason) => app.node_groups.error = Some(reason),
+                                }
+                                app.subscriptions.latency_running = false;
+                                app.node_groups.testing = None;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.latency_running = false;
+                                app.node_groups.testing = None;
+                                app.node_groups.error = Some("测速任务意外中断".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._latency_task = Some(task);
+    }
+
+    /// Moves an exit group to another place in the order.
+    ///
+    /// The exit groups become the proxy groups of the core, so their order is
+    /// the order of the proxy groups and the runtime configuration follows.
+    pub fn move_node_group(&mut self, id: &str, target: usize, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let mut groups = self.node_groups.groups.clone();
+        if let Err(error) = node_groups::store::move_group(&mut groups, id, target) {
+            self.node_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        for group in &groups {
+            if let Err(error) = node_groups::store::save(store, group) {
+                self.node_groups.error = Some(error);
+                cx.notify();
+                return;
+            }
+        }
+        self.node_groups.groups = groups;
+        self.node_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// The members of a policy group, in the order the user picked them.
+    pub fn policy_group_members(&self, group: &PolicyGroup) -> Vec<PolicyMember> {
+        group.members.clone()
+    }
+
+    /// Shows a theme while the pointer is over it.
+    ///
+    /// The theme is not kept: when the pointer leaves the list, the theme that
+    /// is set comes back.
+    pub fn preview_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self
+            .theme_preview
+            .as_ref()
+            .is_some_and(|preview| preview.name == name)
+        {
+            // The same theme is already shown.
+            return;
+        }
+        self.theme_preview = Some(ThemePreview {
+            name: name.to_string(),
+        });
+        ApplicationSettings::preview_theme(cx, name);
+        cx.notify();
+    }
+
+    /// Puts the theme that is set back, when the pointer left the theme.
+    ///
+    /// Only the theme that is previewed is put back: the pointer may already
+    /// be over another theme, whose preview stays.
+    pub fn restore_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self
+            .theme_preview
+            .as_ref()
+            .is_some_and(|preview| preview.name == name)
+        {
+            return;
+        }
+        self.theme_preview = None;
+        ApplicationSettings::restore_theme(cx);
+        cx.notify();
+    }
+
+    /// Puts the theme that is set back, whatever was previewed.
+    ///
+    /// The picker uses it when its list of themes closes: the option that was
+    /// hovered is gone, so its preview is over.
+    pub fn restore_previewed_theme(&mut self, cx: &mut Context<Self>) {
+        if self.theme_preview.is_none() {
+            return;
+        }
+        self.theme_preview = None;
+        ApplicationSettings::restore_theme(cx);
+        cx.notify();
+    }
+
+    /// The geo settings the rules depend on: where the geo files are
+    /// downloaded from, and whether the core reads them as databases.
+    pub fn current_geo_settings(cx: &gpui_kit::App) -> policy_presets::GeoSettings {
+        Self::geo_settings(cx.global::<MihomoSettings>())
+    }
+
+    /// The geo settings the rules depend on: where the geo files are
+    /// downloaded from, and whether the core reads them as databases.
+    fn geo_settings(settings: &MihomoSettings) -> policy_presets::GeoSettings {
+        let mut geox_url = std::collections::BTreeMap::new();
+        for name in ["geoip", "geosite", "mmdb", "asn"] {
+            let path = format!("geox-url.{name}");
+            geox_url.insert(name.to_string(), settings.text_at(&path));
+        }
+        policy_presets::GeoSettings {
+            geodata_mode: settings.bool_at("geodata-mode"),
+            geox_url,
+        }
+    }
+
+    /// The configuration of what is saved now.
+    fn current_policy_config(
+        &self,
+        name: &str,
+        settings: &MihomoSettings,
+    ) -> policy_presets::PolicyConfig {
+        let node_names: HashMap<String, String> = self
+            .nodes
+            .iter()
+            .map(|node| (node.id.clone(), node.runtime_name.clone()))
+            .collect();
+        policy_presets::PolicyConfig::capture(
+            name,
+            Self::geo_settings(settings),
+            &self.node_groups.groups,
+            &self.policy_groups.groups,
+            &self.routing_rules.rules,
+            &node_names,
+        )
+    }
+
+    /// Reads the saved configurations from the folder.
+    pub fn load_policy_presets(&mut self) {
+        let Ok(directory) = policy_presets::store::presets_dir() else {
+            return;
+        };
+        self.policy_presets.presets = policy_presets::store::list(&directory);
+    }
+
+    /// Writes the current configuration to a file, so it can be shared.
+    pub fn export_policy_config(&mut self, name: String, path: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let config = self.current_policy_config(&name, cx.global::<MihomoSettings>());
+        let text = match config.to_yaml() {
+            Ok(text) => text,
+            Err(error) => {
+                self.policy_presets.error = Some(format!("生成配置文件失败：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let path = std::path::PathBuf::from(path);
+        if let Err(error) = policy_presets::store::write(&path, &text) {
+            self.policy_presets.error = Some(error);
+        } else {
+            self.policy_presets.notice = Some(format!("已导出到 {}", path.display()));
+            self.load_policy_presets();
+        }
+        cx.notify();
+    }
+
+    /// Writes a saved configuration to a file, so it can be shared.
+    ///
+    /// The file is copied as it is: a configuration that was saved before is
+    /// exported the way it was written.
+    pub fn export_policy_preset(&mut self, name: String, path: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let source = self
+            .policy_presets
+            .presets
+            .iter()
+            .find(|preset| preset.name == name)
+            .map(|preset| preset.path.clone());
+        let Some(source) = source else {
+            self.policy_presets.error = Some(format!("没有找到「{name}」"));
+            cx.notify();
+            return;
+        };
+        let text = match policy_presets::store::read(&source) {
+            Ok(text) => text,
+            Err(error) => {
+                self.policy_presets.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let path = std::path::PathBuf::from(path);
+        if let Err(error) = policy_presets::store::write(&path, &text) {
+            self.policy_presets.error = Some(error);
+        } else {
+            self.policy_presets.notice = Some(format!("已导出到 {}", path.display()));
+        }
+        cx.notify();
+    }
+
+    /// Reads a configuration from a file and keeps it in the policy
+    /// management.
+    ///
+    /// The configuration is not applied: it waits in the policy management
+    /// until the user applies it.
+    pub fn import_policy_config(&mut self, name: String, path: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let path = std::path::PathBuf::from(path);
+        let text = match policy_presets::store::read(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.policy_presets.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let config = match policy_presets::PolicyConfig::from_yaml(&text) {
+            Ok(config) => config,
+            Err(error) => {
+                self.policy_presets.error = Some(format!("配置文件无法解析：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        // The rules may name geo sets, and those are read from the geo files
+        // the current configuration points at. A file that points elsewhere
+        // asks first.
+        let current = Self::geo_settings(cx.global::<MihomoSettings>());
+        let differences = config.geo.differences(&current);
+        if differences.is_empty() {
+            self.keep_policy_config(name, &config);
+        } else {
+            // The difference is shown with the diff component, so the user can
+            // see what the file would change.
+            let patch = policy_presets::diff::unified_diff(
+                &current.to_yaml(),
+                &config.geo.to_yaml(),
+                "当前配置",
+                "配置文件",
+            );
+            let files = gpui_kit::component::diff::DiffFile::parse(&patch).unwrap_or_default();
+            let diff = cx.new(|cx| gpui_kit::component::diff::DiffState::new(files, cx));
+            let mut choices = std::collections::BTreeMap::new();
+            for difference in &differences {
+                choices.insert(
+                    difference.path.clone(),
+                    policy_presets::MergeChoice::Current,
+                );
+            }
+            self.policy_presets.pending = Some(PendingImport {
+                name,
+                config,
+                differences,
+                diff,
+                choices,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Picks the side of a geo setting the user keeps.
+    pub fn set_geo_choice(
+        &mut self,
+        path: String,
+        choice: policy_presets::MergeChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pending) = self.policy_presets.pending.as_mut() {
+            pending.choices.insert(path, choice);
+        }
+        cx.notify();
+    }
+
+    /// Keeps an imported configuration in the policy management, even though
+    /// its geo settings differ from the current ones.
+    ///
+    /// The settings the user took from the file are written to the Mihomo
+    /// configuration, so the geo files are the ones the file was written with.
+    pub fn confirm_policy_import(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.policy_presets.pending.take() else {
+            return;
+        };
+        for difference in &pending.differences {
+            let choice = pending
+                .choices
+                .get(&difference.path)
+                .copied()
+                .unwrap_or_default();
+            if choice != policy_presets::MergeChoice::Incoming {
+                continue;
+            }
+            if difference.path == "geodata-mode" {
+                MihomoSettings::set_bool(cx, &difference.path, difference.incoming == "true");
+            } else {
+                MihomoSettings::set_text(cx, &difference.path, difference.incoming.clone());
+            }
+        }
+        // The runtime configuration carries the geo settings.
+        self.regenerate_runtime(cx);
+        self.keep_policy_config(pending.name, &pending.config);
+        cx.notify();
+    }
+
+    /// Throws the import away.
+    pub fn cancel_policy_import(&mut self, cx: &mut Context<Self>) {
+        self.policy_presets.pending = None;
+        cx.notify();
+    }
+
+    /// Keeps a configuration in the policy management.
+    fn keep_policy_config(&mut self, name: String, config: &policy_presets::PolicyConfig) {
+        let directory = match policy_presets::store::presets_dir() {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.policy_presets.error = Some(error);
+                return;
+            }
+        };
+        let path = policy_presets::store::path_of(&directory, &name);
+        let text = match config.to_yaml() {
+            Ok(text) => text,
+            Err(error) => {
+                self.policy_presets.error = Some(format!("生成配置文件失败：{error}"));
+                return;
+            }
+        };
+        if let Err(error) = policy_presets::store::write(&path, &text) {
+            self.policy_presets.error = Some(error);
+            return;
+        }
+        self.policy_presets.error = None;
+        self.policy_presets.notice = Some(format!("「{name}」已存入策略管理，还没有生效"));
+        self.load_policy_presets();
+    }
+
+    /// Saves the current configuration into the policy management.
+    pub fn save_current_policy_config(&mut self, name: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let config = self.current_policy_config(&name, cx.global::<MihomoSettings>());
+        self.keep_policy_config(name, &config);
+        cx.notify();
+    }
+
+    /// Removes a configuration from the policy management.
+    pub fn delete_policy_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let path = self
+            .policy_presets
+            .presets
+            .iter()
+            .find(|preset| preset.name == name)
+            .map(|preset| preset.path.clone())
+            .unwrap_or_else(|| {
+                let Ok(directory) = policy_presets::store::presets_dir() else {
+                    return PathBuf::new();
+                };
+                policy_presets::store::path_of(&directory, &name)
+            });
+        if let Err(error) = policy_presets::store::delete(&path) {
+            self.policy_presets.error = Some(error);
+        } else {
+            self.policy_presets.notice = Some(format!("已删除「{name}」"));
+            self.load_policy_presets();
+        }
+        cx.notify();
+    }
+
+    /// Applies a configuration from the policy management.
+    ///
+    /// The core is asked about the configuration the change would produce
+    /// first: it refuses a configuration with a rule it cannot resolve, and
+    /// then nothing is written.
+    pub fn apply_policy_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.policy_presets.error = None;
+        self.policy_presets.notice = None;
+        let Ok(directory) = policy_presets::store::presets_dir() else {
+            return;
+        };
+        let path = policy_presets::store::path_of(&directory, &name);
+        let text = match policy_presets::store::read(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.policy_presets.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let config = match policy_presets::PolicyConfig::from_yaml(&text) {
+            Ok(config) => config,
+            Err(error) => {
+                self.policy_presets.error = Some(format!("配置文件无法解析：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        // The node members point at the nodes of this machine.
+        let resolved = config.resolve(&self.nodes);
+        if resolved.missing_nodes > 0 {
+            self.policy_presets.notice = Some(format!(
+                "有 {} 个节点成员这台机器上没有，应用后它们会被排除",
+                resolved.missing_nodes
+            ));
+        }
+        let change = RuntimeChange::PolicyConfig {
+            name: name.clone(),
+            exit_groups: resolved.exit_groups,
+            policy_groups: resolved.policy_groups,
+            rules: resolved.rules,
+        };
+        self.check_runtime_change(change, |_cx, _result| {}, cx);
+    }
+
+    /// The node with the given id, when it is known.
+    pub fn node_entry_by_id(&self, id: &str) -> Option<&subscription_manager::nodes::NodeEntry> {
+        self.nodes.iter().find(|node| node.id == id)
+    }
+
+    /// The exit group with the given id, when it is known.
+    ///
+    /// The built-in group 兜底 is not stored, so it is answered here.
+    pub fn exit_group(&self, id: &str) -> Option<NodeGroup> {
+        if id == node_groups::FALLBACK_EXIT_ID {
+            let mut fallback = NodeGroup::new(node_groups::FALLBACK_EXIT_NAME.to_string());
+            fallback.id = node_groups::FALLBACK_EXIT_ID.to_string();
+            return Some(fallback);
+        }
+        self.node_groups
+            .groups
+            .iter()
+            .find(|group| group.id == id)
+            .cloned()
+    }
+
+    /// Reads the policy groups from the database.
+    ///
+    /// The built-in group 兜底 is not stored; it is added when the list is
+    /// shown and always comes last.
+    pub fn load_policy_groups(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            return;
+        };
+        match policy_groups::store::load(store) {
+            Ok(groups) => {
+                self.policy_groups.groups = groups;
+                self.policy_groups.error = None;
+            }
+            Err(error) => self.policy_groups.error = Some(error),
+        }
+    }
+
+    /// Reads the member every group of the running core points at.
+    ///
+    /// The core says which member a group has picked, so the page can show
+    /// the delay of the node a group is really using. The core is asked on a
+    /// background thread; when it is not running, the page simply does not
+    /// know which node is picked.
+    pub fn refresh_policy_selections(&mut self, cx: &mut Context<Self>) {
+        let Ok(config_path) = core_manager::runtime_config_path() else {
+            return;
+        };
+        let (tx, rx) =
+            channel::<Result<mihomo_controller::Selections, mihomo_controller::DelayError>>();
+        std::thread::spawn(move || {
+            let result = match mihomo_controller::read_controller(&config_path) {
+                Ok(controller) => mihomo_controller::fetch_selections(&controller),
+                Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
+            };
+            let _ = tx.send(result);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                if let Ok(selections) = result {
+                                    app.policy_groups.selections = selections;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._policy_selections_task = Some(task);
+    }
+
+    /// Saves a policy group.
+    ///
+    /// The group is checked before it is written. A group that cannot be saved
+    /// leaves the saved groups untouched and the reason is shown on the page.
+    pub fn save_policy_group(
+        &mut self,
+        group: PolicyGroup,
+        on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(reason) = policy_groups::validate(&group) {
+            self.policy_groups.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        }
+        if self.group_check_running {
+            return;
+        }
+        let mut groups = self.policy_groups.groups.clone();
+        let mut group = group;
+        match groups.iter().position(|existing| existing.id == group.id) {
+            Some(index) => {
+                group.position = groups[index].position;
+                groups[index] = group.clone();
+            }
+            None => {
+                group.position = groups.len() as i64;
+                groups.push(group.clone());
+            }
+        }
+        // The core is asked about the configuration the group would produce.
+        // Only when it accepts it is the group written.
+        let change = RuntimeChange::PolicyGroup {
+            group: group.clone(),
+            policies: groups.clone(),
+        };
+        self.check_runtime_change(change, on_result, cx);
+    }
+
+    /// Removes a policy group.
+    ///
+    /// A group that a routing rule points at cannot be removed: the rule
+    /// would point at a proxy group the core does not have, and the core
+    /// refuses to start with such a rule.
+    pub fn delete_policy_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        if let Some(reason) = self.policy_group_in_use(id) {
+            self.policy_groups.error = Some(reason);
+            cx.notify();
+            return;
+        }
+        if let Err(error) = policy_groups::store::delete(store, id) {
+            self.policy_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.policy_groups.groups.retain(|group| group.id != id);
+        self.policy_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Enables or disables a policy group.
+    ///
+    /// A group that a routing rule points at cannot be disabled: the rule
+    /// would point at a proxy group the core does not have.
+    pub fn set_policy_group_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        if !enabled {
+            if let Some(reason) = self.policy_group_in_use(id) {
+                self.policy_groups.error = Some(reason);
+                cx.notify();
+                return;
+            }
+        }
+        let mut groups = self.policy_groups.groups.clone();
+        let Some(group) = groups.iter_mut().find(|group| group.id == id) else {
+            return;
+        };
+        group.enabled = enabled;
+        let group = group.clone();
+        if let Err(error) = policy_groups::store::save(store, &group) {
+            self.policy_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.policy_groups.groups = groups;
+        self.policy_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Shows or hides the members of a policy group.
+    pub fn toggle_policy_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.policy_groups.expanded.iter().any(|item| item == id) {
+            self.policy_groups.expanded.retain(|item| item != id);
+        } else {
+            self.policy_groups.expanded.push(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Moves a policy group to another place in the order.
+    pub fn move_policy_group(&mut self, id: &str, target: usize, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let mut groups = self.policy_groups.groups.clone();
+        if let Err(error) = policy_groups::move_group(&mut groups, id, target) {
+            self.policy_groups.error = Some(error);
+            cx.notify();
+            return;
+        }
+        for group in &groups {
+            if let Err(error) = policy_groups::store::save(store, group) {
+                self.policy_groups.error = Some(error);
+                cx.notify();
+                return;
+            }
+        }
+        self.policy_groups.groups = groups;
+        self.policy_groups.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Reads the routing rules from the database.
+    pub fn load_routing_rules(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            self.routing_rules.error = Some("订阅数据库不可用".to_string());
+            return;
+        };
+        match routing_rules::store::load(store) {
+            Ok(rules) => {
+                self.routing_rules.rules = rules;
+                self.routing_rules.error = None;
+            }
+            Err(error) => self.routing_rules.error = Some(error),
+        }
+    }
+
+    /// Saves a routing rule.
+    ///
+    /// The rule is checked before it is written. A rule that cannot be saved
+    /// leaves the saved rules untouched and the reason is shown on the page.
+    pub fn save_routing_rule(
+        &mut self,
+        rule: RoutingRule,
+        on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(reason) = routing_rules::validate(&rule) {
+            self.routing_rules.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        }
+        if self.group_check_running {
+            return;
+        }
+        let mut rules = self.routing_rules.rules.clone();
+        let mut rule = rule;
+        match rules.iter().position(|existing| existing.id == rule.id) {
+            Some(index) => {
+                rule.position = rules[index].position;
+                rules[index] = rule.clone();
+            }
+            None => {
+                rule.position = rules.len() as i64;
+                rules.push(rule.clone());
+            }
+        }
+        // The core is asked about the configuration the rule would produce.
+        // Only when it accepts it is the rule written.
+        let change = RuntimeChange::RoutingRule {
+            rule: rule.clone(),
+            rules: rules.clone(),
+        };
+        self.check_runtime_change(change, on_result, cx);
+    }
+
+    /// Removes a routing rule.
+    pub fn delete_routing_rule(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.routing_rules.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        if let Err(error) = routing_rules::store::delete(store, id) {
+            self.routing_rules.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.routing_rules.rules.retain(|rule| rule.id != id);
+        self.routing_rules.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Enables or disables a routing rule.
+    pub fn set_routing_rule_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.routing_rules.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let mut rules = self.routing_rules.rules.clone();
+        let Some(rule) = rules.iter_mut().find(|rule| rule.id == id) else {
+            return;
+        };
+        rule.enabled = enabled;
+        let rule = rule.clone();
+        if let Err(error) = routing_rules::store::save(store, &rule) {
+            self.routing_rules.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.routing_rules.rules = rules;
+        self.routing_rules.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Moves a routing rule to another place in the order.
+    ///
+    /// The rules are tried from the top down, so the order is the priority.
+    pub fn move_routing_rule(&mut self, id: &str, target: usize, cx: &mut Context<Self>) {
+        let Some(store) = &self.subscription_store else {
+            self.routing_rules.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let mut rules = self.routing_rules.rules.clone();
+        if let Err(error) = routing_rules::move_rule(&mut rules, id, target) {
+            self.routing_rules.error = Some(error);
+            cx.notify();
+            return;
+        }
+        for rule in &rules {
+            if let Err(error) = routing_rules::store::save(store, rule) {
+                self.routing_rules.error = Some(error);
+                cx.notify();
+                return;
+            }
+        }
+        self.routing_rules.rules = rules;
+        self.routing_rules.error = None;
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
+    /// Why a policy group cannot be removed or disabled, if it cannot.
+    ///
+    /// A policy group that a routing rule points at cannot be removed or
+    /// disabled: the rule would point at a proxy group the core does not
+    /// have, and the core refuses to start with such a rule.
+    ///
+    /// A disabled rule holds the group back as well: the rule still names it,
+    /// so enabling the rule later would point at a group that is gone.
+    fn policy_group_in_use(&self, id: &str) -> Option<String> {
+        let rules: Vec<&RoutingRule> = self
+            .routing_rules
+            .rules
+            .iter()
+            .filter(|rule| rule.target == id)
+            .collect();
+        if rules.is_empty() {
+            return None;
+        }
+        let name = self
+            .policy_groups
+            .groups
+            .iter()
+            .find(|group| group.id == id)
+            .map(|group| group.name.clone())
+            .unwrap_or_else(|| "该策略组".to_string());
+        let first = rules[0];
+        Some(format!(
+            "策略组「{name}」被路由规则「{} {}」使用，请先改掉这条规则",
+            first.kind.config_name(),
+            if first.kind.needs_value() {
+                first.value.clone()
+            } else {
+                String::new()
+            }
+        ))
+    }
+
+    pub fn select_node_tab(&mut self, tab: Option<String>, cx: &mut Context<Self>) {
+        self.subscriptions.node_tab = tab;
+        cx.notify();
+    }
+
+    /// Runs the mihomo speed test for one node through the running core.
+    ///
+    /// The core is addressed by the node's runtime name. The controller address and
+    /// secret are read from `runtime.yaml` on the background thread, so a missing or
+    /// unreadable file is reported on the node instead of blocking the UI.
+    ///
+    /// `provider` is the subscription the node belongs to: the core keeps the nodes
+    /// of a provider out of its proxy list, so they are addressed through it.
+    pub fn measure_node_speed(
+        &mut self,
+        provider: String,
+        runtime_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subscriptions.latency_running {
+            return;
+        }
+        let config_path = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.subscriptions.latency.insert(
+                    runtime_name,
+                    Latency::Failed(format!("无法定位运行时配置：{error}")),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        let test_url = ApplicationSettings::speed_test_url(cx);
+        let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
+        self.subscriptions.latency_running = true;
+        self.subscriptions.latency_target = Some(runtime_name.clone());
+        self.subscriptions.latency_error = None;
+        cx.notify();
+
+        let (tx, rx) = channel::<(String, Latency)>();
+        let node = runtime_name.clone();
+        std::thread::spawn(move || {
+            let latency = match mihomo_controller::read_controller(&config_path) {
+                Ok(controller) => {
+                    match mihomo_controller::test_node_delay(
+                        &controller,
+                        Some(&provider),
+                        &node,
+                        &test_url,
+                        timeout_ms,
+                    ) {
+                        Ok(delay) => Latency::Measured {
+                            rtt: Duration::from_millis(delay),
+                            via: format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）"),
+                        },
+                        Err(error) => Latency::Failed(error.message()),
+                    }
+                }
+                Err(error) => Latency::Failed(error),
+            };
+            let _ = tx.send((node, latency));
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok((node, latency)) => {
+                            this.update(&mut cx, |app, cx| {
+                                if app
+                                    .subscriptions
+                                    .node_source
+                                    .nodes()
+                                    .iter()
+                                    .any(|n| n.runtime_name == node)
+                                {
+                                    app.subscriptions
+                                        .latency
+                                        .insert(node.clone(), latency.clone());
+                                    // The result is kept in the database, so every
+                                    // page can show it later.
+                                    app.save_measured_delays(&[(node, latency)]);
+                                }
+                                app.subscriptions.latency_running = false;
+                                app.subscriptions.latency_target = None;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.latency_running = false;
+                                app.subscriptions.latency_target = None;
+                                app.subscriptions.latency_error =
+                                    Some("节点测速任务意外中断".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._node_speed_task = Some(task);
+    }
+
+    /// Saves the speed-test URL and timeout from the node page.
+    ///
+    /// Both values are checked before either is written, so a bad timeout does not
+    /// leave a new URL saved next to an old timeout.
+    pub fn save_speed_test_settings(
+        &mut self,
+        url: &str,
+        timeout_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let result = (|| {
+            let timeout_ms: u64 = timeout_text
+                .trim()
+                .parse()
+                .map_err(|_| format!("超时必须是整数毫秒：{}", timeout_text.trim()))?;
+            let url = crate::features::application_config::normalize_speed_test_url(url)?;
+            let timeout_ms =
+                crate::features::application_config::normalize_speed_test_timeout(timeout_ms)?;
+            Ok::<_, String>((url, timeout_ms))
+        })();
+        let saved = result.and_then(|(url, timeout_ms)| {
+            ApplicationSettings::set_speed_test_url(cx, &url)?;
+            ApplicationSettings::set_speed_test_timeout(cx, timeout_ms)
+        });
+        match saved {
+            Ok(()) => {
+                self.subscriptions.speed_test_error = None;
+                // The proxy groups carry the test URL and timeout, so the runtime
+                // configuration has to follow the new values.
+                self.regenerate_runtime(cx);
+            }
+            Err(error) => self.subscriptions.speed_test_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    pub fn set_node_sort(
+        &mut self,
+        sort: subscription_manager::nodes::NodeSort,
+        cx: &mut Context<Self>,
+    ) {
+        self.subscriptions.node_sort = sort;
+        cx.notify();
+    }
+
+    /// Tests every node of the selected proxy groups through the core.
+    ///
+    /// The core tests the nodes of one group at a time, ten in parallel, so a
+    /// group with many nodes takes a while. The page shows "测试中…" meanwhile.
+    /// Results come back through a channel and are stored by runtime name.
+    pub fn measure_providers_latency(&mut self, cx: &mut Context<Self>) {
+        if self.subscriptions.latency_running {
+            return;
+        }
+        let groups = self.selected_provider_groups();
+        if groups.is_empty() {
+            return;
+        }
+        let config_path = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.subscriptions.latency_error = Some(format!("无法定位运行时配置：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let test_url = ApplicationSettings::speed_test_url(cx);
+        let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
+        self.subscriptions.latency_running = true;
+        self.subscriptions.latency_error = None;
+        cx.notify();
+
+        let groups: Vec<ProviderGroup> = groups
+            .into_iter()
+            .map(|group| {
+                // The core tests ten nodes at a time and each of them may take
+                // the health-check timeout, so the request needs the whole time.
+                let rounds = group.nodes.div_ceil(10) as u64;
+                let request_timeout =
+                    Duration::from_millis(timeout_ms.saturating_mul(rounds) + 30_000);
+                ProviderGroup {
+                    name: group.name,
+                    nodes: group.nodes,
+                    request_timeout,
+                }
+            })
+            .collect();
+        let tested: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
+
+        let (tx, rx) = channel::<Result<Vec<(String, Latency)>, String>>();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let controller = mihomo_controller::read_controller(&config_path)?;
+                for group in &groups {
+                    mihomo_controller::healthcheck_provider(
+                        &controller,
+                        &group.name,
+                        group.request_timeout,
+                    )
+                    .map_err(|error| error.message())?;
+                }
+                let providers = mihomo_controller::fetch_providers(&controller)
+                    .map_err(|error| error.message())?;
+                let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
+                let mut results = Vec::new();
+                for provider in providers {
+                    if !tested.contains(&provider.name) {
+                        continue;
+                    }
+                    for proxy in provider.proxies {
+                        let latency = match proxy.delay {
+                            Some(delay) => Latency::Measured {
+                                rtt: Duration::from_millis(delay),
+                                via: via.clone(),
+                            },
+                            None => Latency::Failed("节点不可达".to_string()),
+                        };
+                        results.push((proxy.name, latency));
+                    }
+                }
+                Ok(results)
+            })();
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                match result {
+                                    Ok(results) => {
+                                        for (name, latency) in &results {
+                                            app.subscriptions
+                                                .latency
+                                                .insert(name.clone(), latency.clone());
+                                        }
+                                        // The results are kept in the database, so
+                                        // every page can show them later.
+                                        app.save_measured_delays(&results);
+                                        app.subscriptions.latency_error = None;
+                                    }
+                                    Err(reason) => {
+                                        app.subscriptions.latency_error = Some(reason);
+                                    }
+                                }
+                                app.subscriptions.latency_running = false;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.latency_running = false;
+                                app.subscriptions.latency_error =
+                                    Some("延迟测试任务意外中断".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._latency_task = Some(task);
+    }
+
+    /// The proxy groups the latency test covers.
+    ///
+    /// The "全部" tab tests every group; a subscription tab tests only that
+    /// group. A tab whose subscription is gone falls back to every group, the
+    /// same way the node page falls back to the "全部" tab. Each entry carries
+    /// how many nodes the group holds, which decides how long the core may
+    /// need.
+    fn selected_provider_groups(&self) -> Vec<ProviderGroup> {
+        let nodes = self.subscriptions.node_source.nodes();
+        let selected = self
+            .subscriptions
+            .node_tab
+            .as_deref()
+            .filter(|tab| nodes.iter().any(|node| node.subscription == *tab));
+        let mut groups: Vec<ProviderGroup> = Vec::new();
+        for node in nodes {
+            if selected.is_some_and(|source| source != node.subscription) {
+                continue;
+            }
+            match groups
+                .iter_mut()
+                .find(|group| group.name == node.subscription)
+            {
+                Some(group) => group.nodes += 1,
+                None => groups.push(ProviderGroup {
+                    name: node.subscription.clone(),
+                    nodes: 1,
+                    request_timeout: Duration::ZERO,
+                }),
+            }
+        }
+        groups
+    }
+
+    /// Rebuilds the node list from the stored YAML of every enabled subscription.
+    /// Loads the node page's list from the running core's `/proxies`.
+    ///
+    /// The subscription YAML is read first, to know which subscription each node
+    /// belongs to and which runtime name to look for. The core is then asked on a
+    /// background thread. If the core is not running the page shows that, not the
+    /// subscription's own list.
+    pub fn refresh_nodes(&mut self, cx: &mut Context<Self>) {
+        if self.subscription_store.is_none() {
+            self.subscriptions.node_source =
+                subscription_manager::nodes::NodeSource::Failed("订阅数据库不可用".to_string());
+            return;
+        }
+        // The nodes come from the database; the core only says which of them it
+        // knows and how fast they are.
+        let subscription_nodes = match self.read_node_entries() {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                self.subscriptions.node_source =
+                    subscription_manager::nodes::NodeSource::Failed(error.clone());
+                self.subscriptions.node_problems = vec![error];
+                cx.notify();
+                return;
+            }
+        };
+        self.nodes = subscription_nodes.clone();
+
+        let config_path = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.subscriptions.node_source = subscription_manager::nodes::NodeSource::Failed(
+                    format!("无法定位运行时配置：{error}"),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        self.subscriptions.node_source = subscription_manager::nodes::NodeSource::Loading;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<Vec<CoreProvider>, DelayError>>();
+        std::thread::spawn(move || {
+            let result = match mihomo_controller::read_controller(&config_path) {
+                Ok(controller) => mihomo_controller::fetch_providers(&controller),
+                Err(reason) => Err(DelayError::BadResponse(reason)),
+            };
+            let _ = tx.send(result);
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.apply_core_providers(&subscription_nodes, result);
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.subscriptions.node_source =
+                                    subscription_manager::nodes::NodeSource::Failed(
+                                        "节点列表任务意外中断".to_string(),
+                                    );
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._node_list_task = Some(task);
+    }
+
+    /// Stores the core's answer as the node page's list.
+    fn apply_core_providers(
+        &mut self,
+        subscription_nodes: &[subscription_manager::nodes::NodeEntry],
+        result: Result<Vec<CoreProvider>, DelayError>,
+    ) {
+        // What every node can carry is a fact about the core, so it is read
+        // from the same answer the list is built from.
+        self.subscriptions.node_caps = match &result {
+            Ok(providers) => subscription_manager::nodes::caps_by_runtime_name(providers),
+            Err(_) => std::collections::HashMap::new(),
+        };
+        let (source, problems) = node_source_from_core(subscription_nodes, result);
+        if let subscription_manager::nodes::NodeSource::Ready { nodes, .. } = &source {
+            let current: std::collections::HashSet<String> =
+                nodes.iter().map(|node| node.runtime_name.clone()).collect();
+            self.subscriptions
+                .latency
+                .retain(|name, _| current.contains(name));
+        }
+        self.subscriptions.node_problems = problems;
+        self.subscriptions.node_source = source;
+    }
+
+    /// Re-reads the installed core version without blocking the UI thread.
+    pub fn refresh_installed_version(&mut self) {
+        self.settings.current_version = core_manager::installed_version()
+            .unwrap_or_else(|error| format!("版本读取失败：{error}"));
+    }
+
+    pub fn open_runtime_config(&mut self, cx: &mut Context<Self>) {
+        let text = match core_manager::runtime_config_path() {
+            Ok(path) => match std::fs::read_to_string(&path) {
+                Ok(text) => Ok(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Err("尚未生成运行时配置，请先保存 Mihomo 配置或修改订阅".to_string())
+                }
+                Err(error) => Err(format!("读取运行时配置失败：{error}")),
+            },
+            Err(error) => Err(format!("无法确定运行时配置路径：{error}")),
+        };
+        self.settings.runtime_config_text = Some(text);
+        self.settings.runtime_config_open = true;
+        cx.notify();
+    }
+
+    /// Watches a running core and reports an unexpected exit.
+    ///
+    /// The loop ends when the state leaves `Running`, so it never runs while the
+    /// core is stopped or busy.
+    fn start_core_watch(&mut self, cx: &mut Context<Self>) {
+        let Ok((executable, pid_path, log_path)) = core_paths() else {
+            return;
+        };
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let (tx, rx) = channel::<CoreRunState>();
+                    let (executable, pid_path, log_path) =
+                        (executable.clone(), pid_path.clone(), log_path.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(probe_recorded(&executable, &pid_path, &log_path));
+                    });
+                    let observed = loop {
+                        match rx.try_recv() {
+                            Ok(state) => break Some(state),
+                            Err(TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(50))
+                                    .await;
+                            }
+                            Err(TryRecvError::Disconnected) => break None,
+                        }
+                    };
+                    let Some(observed) = observed else {
+                        break;
+                    };
+                    let keep_watching = this
+                        .update(&mut cx, |app, cx| {
+                            if !matches!(app.core_run, CoreRunState::Running { .. }) {
+                                app._core_probe_task = None;
+                                return false;
+                            }
+                            if observed != app.core_run {
+                                app.core_run = observed;
+                                app._core_probe_task = None;
+                                cx.notify();
+                                return false;
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_watching {
+                        break;
+                    }
+                }
+            }
+        });
+        self._core_probe_task = Some(task);
+    }
+
+    pub fn open_core_directory(&mut self, cx: &mut Context<Self>) {
+        match core_manager::core_dir() {
+            Ok(path) => cx.open_with_system(&path),
+            Err(error) => {
+                self.core_run = CoreRunState::Failed(format!("无法确定内核目录：{error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn close_runtime_config_dialog(&mut self, cx: &mut Context<Self>) {
+        self.settings.runtime_config_open = false;
+        self.settings.runtime_config_text = None;
+        cx.notify();
+    }
+
+    pub fn refresh_core_state(&mut self, cx: &mut Context<Self>) {
+        if self.core_run.is_busy() {
+            return;
+        }
+        let Ok((executable, pid_path, log_path)) = core_paths() else {
+            return;
+        };
+        self.core_run = probe_recorded(&executable, &pid_path, &log_path);
+        cx.notify();
+    }
+}
+
+fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let executable = core_manager::mihomo_path().map_err(|error| error.to_string())?;
+    let pid_path = core_manager::pid_path().map_err(|error| error.to_string())?;
+    let log_path = core_manager::log_path().map_err(|error| error.to_string())?;
+    Ok((executable, pid_path, log_path))
+}
+
+impl Render for App {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ApplicationSettings::sync_system_appearance(window, cx);
+        shell::render(self.current_page, self, window, cx)
+    }
+}
+
+/// Builds the application: its state and the work that starts with it.
+///
+/// The window and the tray icon both open the application, so the work is here
+/// and not in one of them.
+pub fn build(cx: &mut Context<App>) -> App {
+    let mut app = App::default();
+    app.start_initialization(cx);
+    app.check_core_update(cx);
+    // The overview shows the report of the address the machine goes out by.
+    app.refresh_cleanip(cx);
+    if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {
+        app.start_core(cx);
+    }
+    app
+}
+
+#[cfg(test)]
+mod node_source_tests {
+    use super::{node_source_from_core, CoreProvider, DelayError};
+    use crate::features::subscription_manager::nodes::{NodeEntry, NodeSource};
+
+    fn subscription_nodes() -> Vec<NodeEntry> {
+        vec![NodeEntry {
+            id: "sub/a".to_string(),
+            subscription: "s".to_string(),
+            node: "a".to_string(),
+            runtime_name: "a".to_string(),
+            kind: "ss".to_string(),
+            server: "node.example.com".to_string(),
+            port: Some(443),
+        }]
+    }
+
+    fn provider(name: &str, proxies: &[(&str, &str)]) -> CoreProvider {
+        CoreProvider {
+            name: name.to_string(),
+            proxies: proxies
+                .iter()
+                .map(
+                    |(name, kind)| crate::features::mihomo_controller::ProviderProxy {
+                        name: name.to_string(),
+                        kind: kind.to_string(),
+                        delay: Some(70),
+                        alive: true,
+                        udp: false,
+                        xudp: false,
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn stopped_core_maps_to_not_running_not_to_subscription_nodes() {
+        let (source, problems) =
+            node_source_from_core(&subscription_nodes(), Err(DelayError::CoreNotRunning));
+        assert_eq!(
+            source,
+            NodeSource::NotRunning {
+                nodes: subscription_nodes()
+            }
+        );
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn rejected_secret_maps_to_failed_with_the_reason() {
+        let (source, _) =
+            node_source_from_core(&subscription_nodes(), Err(DelayError::Unauthorized));
+        match source {
+            NodeSource::Failed(reason) => assert!(reason.contains("密钥"), "{reason}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn answer_maps_to_ready_with_only_matched_nodes() {
+        let providers = vec![provider("s", &[("a", "Shadowsocks")])];
+        let (source, problems) = node_source_from_core(&subscription_nodes(), Ok(providers));
+        assert!(problems.is_empty());
+        match source {
+            NodeSource::Ready { nodes, missing } => {
+                assert_eq!(missing, 0);
+                assert_eq!(nodes.len(), 1);
+                assert_eq!(nodes[0].kind, "Shadowsocks");
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_provider_the_core_does_not_have_is_reported() {
+        let providers = vec![provider("other", &[])];
+        let (source, problems) = node_source_from_core(&subscription_nodes(), Ok(providers));
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("重启内核"), "{:?}", problems);
+        match source {
+            NodeSource::Ready { missing, .. } => assert_eq!(missing, 1),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    }
+}

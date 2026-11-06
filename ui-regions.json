@@ -1,0 +1,196 @@
+{
+  "schema_version": 2,
+  "shell_regions": [
+    {
+      "id": "shell.root",
+      "name": "主窗口",
+      "aliases": [
+        "应用外壳",
+        "根布局",
+        "整体界面"
+      ],
+      "source": "src/ui/shell.rs"
+    },
+    {
+      "id": "shell.main_menu",
+      "name": "主菜单",
+      "aliases": [
+        "顶部菜单",
+        "全局导航"
+      ],
+      "source": "src/ui/main_menu.rs"
+    },
+    {
+      "id": "shell.sidebar",
+      "name": "左侧导航",
+      "aliases": [
+        "侧边栏",
+        "项目导航"
+      ],
+      "source": "src/ui/sidebar.rs"
+    },
+    {
+      "id": "shell.workspace",
+      "name": "工作区",
+      "aliases": [
+        "内容区",
+        "主内容区"
+      ],
+      "source": "src/ui/workspace.rs"
+    },
+    {
+      "id": "shell.status_bar",
+      "name": "状态栏",
+      "aliases": [
+        "底栏",
+        "状态信息"
+      ],
+      "source": "src/ui/status_bar.rs"
+    }
+  ],
+  "pages": [
+    {
+      "id": "page.dashboard",
+      "name": "概览页",
+      "aliases": [
+        "首页",
+        "仪表盘"
+      ],
+      "source": "src/pages/dashboard.rs"
+    },
+    {
+      "id": "page.initialization",
+      "name": "初始化页",
+      "aliases": [
+        "核心初始化",
+        "下载页面"
+      ],
+      "source": "src/pages/initialization.rs"
+    },
+    {
+      "id": "page.projects",
+      "name": "项目管理页",
+      "aliases": [
+        "项目列表",
+        "项目页面"
+      ],
+      "source": "src/pages/projects.rs"
+    },
+    {
+      "id": "page.tasks",
+      "name": "任务中心页",
+      "aliases": [
+        "任务列表",
+        "Agent任务"
+      ],
+      "source": "src/pages/tasks.rs"
+    },
+    {
+      "id": "page.proxy",
+      "name": "代理",
+      "aliases": [
+        "代理策略",
+        "节点"
+      ],
+      "source": "src/pages/proxy.rs"
+    },
+    {
+      "id": "page.subscriptions",
+      "name": "订阅",
+      "aliases": [
+        "订阅管理"
+      ],
+      "source": "src/pages/subscriptions/mod.rs"
+    },
+    {
+      "id": "page.nodes",
+      "name": "节点",
+      "aliases": [
+        "节点列表"
+      ],
+      "source": "src/pages/nodes.rs"
+    },
+    {
+      "id": "page.policy_groups",
+      "name": "分流策略",
+      "aliases": [
+        "策略组",
+        "策略",
+        "分流",
+        "路由规则",
+        "出口分组",
+        "策略视图"
+      ],
+      "source": "src/pages/policy_groups/mod.rs"
+    },
+    {
+      "id": "page.connections",
+      "name": "连接",
+      "aliases": [
+        "连接调试"
+      ],
+      "source": "src/pages/connections.rs"
+    },
+    {
+      "id": "page.logs",
+      "name": "日志",
+      "aliases": [
+        "日志查看"
+      ],
+      "source": "src/pages/logs.rs"
+    },
+    {
+      "id": "page.tests",
+      "name": "测试",
+      "aliases": [
+        "网络测试"
+      ],
+      "source": "src/pages/tests.rs"
+    },
+    {
+      "id": "page.settings",
+      "name": "程序配置",
+      "aliases": [
+        "设置页",
+        "应用设置",
+        "偏好设置"
+      ],
+      "source": "src/pages/settings/mod.rs"
+    },
+    {
+      "id": "page.rules",
+      "name": "规则配置",
+      "aliases": [
+        "规则设置"
+      ],
+      "source": "src/pages/settings/rules.rs"
+    },
+    {
+      "id": "page.core",
+      "name": "内核管理",
+      "aliases": [
+        "内核设置",
+        "版本选择"
+      ],
+      "source": "src/pages/settings/core.rs"
+    },
+    {
+      "id": "page.mihomo",
+      "name": "Mihomo 配置",
+      "aliases": [
+        "全局设置",
+        "Mihomo 设置"
+      ],
+      "source": "src/pages/settings/global_settings.rs"
+    },
+    {
+      "id": "page.about",
+      "name": "关于",
+      "aliases": [
+        "关于页面",
+        "版本信息"
+      ],
+      "source": "src/pages/about.rs"
+    }
+  ]
+}

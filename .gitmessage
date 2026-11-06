@@ -1,0 +1,33 @@
+# 标题：说清这次改了什么。
+#
+# agent 的提交（带 Co-Authored-By 尾注）标题用这个写法：
+#
+#     <type>(<scope>): <subject>
+#
+# type 取这些之一：
+#     feat     新功能
+#     fix      修问题
+#     docs     文档
+#     style    只改格式
+#     refactor 重构
+#     perf     性能
+#     test     测试
+#     build    构建
+#     ci       持续集成
+#     chore    杂务
+#     revert   回退
+#     deps     依赖
+#
+# scope 是小写的模块名，例如 nodes、policy-groups、docs、build。
+# subject 用一句话说清改了什么，句末不加句号。
+#
+# 例子：
+#     feat(nodes): 节点卡片显示协议与 UDP 能力
+#     fix(policy-groups): 出口分组不显示已删除的成员
+#
+# 正文说明为什么这么改；没有就不写。
+#
+# agent 的提交还要在 CHANGELOG.md 的 Unreleased 里加一条更新记录，
+# 并在末尾带上这行尾注：
+#
+#     Co-Authored-By: Claude Code <noreply@anthropic.com>
