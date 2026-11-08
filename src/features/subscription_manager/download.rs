@@ -7,7 +7,7 @@ use super::model::{SubscriptionPayload, SubscriptionUsage};
 use super::parser::{decode_profile_text, parse_filename_header, parse_subinfo_header};
 use super::share_links::{convert_share_links, looks_like_share_links};
 
-pub const DEFAULT_USER_AGENT: &str = "yanet-clash subscription-manager";
+pub const DEFAULT_USER_AGENT: &str = "clash.mate";
 const MAX_PROFILE_BYTES: usize = 10 * 1024 * 1024;
 /// How long a subscription request may take, from connecting to the last byte.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -91,5 +91,10 @@ mod tests {
     fn an_empty_url_is_refused_before_a_request_is_made() {
         let error = fetch_subscription("  ", "ua").unwrap_err();
         assert!(error.contains("订阅链接"), "{error}");
+    }
+
+    #[test]
+    fn the_default_user_agent_is_clash_mate() {
+        assert_eq!(DEFAULT_USER_AGENT, "clash.mate");
     }
 }

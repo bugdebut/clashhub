@@ -6,6 +6,15 @@ trailer.
 
 ## Unreleased
 
+- Use `clash.mate` as the User-Agent of a new subscription; it can be changed
+  in the add bar and in the edit dialog, and every subscription keeps its own.
+- Let a subscription keep out of the automatic update on its own: the edit
+  dialog has an 自动更新 switch, a subscription that has turned it off says
+  不自动更新 on its card, and it is left alone even while the program-wide
+  定期更新订阅 switch is on.
+- Update the subscriptions that are due on their own, following the program-wide
+  定期更新订阅 switch and the update interval; the worker was configured but
+  never run before.
 - Keep the application running in the menu bar (macOS) and the system tray
   (Windows) when the main window is closed: the window can be opened again from
   the icon, and only the "退出" item of its menu really quits the application.

@@ -32,7 +32,7 @@ use crate::{
     features::routing_rules::{self, RoutingRule, RoutingRulesState},
     features::runtime_config::{self, regenerate, ProviderHealthCheck},
     features::subscription_manager::{
-        self,
+        self, auto_update,
         download::fetch_subscription,
         model::{Subscription, SubscriptionListState, SubscriptionSettingsPatch},
         store::SubscriptionStore,
@@ -43,6 +43,57 @@ use crate::{
     },
     ui::shell,
 };
+
+/// How often the automatic update looks for subscriptions that are due.
+///
+/// The interval between two updates of a subscription is much longer; this is
+/// only how often the program asks whether one of them is due.
+const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time between two automatic updates of a subscription, in hours.
+///
+/// The value comes from the program settings, so it is clamped here: a
+/// duration that cannot be represented would panic.
+fn auto_update_interval(hours: f64) -> Duration {
+    const MAX_HOURS: f64 = 24.0 * 365.0 * 10.0;
+    let hours = if hours.is_finite() {
+        hours.clamp(0.0, MAX_HOURS)
+    } else {
+        MAX_HOURS
+    };
+    Duration::from_secs_f64(hours * 3600.0)
+}
+
+/// The current time in seconds since the epoch.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+/// The state of the automatic update, shared by the whole program.
+///
+/// The main window can be closed and opened again, and every window has an
+/// application state of its own. The automatic update belongs to the program
+/// and not to a window, so it lives here: the newest window takes it over
+/// from the one before, and only one of them runs it.
+#[derive(Default)]
+struct AutoUpdateState {
+    /// The task that watches for the subscriptions that are due.
+    ///
+    /// Replacing it cancels the task before it, so there is only ever one
+    /// watch.
+    task: Option<Task<()>>,
+    /// When each subscription was last tried, by id.
+    ///
+    /// Only in memory: it keeps a subscription whose update failed from being
+    /// tried again on every check. The time of the last successful update
+    /// counts as well, so it only outlives a restart by one check.
+    attempts: HashMap<String, u64>,
+}
+
+impl Global for AutoUpdateState {}
 
 /// The health check the core runs for a proxy group.
 ///
@@ -654,6 +705,8 @@ impl App {
             return;
         };
         let user_agent = user_agent
+            .map(|user_agent| user_agent.trim().to_string())
+            .filter(|user_agent| !user_agent.is_empty())
             .unwrap_or_else(|| subscription_manager::download::DEFAULT_USER_AGENT.to_string());
         let (tx, rx) = channel::<Result<(Subscription, usize), String>>();
         std::thread::spawn(move || {
@@ -801,6 +854,61 @@ impl App {
             }
         });
         self._subscription_task = Some(task);
+    }
+
+    /// Watches for the subscriptions that are due for an automatic update.
+    ///
+    /// The program-wide switch says whether subscriptions are updated at all;
+    /// every subscription has a switch of its own that says whether it takes
+    /// part in that. A subscription that has turned its own switch off is left
+    /// out.
+    pub fn start_subscription_auto_update(&mut self, cx: &mut Context<Self>) {
+        crate::features::logging::info("subscription", "自动更新已启动");
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    cx.background_executor()
+                        .timer(AUTO_UPDATE_CHECK_INTERVAL)
+                        .await;
+                    // The application is gone: there is nothing left to update.
+                    if this
+                        .update(&mut cx, |app, cx| app.update_due_subscriptions(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        // The newest window takes the automatic update over from the one
+        // before. Replacing the task cancels it, so there is only ever one
+        // watch, however many windows the program has had.
+        cx.default_global::<AutoUpdateState>().task = Some(task);
+    }
+
+    /// Updates the subscriptions that are due for an automatic update.
+    fn update_due_subscriptions(&mut self, cx: &mut Context<Self>) {
+        let program_wide = ApplicationSettings::subscription_auto_update(cx);
+        let interval = auto_update_interval(ApplicationSettings::subscription_update_interval(cx));
+        let now = now_seconds();
+        let attempts = cx.default_global::<AutoUpdateState>().attempts.clone();
+        let due = auto_update::due_subscription_ids(
+            program_wide,
+            &self.subscriptions.items,
+            &attempts,
+            now,
+            interval,
+        );
+        for id in due {
+            // The attempt is remembered before the update starts, so a
+            // subscription whose update fails waits for another interval
+            // instead of being tried on every check.
+            cx.default_global::<AutoUpdateState>()
+                .attempts
+                .insert(id.clone(), now);
+            self.update_subscription(id, cx);
+        }
     }
 
     pub fn save_subscription_settings(
@@ -3187,10 +3295,33 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
     app.refresh_cleanip(cx);
+    // The subscriptions that are due are updated on their own.
+    app.start_subscription_auto_update(cx);
     if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {
         app.start_core(cx);
     }
     app
+}
+
+#[cfg(test)]
+mod auto_update_tests {
+    use super::auto_update_interval;
+
+    #[test]
+    fn the_interval_of_the_settings_becomes_a_duration() {
+        assert_eq!(auto_update_interval(1.0).as_secs(), 3600);
+        assert_eq!(auto_update_interval(24.0).as_secs(), 24 * 3600);
+    }
+
+    #[test]
+    fn an_interval_that_cannot_be_represented_does_not_panic() {
+        // A duration that does not fit would panic while it is made.
+        assert!(auto_update_interval(f64::NAN).as_secs() > 0);
+        assert!(auto_update_interval(f64::INFINITY).as_secs() > 0);
+        assert!(auto_update_interval(f64::NEG_INFINITY).as_secs() > 0);
+        assert!(auto_update_interval(1e300).as_secs() > 0);
+        assert!(auto_update_interval(-5.0).as_secs() == 0);
+    }
 }
 
 #[cfg(test)]

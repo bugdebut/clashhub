@@ -1,5 +1,6 @@
 //! Remote mihomo subscription download, validation, and SQLite metadata storage.
 
+pub mod auto_update;
 pub mod download;
 pub mod model;
 pub mod nodes;

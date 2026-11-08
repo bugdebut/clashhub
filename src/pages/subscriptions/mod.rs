@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::App;
+use crate::features::subscription_manager::download::DEFAULT_USER_AGENT;
 use crate::features::subscription_manager::model::{
     format_bytes, format_relative_time, Subscription, SubscriptionSettingsPatch,
 };
@@ -97,6 +98,7 @@ fn page_header(cx: &mut Context<App>) -> Div {
 
 struct UrlInputState {
     input: Entity<InputState>,
+    user_agent: Entity<InputState>,
 }
 
 fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -105,6 +107,9 @@ fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -
         cx,
         |window, cx| UrlInputState {
             input: cx.new(|cx| InputState::new(window, cx).default_value("")),
+            user_agent: cx.new(|cx| {
+                InputState::new(window, cx).default_value(DEFAULT_USER_AGENT.to_string())
+            }),
         },
     );
     let loading = app.subscriptions.loading;
@@ -123,6 +128,12 @@ fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -
                 .w_full(),
         )
         .child(
+            Input::new(&input_state.read(cx).user_agent)
+                .aria_label("订阅 User-Agent")
+                .w(px(180.0))
+                .flex_shrink_0(),
+        )
+        .child(
             Button::new("add-subscription")
                 .primary()
                 .label("添加订阅")
@@ -138,13 +149,16 @@ fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -
                         }
                         return;
                     }
+                    let user_agent = input_state.read(cx).user_agent.read(cx).value().to_string();
                     input_state.update(cx, |state, cx| {
                         state.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                     });
                     if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| app.add_subscription(url, None, cx));
+                        app.update(cx, |app, cx| {
+                            app.add_subscription(url, Some(user_agent), cx)
+                        });
                     }
                 }),
         )
@@ -214,6 +228,8 @@ fn subscription_card(
     let toggle_id = subscription.id.clone();
     let delete_id = subscription.id.clone();
     let enabled = subscription.enabled;
+    // The badge is built before the chain, so the context is not borrowed twice.
+    let badge = (!subscription.auto_update).then(|| auto_update_badge(cx));
 
     div()
         .id(SharedString::from(card_id.clone()))
@@ -314,7 +330,8 @@ fn subscription_card(
                         .child(match subscription.usage.expire {
                             Some(expire) => format!("到期 {}", format_unix_date(expire)),
                             None => "无到期信息".to_string(),
-                        }),
+                        })
+                        .children(badge),
                 )
                 .child(expiry_badge(subscription, now, cx)),
         )
@@ -358,6 +375,19 @@ fn enabled_dot(enabled: bool, cx: &mut Context<App>) -> Div {
     })
 }
 
+/// The mark that says the subscription is left out of the automatic update.
+fn auto_update_badge(cx: &mut Context<App>) -> Div {
+    div()
+        .rounded_full()
+        .px_2()
+        .py_0p5()
+        .text_xs()
+        .font_medium()
+        .bg(cx.theme().muted.opacity(0.18))
+        .text_color(cx.theme().muted_foreground)
+        .child("不自动更新")
+}
+
 fn expiry_badge(subscription: &Subscription, now: u64, cx: &mut Context<App>) -> Div {
     if subscription.usage.expiring_soon(now) {
         div()
@@ -380,6 +410,7 @@ struct EditSubscriptionDialogState {
     url: Entity<InputState>,
     user_agent: Entity<InputState>,
     enabled: bool,
+    auto_update: bool,
 }
 
 fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<Subscription>) {
@@ -400,9 +431,11 @@ fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<S
                 user_agent: cx
                     .new(|cx| InputState::new(window, cx).default_value(target.user_agent.clone())),
                 enabled: target.enabled,
+                auto_update: target.auto_update,
             },
         );
         let state_for_switch = state.clone();
+        let state_for_auto_update = state.clone();
         let state_for_save = state.clone();
         let save_id = target.id.clone();
         let cancel_id = target.id.clone();
@@ -451,6 +484,24 @@ fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<S
                                     },
                                 ),
                             ),
+                            field()
+                                .label("自动更新")
+                                .description("关闭后不跟随全局的定期更新策略。")
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "edit-subscription-auto-update-{}",
+                                        target.id
+                                    )))
+                                    .accessibility_label("自动更新订阅")
+                                    .checked(state.read(cx).auto_update)
+                                    .on_click(
+                                        move |checked, _, cx| {
+                                            state_for_auto_update.update(cx, |state, _| {
+                                                state.auto_update = *checked;
+                                            });
+                                        },
+                                    ),
+                                ),
                         ]),
                 ),
             )
@@ -485,6 +536,7 @@ fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<S
                                         snapshot.user_agent.read(cx).value().to_string(),
                                     ),
                                     enabled: Some(snapshot.enabled),
+                                    auto_update: Some(snapshot.auto_update),
                                     name_prefix: Some(
                                         snapshot.name_prefix.read(cx).value().to_string(),
                                     ),

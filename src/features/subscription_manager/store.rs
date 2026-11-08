@@ -134,7 +134,7 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
-                "SELECT s.id, s.name, s.url, s.user_agent, s.enabled, s.file_name, s.upload, s.download, s.total, s.expire, s.updated_at, s.last_error, s.created_at, s.name_prefix,
+                "SELECT s.id, s.name, s.url, s.user_agent, s.enabled, s.file_name, s.upload, s.download, s.total, s.expire, s.updated_at, s.last_error, s.created_at, s.name_prefix, s.auto_update,
                         (SELECT COUNT(*) FROM nodes n WHERE n.subscription_id = s.id) AS node_count
                  FROM subscriptions s ORDER BY s.created_at DESC, s.id DESC",
             )
@@ -150,7 +150,7 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         connection
             .query_row(
-                "SELECT s.id, s.name, s.url, s.user_agent, s.enabled, s.file_name, s.upload, s.download, s.total, s.expire, s.updated_at, s.last_error, s.created_at, s.name_prefix,
+                "SELECT s.id, s.name, s.url, s.user_agent, s.enabled, s.file_name, s.upload, s.download, s.total, s.expire, s.updated_at, s.last_error, s.created_at, s.name_prefix, s.auto_update,
                         (SELECT COUNT(*) FROM nodes n WHERE n.subscription_id = s.id) AS node_count
                  FROM subscriptions s WHERE s.id = ?1",
                 params![id],
@@ -231,14 +231,23 @@ impl SubscriptionStore {
             .filter(|user_agent| !user_agent.is_empty())
             .unwrap_or(current.user_agent);
         let enabled = patch.enabled.unwrap_or(current.enabled);
+        let auto_update = patch.auto_update.unwrap_or(current.auto_update);
         // Not trimmed: a trailing space is the user's separator (e.g. "HK "), and
         // trimming it would change the node names they asked for.
         let name_prefix = patch.name_prefix.unwrap_or(current.name_prefix);
 
         self.connect()?
             .execute(
-                "UPDATE subscriptions SET name = ?1, url = ?2, user_agent = ?3, enabled = ?4, name_prefix = ?5 WHERE id = ?6",
-                params![name, url, user_agent, enabled as i32, name_prefix, id],
+                "UPDATE subscriptions SET name = ?1, url = ?2, user_agent = ?3, enabled = ?4, name_prefix = ?5, auto_update = ?6 WHERE id = ?7",
+                params![
+                    name,
+                    url,
+                    user_agent,
+                    enabled as i32,
+                    name_prefix,
+                    auto_update as i32,
+                    id
+                ],
             )
             .map_err(|error| format!("更新订阅设置失败：{error}"))?;
         self.get(id)
@@ -878,6 +887,16 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 10 {
+            // Whether a subscription takes part in the automatic update. The
+            // existing subscriptions join in, as they did before.
+            connection
+                .execute_batch(
+                    "ALTER TABLE subscriptions ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1;
+                     PRAGMA user_version = 10;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -896,6 +915,7 @@ impl SubscriptionStore {
 fn subscription_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Subscription> {
     let enabled: i32 = row.get(4)?;
     let expire: Option<i64> = row.get(9)?;
+    let auto_update: i32 = row.get(14)?;
     Ok(Subscription {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -913,7 +933,8 @@ fn subscription_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Subscripti
         last_error: row.get(11)?,
         created_at: row.get::<_, i64>(12)? as u64,
         name_prefix: row.get(13)?,
-        node_count: row.get::<_, i64>(14)? as u64,
+        auto_update: auto_update != 0,
+        node_count: row.get::<_, i64>(15)? as u64,
     })
 }
 
@@ -1068,11 +1089,14 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "legacy");
         assert_eq!(rows[0].created_at, 1234, "backfilled from updated_at");
+        // The subscriptions that were there before take part in the automatic
+        // update, as they did before.
+        assert!(rows[0].auto_update);
         let version: i64 = Connection::open(&database)
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1136,11 +1160,15 @@ mod tests {
             .unwrap();
         assert_eq!(added.name, "节点");
         assert!(added.enabled);
+        // A new subscription takes part in the automatic update until it says
+        // otherwise.
+        assert!(added.auto_update);
         assert!(store.files_dir.join(&added.file_name).exists());
 
         let listed = store.list().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].usage.total, 100);
+        assert!(listed[0].auto_update);
 
         let updated = store
             .update_settings(
@@ -1150,14 +1178,19 @@ mod tests {
                     url: None,
                     user_agent: None,
                     enabled: Some(false),
+                    auto_update: Some(false),
                     name_prefix: Some("HK ".to_string()),
                 },
             )
             .unwrap();
         assert_eq!(updated.name, "新名称");
         assert!(!updated.enabled);
+        assert!(!updated.auto_update);
         assert_eq!(updated.name_prefix, "HK ");
         assert_eq!(updated.user_agent, "test-agent");
+
+        // The choice of the subscription is kept.
+        assert!(!store.get(&added.id).unwrap().auto_update);
 
         let refreshed = store
             .mark_updated(

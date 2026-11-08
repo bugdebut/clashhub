@@ -38,6 +38,13 @@ pub struct Subscription {
     pub url: String,
     pub user_agent: String,
     pub enabled: bool,
+    /// Whether the subscription takes part in the automatic update.
+    ///
+    /// The program-wide switch decides whether subscriptions are updated at
+    /// all; this one decides whether this subscription joins in. A
+    /// subscription that has turned it off is not updated, even while the
+    /// program-wide switch is on.
+    pub auto_update: bool,
     pub file_name: String,
     pub usage: SubscriptionUsage,
     pub updated_at: u64,
@@ -99,6 +106,8 @@ pub struct SubscriptionSettingsPatch {
     pub url: Option<String>,
     pub user_agent: Option<String>,
     pub enabled: Option<bool>,
+    /// `Some(false)` keeps the subscription out of the automatic update.
+    pub auto_update: Option<bool>,
     /// `Some("")` clears the prefix; `None` leaves it unchanged.
     pub name_prefix: Option<String>,
 }
