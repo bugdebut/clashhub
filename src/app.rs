@@ -13,6 +13,7 @@ use gpui_kit::*;
 use crate::{
     features::application_config::ApplicationSettings,
     features::core_check,
+    features::core_logs,
     features::core_manager::{
         self,
         download::{
@@ -23,6 +24,7 @@ use crate::{
         process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
         DownloadProgress, InitializationState,
     },
+    features::logging,
     features::mihomo_config::MihomoSettings,
     features::mihomo_controller::{self, CoreProvider, DelayError},
     features::node_groups::{self, NodeGroup, NodeGroupsState},
@@ -208,6 +210,21 @@ struct ProviderGroup {
     request_timeout: Duration,
 }
 
+/// The tab of the log page that shows the log file of the program.
+pub const PROGRAM_LOG_TAB: usize = 0;
+
+/// The tab of the log page that shows the live log of the core.
+pub const CORE_LOG_TAB: usize = 1;
+
+/// The state of the log page.
+#[derive(Clone, Debug, Default)]
+pub struct LogsState {
+    /// Which tab is shown: 0 is the program log, 1 is the log of the core.
+    pub tab: usize,
+    /// The log file of the program.
+    pub program: logging::LogFile,
+}
+
 /// Application-level navigation state.
 /// Page contents live in `src/pages/`; the shell only composes the regions.
 pub struct App {
@@ -225,6 +242,8 @@ pub struct App {
     pub policy_presets: PolicyPresetsState,
     /// The CleanIP report of the address the machine goes out by.
     pub cleanip: CleanIpState,
+    /// The state of the log page.
+    pub logs: LogsState,
     /// The theme that is shown while the pointer is over a theme in the picker.
     pub theme_preview: Option<ThemePreview>,
     pub core_run: CoreRunState,
@@ -330,6 +349,10 @@ impl Default for App {
             routing_rules: RoutingRulesState::default(),
             policy_presets: PolicyPresetsState::default(),
             cleanip: CleanIpState::default(),
+            logs: LogsState {
+                program: logging::read_log_file(logging::APP_LOG_NAME),
+                ..LogsState::default()
+            },
             theme_preview: None,
             core_run,
             pending_core_start: false,
@@ -643,6 +666,118 @@ impl App {
             }
         });
         self._core_update_task = Some(task);
+    }
+
+    /// Reads the log file of the program again.
+    pub fn refresh_program_log(&mut self) {
+        self.logs.program = logging::read_log_file(logging::APP_LOG_NAME);
+    }
+
+    /// Shows one of the tabs of the log page.
+    ///
+    /// The tab of the core starts the reader, so the log arrives while it is
+    /// shown.
+    pub fn select_log_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.logs.tab = tab;
+        if tab == CORE_LOG_TAB {
+            let running = cx
+                .default_global::<core_logs::CoreLogReader>()
+                .state
+                .running;
+            let broken = cx
+                .default_global::<core_logs::CoreLogReader>()
+                .state
+                .error
+                .is_some();
+            if !running && !broken {
+                self.start_core_log(cx);
+            }
+        } else {
+            self.refresh_program_log();
+        }
+        cx.notify();
+    }
+
+    /// Refreshes the log of the tab that is shown.
+    pub fn refresh_log(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if tab == CORE_LOG_TAB {
+            self.refresh_core_log(cx);
+        } else {
+            self.refresh_program_log();
+        }
+        cx.notify();
+    }
+
+    /// Starts reading the log of the core.
+    ///
+    /// The reader of the window before is stopped, so the core is only asked
+    /// once, however many windows the program has had.
+    pub fn start_core_log(&mut self, cx: &mut Context<Self>) {
+        let Ok(config_path) = core_manager::runtime_config_path() else {
+            let reader = cx.default_global::<core_logs::CoreLogReader>();
+            reader.state.running = false;
+            reader.state.error = Some("找不到内核的运行配置".to_string());
+            return;
+        };
+        let receiver = cx
+            .default_global::<core_logs::CoreLogReader>()
+            .start(config_path);
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    let mut idle = true;
+                    while let Ok(event) = receiver.try_recv() {
+                        idle = false;
+                        let gone = this
+                            .update(&mut cx, |_app, cx| {
+                                let reader = cx.default_global::<core_logs::CoreLogReader>();
+                                match event {
+                                    core_logs::Event::Connected => {
+                                        reader.state.running = true;
+                                        reader.state.error = None;
+                                    }
+                                    core_logs::Event::Line(line) => reader.state.push(line),
+                                    core_logs::Event::Error(reason) => {
+                                        reader.state.running = false;
+                                        reader.state.error = Some(reason);
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .is_err();
+                        // The application is gone: there is nothing left to read.
+                        if gone {
+                            break;
+                        }
+                    }
+                    let wait = if idle {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    cx.background_executor().timer(wait).await;
+                }
+            }
+        });
+        cx.default_global::<core_logs::CoreLogReader>().task = Some(task);
+    }
+
+    /// Empties the log of the core and reads it again.
+    pub fn refresh_core_log(&mut self, cx: &mut Context<Self>) {
+        cx.default_global::<core_logs::CoreLogReader>()
+            .state
+            .clear();
+        self.start_core_log(cx);
+    }
+
+    /// Pauses the collection of the log of the core, or lets it go on.
+    ///
+    /// The connection to the core stays open while the collection is paused,
+    /// so nothing is lost when it goes on again.
+    pub fn toggle_core_log_pause(&mut self, cx: &mut Context<Self>) {
+        let reader = cx.default_global::<core_logs::CoreLogReader>();
+        reader.state.paused = !reader.state.paused;
     }
 
     pub fn refresh_subscriptions(&mut self) {

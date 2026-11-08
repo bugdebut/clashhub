@@ -98,7 +98,7 @@ pub fn render(page: Page, app: &App, window: &mut Window, cx: &mut Context<App>)
         Page::Nodes => nodes::render(app, window, cx),
         Page::PolicyGroups => policy_groups::render(app, window, cx),
         Page::Connections => connections::render(cx),
-        Page::Logs => logs::render(cx),
+        Page::Logs => logs::render(app, window, cx),
         Page::Tests => tests::render(cx),
         Page::Settings => settings::render(app, window, cx),
         Page::Rules => settings::rules::render(cx),

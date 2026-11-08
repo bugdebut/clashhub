@@ -28,6 +28,90 @@ pub use rotation::RotationPolicy;
 /// The name of the program's log, without the extension.
 pub const APP_LOG_NAME: &str = "yanet-clash";
 
+/// How many bytes of a log file are read.
+pub const TAIL_BYTES: u64 = 128 * 1024;
+
+/// How many lines of a log file are shown.
+pub const TAIL_LINES: usize = 200;
+
+/// A log file and the files that were rotated away.
+#[derive(Clone, Debug, Default)]
+pub struct LogFile {
+    /// Where the file that is written to is.
+    pub path: Option<PathBuf>,
+    /// How big the file is.
+    pub size: u64,
+    /// The lines at the end of the file.
+    pub lines: Vec<String>,
+    /// The files that were rotated away, newest first.
+    pub rotated: Vec<(String, u64)>,
+}
+
+/// Reads the log of `base` from the log directory.
+pub fn read_log_file(base: &str) -> LogFile {
+    let directory = log_directory().ok();
+    let path = directory
+        .as_ref()
+        .map(|directory| directory.join(format!("{base}.log")));
+    let (size, lines) = match path.as_ref() {
+        Some(path) => read_tail(path),
+        None => (0, Vec::new()),
+    };
+    let rotated = rotated_files(base)
+        .into_iter()
+        .map(|path| {
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (name, size)
+        })
+        .collect();
+    LogFile {
+        path,
+        size,
+        lines,
+        rotated,
+    }
+}
+
+/// Reads the size of the file and the lines at its end.
+pub fn read_tail(path: &std::path::Path) -> (u64, Vec<String>) {
+    use std::io::Seek;
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return (0, Vec::new());
+    };
+    let size = metadata.len();
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (size, Vec::new());
+    };
+    let start = size.saturating_sub(TAIL_BYTES);
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).is_err() {
+        return (size, Vec::new());
+    }
+    let mut buffer = Vec::new();
+    if file.read_to_end(&mut buffer).is_err() {
+        return (size, Vec::new());
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    let all: Vec<String> = text.lines().map(|line| line.to_string()).collect();
+    let lines: Vec<String> = all.into_iter().rev().take(TAIL_LINES).rev().collect();
+    (size, lines)
+}
+
+/// The size of a file, the way the page shows it.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
 /// The writer of the program's log.
 static APP_WRITER: OnceLock<Mutex<Option<writer::LogWriter>>> = OnceLock::new();
 

@@ -1,48 +1,38 @@
 //! The log of the program and of the core.
 //!
-//! The page shows the end of the two log files and the files that were
-//! rotated away. The rules of the rotation are set in the program settings.
-
-use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+//! The page has two tabs. The first shows the log file of the program and the
+//! files that were rotated away; the rules of the rotation are set in the
+//! program settings. The second shows the log of the core, which arrives over
+//! the WebSocket interface of the core while it runs.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::*;
 
-use crate::app::App;
-use crate::features::core_manager;
+use crate::app::{App, CORE_LOG_TAB, PROGRAM_LOG_TAB};
+use crate::features::core_logs;
 use crate::features::logging;
+use crate::pages::settings::app_entity;
 
-/// How many bytes of a log file are read.
-const TAIL_BYTES: u64 = 128 * 1024;
-
-/// How many lines of a log file are shown.
-const TAIL_LINES: usize = 200;
+/// The tabs of the page.
+const TABS: [&str; 2] = ["程序日志", "内核日志"];
 
 /// Page ID: page.logs
-pub fn render(cx: &mut Context<App>) -> Div {
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(page_header(cx))
-        .child(content(cx))
+        .child(tab_bar(app, cx))
+        .child(content(app, window, cx))
 }
 
 fn page_header(cx: &mut Context<App>) -> Div {
-    let refresh = Button::new("logs-refresh")
-        .label("刷新")
-        .icon(Icon::new(IconName::RefreshCw))
-        .ghost()
-        .on_click(|_, window, cx| {
-            if let Some(app) = crate::pages::settings::app_entity(window, &*cx) {
-                app.update(cx, |_, cx| cx.notify());
-            }
-        });
     let open = Button::new("logs-open-directory")
         .label("打开日志目录")
         .ghost()
@@ -61,43 +51,169 @@ fn page_header(cx: &mut Context<App>) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child("程序运行日志与内核日志；轮转规则在「程序配置」里设置。"),
         )
+        .child(div().flex().items_center().gap_2().child(open))
+}
+
+/// The tabs that switch between the two logs.
+fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
+    div()
+        .px_4()
+        .pt_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(refresh)
-                .child(open),
+            TabBar::new("logs-tabs")
+                .underline()
+                .selected_index(app.logs.tab)
+                .children(TABS.iter().map(|label| Tab::new().label(*label)))
+                .on_click(move |index, window, cx| {
+                    let tab = *index;
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.select_log_tab(tab, cx));
+                    }
+                }),
         )
 }
 
-fn open_log_directory(cx: &mut gpui_kit::App) {
-    match logging::log_directory() {
-        Ok(path) => cx.open_with_system(&path),
-        Err(error) => {
-            crate::features::application_config::ApplicationSettings::set_persistence_error(
-                cx,
-                format!("无法确定日志目录：{error}"),
-            )
-        }
+/// The toolbar of the tab that is shown.
+fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
+    let tab = app.logs.tab;
+    let mut buttons = Vec::new();
+
+    if tab == CORE_LOG_TAB {
+        let paused = cx.default_global::<core_logs::CoreLogReader>().state.paused;
+        buttons.push(
+            Button::new("logs-core-pause")
+                .label(if paused { "继续" } else { "暂停" })
+                .icon(Icon::new(if paused {
+                    IconName::Play
+                } else {
+                    IconName::Pause
+                }))
+                .ghost()
+                .on_click(move |_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.toggle_core_log_pause(cx));
+                    }
+                }),
+        );
     }
+
+    let refresh = Button::new("logs-refresh")
+        .label("刷新")
+        .icon(Icon::new(IconName::RefreshCw))
+        .ghost()
+        .on_click(move |_, window, cx| {
+            if let Some(app) = app_entity(window, cx) {
+                app.update(cx, |app, cx| app.refresh_log(tab, cx));
+            }
+        });
+    buttons.push(refresh);
+
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .children(buttons)
 }
 
-fn content(cx: &mut Context<App>) -> impl IntoElement {
-    let policy = logging::current_policy(cx);
-    let app_log = LogView::read(logging::APP_LOG_NAME);
-    let core_log = LogView::read(core_manager::CORE_LOG_NAME);
+fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    let body = if app.logs.tab == PROGRAM_LOG_TAB {
+        program_log(app, cx)
+    } else {
+        core_log(cx)
+    };
     div()
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
-        .p_4()
+        .flex()
+        .flex_col()
+        .child(toolbar(app, window, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .p_4()
+                .child(body),
+        )
+}
+
+/// The log file of the program and the rules it is rotated by.
+fn program_log(app: &App, cx: &mut Context<App>) -> Div {
+    let policy = logging::current_policy(cx);
+    div()
         .flex()
         .flex_col()
         .gap_4()
         .child(rules_card(&policy, cx))
-        .child(app_log.card("程序日志", cx))
-        .child(core_log.card("内核日志", cx))
+        .child(log_file_card(&app.logs.program, "程序日志", cx))
+}
+
+/// The log of the core, which arrives over the WebSocket interface.
+fn core_log(cx: &mut Context<App>) -> Div {
+    // The state is taken out of the global, so the context can be used again
+    // while the lines are drawn.
+    let state = cx
+        .default_global::<core_logs::CoreLogReader>()
+        .state
+        .clone();
+
+    let mut content = div().text_sm().font_semibold().child("内核日志").child(
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(match (&state.error, state.paused) {
+                (Some(reason), _) => format!("已断开：{reason}"),
+                (None, true) => "已暂停收集；连接还在".to_string(),
+                (None, false) => "通过内核的 WebSocket 接口读取".to_string(),
+            }),
+    );
+
+    if let Some(reason) = &state.error {
+        content = content.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("无法读取内核日志：{reason}")),
+        );
+    }
+
+    if state.lines.is_empty() {
+        content = content.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if state.error.is_some() {
+                    "还没有内容。"
+                } else {
+                    "内核还没有推送日志。"
+                }),
+        );
+    } else {
+        let family = cx.theme().mono_font_family.clone();
+        content = content.child(
+            div()
+                .max_h(px(560.0))
+                .overflow_y_scrollbar()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_2()
+                .children(state.lines.iter().map(|line| {
+                    div()
+                        .text_xs()
+                        .font_family(family.clone())
+                        .whitespace_nowrap()
+                        .child(line.text())
+                })),
+        );
+    }
+    card(content, cx)
 }
 
 /// The rules the log files are rotated by.
@@ -129,107 +245,64 @@ fn rules_card(policy: &logging::RotationPolicy, cx: &mut Context<App>) -> Div {
     )
 }
 
-/// One log: the file that is written to and the files that were rotated away.
-struct LogView {
-    /// Where the file that is written to is.
-    path: Option<PathBuf>,
-    /// How big the file is.
-    size: u64,
-    /// The lines at the end of the file.
-    lines: Vec<String>,
-    /// The files that were rotated away, newest first.
-    rotated: Vec<(String, u64)>,
-}
-
-impl LogView {
-    /// Reads the log of `base` from the log directory.
-    fn read(base: &str) -> Self {
-        let directory = logging::log_directory().ok();
-        let path = directory
-            .as_ref()
-            .map(|directory| directory.join(format!("{base}.log")));
-        let (size, lines) = match path.as_ref() {
-            Some(path) => read_tail(path),
-            None => (0, Vec::new()),
-        };
-        let rotated = logging::rotated_files(base)
-            .into_iter()
-            .map(|path| {
-                let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                (name, size)
-            })
-            .collect();
-        Self {
-            path,
-            size,
-            lines,
-            rotated,
-        }
+/// One log file: the file that is written to and the files that were rotated away.
+fn log_file_card(file: &logging::LogFile, title: &str, cx: &mut Context<App>) -> Div {
+    let where_ = match &file.path {
+        Some(path) => format!("{} · {}", path.display(), logging::format_bytes(file.size)),
+        None => "日志目录不可用".to_string(),
+    };
+    let mut content = div()
+        .text_sm()
+        .font_semibold()
+        .child(title.to_string())
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(where_),
+        );
+    if file.lines.is_empty() {
+        content = content.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("还没有内容。"),
+        );
+    } else {
+        let family = cx.theme().mono_font_family.clone();
+        content = content.child(
+            div()
+                .max_h(px(560.0))
+                .overflow_y_scrollbar()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_2()
+                .children(file.lines.iter().map(|line| {
+                    div()
+                        .text_xs()
+                        .font_family(family.clone())
+                        .whitespace_nowrap()
+                        .child(line.clone())
+                })),
+        );
     }
-
-    /// The card the page shows for this log.
-    fn card(&self, title: &str, cx: &mut Context<App>) -> Div {
-        let where_ = match &self.path {
-            Some(path) => format!("{} · {}", path.display(), format_bytes(self.size)),
-            None => "日志目录不可用".to_string(),
-        };
-        let mut content = div()
-            .text_sm()
-            .font_semibold()
-            .child(title.to_string())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(where_),
-            );
-        if self.lines.is_empty() {
-            content = content.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("还没有内容。"),
-            );
-        } else {
-            let family = cx.theme().mono_font_family.clone();
-            content = content.child(
-                div()
-                    .max_h(px(320.0))
-                    .overflow_y_scrollbar()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .p_2()
-                    .children(self.lines.iter().map(|line| {
-                        div()
-                            .text_xs()
-                            .font_family(family.clone())
-                            .whitespace_nowrap()
-                            .child(line.clone())
-                    })),
-            );
-        }
-        if !self.rotated.is_empty() {
-            content = content.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("已轮转 {} 个文件：", self.rotated.len())),
-            );
-            content = content.child(div().children(self.rotated.iter().map(|(name, size)| {
-                div()
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .whitespace_nowrap()
-                    .child(format!("{name} · {}", format_bytes(*size)))
-            })));
-        }
-        card(content, cx)
+    if !file.rotated.is_empty() {
+        content = content.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("已轮转 {} 个文件：", file.rotated.len())),
+        );
+        content = content.child(div().children(file.rotated.iter().map(|(name, size)| {
+            div()
+                .text_xs()
+                .font_family(cx.theme().mono_font_family.clone())
+                .whitespace_nowrap()
+                .child(format!("{name} · {}", logging::format_bytes(*size)))
+        })));
     }
+    card(content, cx)
 }
 
 /// A card with a border around it.
@@ -245,78 +318,14 @@ fn card(content: Div, cx: &mut Context<App>) -> Div {
         .child(content)
 }
 
-/// Reads the size of the file and the lines at its end.
-fn read_tail(path: &std::path::Path) -> (u64, Vec<String>) {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return (0, Vec::new());
-    };
-    let size = metadata.len();
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return (size, Vec::new());
-    };
-    let start = size.saturating_sub(TAIL_BYTES);
-    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
-        return (size, Vec::new());
-    }
-    let mut buffer = Vec::new();
-    if file.read_to_end(&mut buffer).is_err() {
-        return (size, Vec::new());
-    }
-    let text = String::from_utf8_lossy(&buffer);
-    let all: Vec<String> = text.lines().map(|line| line.to_string()).collect();
-    let lines: Vec<String> = all.into_iter().rev().take(TAIL_LINES).rev().collect();
-    (size, lines)
-}
-
-/// The size of a file, the way the page shows it.
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{read_tail, TAIL_LINES};
-
-    #[test]
-    fn reads_the_lines_at_the_end_of_a_file() {
-        let path = std::env::temp_dir().join(format!(
-            "yanet-clash-logs-page-test-{}.log",
-            std::process::id()
-        ));
-        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
-        let (size, lines) = read_tail(&path);
-        assert_eq!(size, 14);
-        assert_eq!(lines, vec!["one", "two", "three"]);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn shows_only_the_last_lines_of_a_long_file() {
-        let path = std::env::temp_dir().join(format!(
-            "yanet-clash-logs-page-long-{}.log",
-            std::process::id()
-        ));
-        let text: String = (0..500).map(|number| format!("line {number}\n")).collect();
-        std::fs::write(&path, text).unwrap();
-        let (_, lines) = read_tail(&path);
-        assert_eq!(lines.len(), TAIL_LINES);
-        assert_eq!(lines.last().unwrap(), "line 499");
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn a_file_that_is_not_there_has_no_lines() {
-        let path = std::env::temp_dir().join("yanet-clash-logs-page-missing.log");
-        let _ = std::fs::remove_file(&path);
-        let (size, lines) = read_tail(&path);
-        assert_eq!(size, 0);
-        assert!(lines.is_empty());
+fn open_log_directory(cx: &mut gpui_kit::App) {
+    match logging::log_directory() {
+        Ok(path) => cx.open_with_system(&path),
+        Err(error) => {
+            crate::features::application_config::ApplicationSettings::set_persistence_error(
+                cx,
+                format!("无法确定日志目录：{error}"),
+            )
+        }
     }
 }

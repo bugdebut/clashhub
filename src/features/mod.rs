@@ -5,6 +5,7 @@ pub mod cleanip;
 pub mod color_schemes;
 pub mod config_support;
 pub mod core_check;
+pub mod core_logs;
 pub mod core_manager;
 pub mod icons;
 pub mod logging;

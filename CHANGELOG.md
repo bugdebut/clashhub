@@ -6,6 +6,12 @@ trailer.
 
 ## Unreleased
 
+- Split the log page into two tabs: 程序日志 shows the log file of the program
+  and the files that were rotated away, 内核日志 shows the live log of the core.
+  Each tab is refreshed on its own.
+- Read the log of the core over its WebSocket interface (`GET /logs`) instead
+  of its log file, so the lines arrive while they happen; the collection can be
+  paused and resumed, and the connection is made again when the core drops it.
 - Use `clash.mate` as the User-Agent of a new subscription; it can be changed
   in the add bar and in the edit dialog, and every subscription keeps its own.
 - Let a subscription keep out of the automatic update on its own: the edit
