@@ -60,12 +60,7 @@ pub struct ProxyCard {
 /// Clicking the delay runs the speed test for the node it belongs to. While the
 /// test runs the delay reads "测试中…". Hovering the name shows the full name,
 /// hovering the delay shows which core answered, or why the test failed.
-pub fn proxy_card(
-    scope: &str,
-    index: usize,
-    card: ProxyCard,
-    cx: &mut Context<App>,
-) -> AnyElement {
+pub fn proxy_card(scope: &str, index: usize, card: ProxyCard, cx: &mut Context<App>) -> AnyElement {
     let full_name = card.name.clone();
     let title = div()
         .min_w_0()
@@ -123,28 +118,25 @@ pub fn proxy_card(
                 )
                 .children(delay),
         )
-        .when(
-            subtitle.is_some() || !tags.is_empty(),
-            |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .flex_wrap()
-                        .min_w_0()
-                        .children(subtitle.map(|subtitle| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(subtitle)
-                                .into_any_element()
-                        }))
-                        .children(tags),
-                )
-            },
-        )
+        .when(subtitle.is_some() || !tags.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .min_w_0()
+                    .children(subtitle.map(|subtitle| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(subtitle)
+                            .into_any_element()
+                    }))
+                    .children(tags),
+            )
+        })
         .into_any_element()
 }
 
@@ -241,12 +233,7 @@ pub fn builtin_card(
 /// Clicking it runs the speed test for the node it belongs to. While the test
 /// runs it reads "测试中…". Hovering shows which core answered, or why the
 /// test failed.
-fn delay_element(
-    scope: &str,
-    index: usize,
-    delay: &Delay,
-    cx: &mut Context<App>,
-) -> AnyElement {
+fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
     let (text, color) = delay_text(&delay.latency, delay.testing, cx);
     let element = div()
         .id(SharedString::from(format!("{scope}-node-speed-{index}")))
