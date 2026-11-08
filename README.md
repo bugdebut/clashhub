@@ -19,6 +19,14 @@ cargo run
 
 The development profile enables `opt-level = 1` so local UI animation, scrolling, and Markdown rendering are smoother while retaining debug information. Release builds still use the normal release profile.
 
+## Closing the window
+
+Closing the main window does not quit the application. The icon in the menu bar (macOS) or in the system tray (Windows) keeps it alive, and its menu opens the window again or quits for real.
+
+On macOS the Dock icon belongs to the window, so it goes away together with it: the application turns into a menu bar tool while the window is closed and becomes a regular foreground application again when the window comes back.
+
+If the tray icon cannot be created, the application keeps the old behaviour and quits together with its last window, so it never ends up running without a way to reach it.
+
 ## Build the application bundle
 
 `cargo run` and the bare executable always run inside a terminal, so they come with a terminal window. The application bundle is the way to run the application without one.

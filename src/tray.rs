@@ -5,6 +5,9 @@
 //! window can be opened again from the menu of the icon, and the application
 //! quits only when the user asks for it.
 //!
+//! On macOS the Dock icon belongs to the main window: closing the window takes
+//! the icon out of the Dock as well, and opening the window brings it back.
+//!
 //! The artwork comes from `src/icon/` (the 猫头 icon pack) and is compiled into
 //! the executable, so the application does not have to look for the files.
 
@@ -37,6 +40,65 @@ struct TrayTarget {
 }
 
 impl Global for TrayTarget {}
+
+/// Watches for the main window being closed.
+///
+/// When it closes, the handle is forgotten, so the next request opens a new
+/// window instead of a dead one. On macOS the Dock icon goes away with the
+/// window: the application turns into a menu bar tool until the window comes
+/// back.
+fn watch_window_closed(cx: &mut App) {
+    cx.on_window_closed(|cx, window_id| {
+        let target = cx.default_global::<TrayTarget>();
+        // Only the main window matters; the dialogs of the pages are windows
+        // of their own.
+        let main = target
+            .window
+            .as_ref()
+            .map(|handle| handle.window_id().as_u64());
+        if !is_main_window(main, window_id.as_u64()) {
+            return;
+        }
+        target.window = None;
+        hide_from_dock(cx);
+    })
+    .detach();
+}
+
+/// Whether the window that closed is the main window.
+///
+/// The pages open dialogs, which are windows of their own; closing one of
+/// them must not take the main window's place in the tray.
+fn is_main_window(main: Option<u64>, closed: u64) -> bool {
+    main == Some(closed)
+}
+
+/// Takes the application out of the Dock (macOS).
+///
+/// The Dock icon belongs to the main window: with the window closed there is
+/// nothing to show it for, so the application keeps only its menu bar icon.
+/// Windows has no Dock, so there is nothing to do there.
+fn hide_from_dock(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.set_activation_policy(ActivationPolicy::Accessory);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+/// Puts the application back into the Dock (macOS) and brings it forward.
+///
+/// Switching back to a foreground application does not activate it, so the
+/// activation is asked for as well; otherwise the menu bar of the application
+/// may not appear until it is activated again.
+fn show_in_dock(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        cx.set_activation_policy(ActivationPolicy::Regular);
+        cx.activate(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
 
 /// The options of the main window, with the icon of the application.
 fn window_options() -> WindowOptions {
@@ -142,6 +204,7 @@ pub fn install(cx: &mut App) -> bool {
     // The icon has to live as long as the application does.
     cx.default_global::<TrayTarget>().tray = Some(tray);
     watch_events(cx);
+    watch_window_closed(cx);
     true
 }
 
@@ -203,11 +266,40 @@ pub fn open_main_window(cx: &mut App) {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
         if alive {
+            // The window is still there, but it may be behind another
+            // application, and the application may still be a menu bar tool
+            // from the last time the window was closed.
+            show_in_dock(cx);
             return;
         }
     }
+    // The Dock icon belongs to the window, so it comes back before the window
+    // appears.
+    show_in_dock(cx);
     let window = gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(crate::app::build));
     if let Ok((handle, _)) = window {
         cx.default_global::<TrayTarget>().window = Some(handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_main_window;
+
+    #[test]
+    fn a_closed_dialog_is_not_the_main_window() {
+        // The main window is 7 and a dialog of a page is 9.
+        assert!(!is_main_window(Some(7), 9));
+    }
+
+    #[test]
+    fn the_closed_main_window_is_recognized() {
+        assert!(is_main_window(Some(7), 7));
+    }
+
+    #[test]
+    fn without_a_main_window_nothing_is_the_main_window() {
+        // The window was closed already, so there is no main window left.
+        assert!(!is_main_window(None, 7));
     }
 }
