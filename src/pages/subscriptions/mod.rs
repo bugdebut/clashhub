@@ -385,7 +385,10 @@ fn enabled_dot(enabled: bool, cx: &mut Context<App>) -> Div {
 /// It is the crossed out refresh of the program, so the state reads at a
 /// glance; hovering says what it means.
 fn auto_update_off_icon(id: &str, cx: &mut Context<App>) -> impl IntoElement {
-    let color = cx.theme().muted_foreground;
+    // The secondary text colour of the theme, not the muted one: the muted
+    // colour is so dim that the icon cannot be seen at all. The secondary
+    // *background* colour would be worse still — the card is drawn in it.
+    let color = cx.theme().secondary_foreground;
     div()
         .id(SharedString::from(format!(
             "subscription-auto-update-off-{id}"

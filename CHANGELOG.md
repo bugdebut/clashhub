@@ -21,7 +21,9 @@ trailer.
 - Let a subscription keep out of the automatic update on its own: the edit
   dialog has an 自动更新 switch, a subscription that has turned it off shows a
   crossed out refresh icon after its name on its card, and it is left alone
-  even while the program-wide 定期更新订阅 switch is on.
+  even while the program-wide 定期更新订阅 switch is on. The icon is drawn in
+  the secondary text colour of the theme, which is the only one of them that
+  every colour scheme keeps readable.
 - Update the subscriptions that are due on their own, following the program-wide
   定期更新订阅 switch and the update interval; the worker was configured but
   never run before.
