@@ -11,7 +11,11 @@ use std::borrow::Cow;
 
 use gpui_kit::{assets::Assets, *};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Sun, Moon]);
+// The icons the program draws that the default component bundle does not
+// carry. The bundle has 106 icons; the program names icons from the complete
+// catalogue, so the ones below have to be embedded by hand. Without them the
+// asset source cannot find the file and the icon is not painted at all.
+gpui_kit::assets::icon_assets!(ExtraIcons, [Bug, House, RefreshCwOff, Route, Rss]);
 
 struct AppAssets;
 
@@ -49,4 +53,82 @@ fn main() {
         }
         tray::open_main_window(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use gpui_kit::assets::IconName;
+
+    /// Every icon the program names has to be reachable from the asset
+    /// source, or the icon is not painted and nobody knows why.
+    ///
+    /// The names are read out of the source files, so the list never falls out
+    /// of step with the code.
+    // The built-in test attribute, not `#[test]`: the glob import of the kit
+    // brings a macro of that name along, and it would take the attribute over.
+    #[core::prelude::v1::test]
+    fn every_icon_the_program_uses_can_be_loaded() {
+        for name in icon_names_in_the_source() {
+            let path = path_of(&name);
+            assert!(
+                AppAssets.load(&path).is_ok(),
+                "the icon {path} ({name}) cannot be loaded, so it is not drawn"
+            );
+        }
+    }
+
+    /// The path of the file that holds the icon of the given name.
+    fn path_of(name: &str) -> String {
+        IconName::ALL
+            .iter()
+            .find(|icon| format!("{icon:?}") == name)
+            .map(|icon| icon.path().to_string())
+            .unwrap_or_else(|| panic!("the catalogue has no icon called {name}"))
+    }
+
+    /// The names of the icons the source files mention.
+    fn icon_names_in_the_source() -> Vec<String> {
+        let mut names = Vec::new();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        collect_icon_names(&root, &mut names);
+        names.sort();
+        names.dedup();
+        assert!(!names.is_empty(), "the source names no icon at all");
+        names
+    }
+
+    /// Walks the source files and picks up every mention of an icon name.
+    fn collect_icon_names(dir: &Path, names: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_icon_names(&path, names);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut rest = source.as_str();
+            while let Some(at) = rest.find("IconName::") {
+                rest = &rest[at + "IconName::".len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .collect();
+                // `IconName::ALL` is the list of the catalogue, not an icon.
+                if !name.is_empty() && name != "ALL" {
+                    names.push(name);
+                }
+            }
+        }
+    }
 }

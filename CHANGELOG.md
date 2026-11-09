@@ -6,6 +6,13 @@ trailer.
 
 ## Unreleased
 
+- Show the icons that were missing: the program registered only the default
+  icon bundle of GPUI Kit, so every icon outside it — the crossed out refresh
+  of a subscription that keeps out of the automatic update, and the icons of
+  首页 / 订阅 / 分流策略 / 调试 in the sidebar — was never drawn. The bundle is
+  a super set of the icons the program names, so the extra ones are embedded
+  by hand now, and a test reads the icon names out of the source and checks
+  that every one of them can be loaded.
 - Split the log page into two tabs: 程序日志 shows the log file of the program
   and the files that were rotated away, 内核日志 shows the live log of the core.
   Each tab is refreshed on its own.
