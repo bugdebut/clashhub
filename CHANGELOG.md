@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- Say the unit of the traffic and the memory charts: the traffic is a rate per
+  second, so the numbers carry `/s`, and the time axis of both charts labels
+  only a few moments, so the labels of two minutes of samples do not run into
+  each other.
 - Show the connections of the core on the 连接 page: the core pushes its
   active connections over the WebSocket interface `/connections`, every second,
   and the page lists them in a table with the newest connection first. The

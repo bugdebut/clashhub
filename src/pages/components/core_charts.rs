@@ -82,6 +82,9 @@ pub fn traffic_chart(points: Vec<TrafficPoint>, cx: &mut gpui_kit::App) -> impl 
             .linear()
             .y_axis(true)
             .grid(true)
+            // Only a few labels on the time axis, so they do not run into
+            // each other.
+            .x_tick_count(5)
             .y_tick_format(format_rate)
             .tooltip_value(|point, index, value| {
                 let rate = if index == 0 {
@@ -89,7 +92,7 @@ pub fn traffic_chart(points: Vec<TrafficPoint>, cx: &mut gpui_kit::App) -> impl 
                 } else {
                     point.down as f64
                 };
-                format!("{value} ({rate})").into()
+                format!("{}/s ({rate}/s)", format_bytes(value)).into()
             }),
     )
 }
@@ -107,6 +110,9 @@ pub fn memory_chart(points: Vec<MemoryPoint>, cx: &mut gpui_kit::App) -> impl In
             .linear()
             .y_axis(true)
             .grid(true)
+            // Only a few labels on the time axis, so they do not run into
+            // each other.
+            .x_tick_count(5)
             .y_tick_format(format_bytes)
             .tooltip_value(|point, _, value| {
                 format!("{value} ({})", format_bytes(point.inuse as f64)).into()
@@ -116,7 +122,7 @@ pub fn memory_chart(points: Vec<MemoryPoint>, cx: &mut gpui_kit::App) -> impl In
 
 /// A rate of bytes per second as the axis shows it.
 fn format_rate(value: f64) -> String {
-    format_bytes(value)
+    format!("{}/s", format_bytes(value))
 }
 
 /// A number of bytes as the page shows it.

@@ -68,7 +68,7 @@ fn core_stats_card(cx: &mut Context<App>) -> GroupBox {
 
     let rates = match (state.traffic.last(), state.memory.last()) {
         (Some(traffic), Some(memory)) => format!(
-            "上传 {} · 下载 {} · 内存 {}",
+            "上传 {}/s · 下载 {}/s · 内存 {}",
             core_charts::format_bytes(traffic.up as f64),
             core_charts::format_bytes(traffic.down as f64),
             core_charts::format_bytes(memory.inuse as f64),
