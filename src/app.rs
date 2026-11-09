@@ -24,6 +24,7 @@ use crate::{
         process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
         DownloadProgress, InitializationState,
     },
+    features::core_stats,
     features::logging,
     features::mihomo_config::MihomoSettings,
     features::mihomo_controller::{self, CoreProvider, DelayError},
@@ -778,6 +779,127 @@ impl App {
         self.start_core_log(cx);
     }
 
+    /// Starts reading the connections of the core.
+    ///
+    /// The reader of the window before is stopped, so the core is only asked
+    /// once, however many windows the program has had.
+    pub fn start_connections(&mut self, cx: &mut Context<Self>) {
+        let Ok(config_path) = core_manager::runtime_config_path() else {
+            let reader = cx.default_global::<core_stats::ConnectionsReader>();
+            reader.state.running = false;
+            reader.state.error = Some("找不到内核的运行配置".to_string());
+            return;
+        };
+        let receiver = cx
+            .default_global::<core_stats::ConnectionsReader>()
+            .start(config_path);
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    let mut idle = true;
+                    while let Ok(event) = receiver.try_recv() {
+                        idle = false;
+                        let gone = this
+                            .update(&mut cx, |_app, cx| {
+                                let reader = cx.default_global::<core_stats::ConnectionsReader>();
+                                match event {
+                                    core_stats::ConnectionEvent::Connected => {
+                                        reader.state.running = true;
+                                        reader.state.error = None;
+                                    }
+                                    core_stats::ConnectionEvent::Snapshot(snapshot) => {
+                                        reader.state.apply(snapshot)
+                                    }
+                                    core_stats::ConnectionEvent::Error(reason) => {
+                                        reader.state.running = false;
+                                        reader.state.error = Some(reason);
+                                    }
+                                }
+                                // Every window is refreshed, not only the one
+                                // of this application: the reader belongs to
+                                // the program, and the window that is open
+                                // may be another one.
+                                cx.refresh_windows();
+                            })
+                            .is_err();
+                        // The application is gone: there is nothing left to read.
+                        if gone {
+                            break;
+                        }
+                    }
+                    let wait = if idle {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    cx.background_executor().timer(wait).await;
+                }
+            }
+        });
+        cx.default_global::<core_stats::ConnectionsReader>().task = Some(task);
+    }
+
+    /// Starts reading the traffic and the memory of the core.
+    ///
+    /// The reader of the window before is stopped, so the core is only asked
+    /// once, however many windows the program has had.
+    pub fn start_core_stats(&mut self, cx: &mut Context<Self>) {
+        let Ok(config_path) = core_manager::runtime_config_path() else {
+            let reader = cx.default_global::<core_stats::StatsReader>();
+            reader.state.running = false;
+            reader.state.error = Some("找不到内核的运行配置".to_string());
+            return;
+        };
+        let receiver = cx
+            .default_global::<core_stats::StatsReader>()
+            .start(config_path);
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    let mut idle = true;
+                    while let Ok(event) = receiver.try_recv() {
+                        idle = false;
+                        let gone = this
+                            .update(&mut cx, |_app, cx| {
+                                let reader = cx.default_global::<core_stats::StatsReader>();
+                                match event {
+                                    core_stats::StatsEvent::Connected => {
+                                        reader.state.running = true;
+                                        reader.state.error = None;
+                                    }
+                                    core_stats::StatsEvent::Traffic(sample) => {
+                                        reader.state.push_traffic(sample)
+                                    }
+                                    core_stats::StatsEvent::Memory(sample) => {
+                                        reader.state.push_memory(sample)
+                                    }
+                                    core_stats::StatsEvent::Error(reason) => {
+                                        reader.state.running = false;
+                                        reader.state.error = Some(reason);
+                                    }
+                                }
+                                cx.refresh_windows();
+                            })
+                            .is_err();
+                        // The application is gone: there is nothing left to read.
+                        if gone {
+                            break;
+                        }
+                    }
+                    let wait = if idle {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    cx.background_executor().timer(wait).await;
+                }
+            }
+        });
+        cx.default_global::<core_stats::StatsReader>().task = Some(task);
+    }
+
     /// Pauses the collection of the log of the core, or lets it go on.
     ///
     /// The connection to the core stays open while the collection is paused,
@@ -1411,6 +1533,14 @@ impl App {
             // The overview shows the report of the address the machine goes
             // out by.
             self.refresh_cleanip(cx);
+            // The overview also shows the traffic and the memory of the core,
+            // which arrive over the WebSocket interface of the core.
+            self.start_core_stats(cx);
+        }
+        if page == Page::Connections {
+            // The connections of the core arrive over its WebSocket
+            // interface.
+            self.start_connections(cx);
         }
         if page == Page::Nodes || page == Page::PolicyGroups {
             self.refresh_nodes(cx);
@@ -3437,6 +3567,9 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
     app.refresh_cleanip(cx);
+    // The overview also shows the traffic and the memory of the core, and it
+    // is the page the program opens with, so the reader starts here.
+    app.start_core_stats(cx);
     // The subscriptions that are due are updated on their own.
     app.start_subscription_auto_update(cx);
     if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {

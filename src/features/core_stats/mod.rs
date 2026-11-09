@@ -1,0 +1,439 @@
+//! What the core reports about itself: the connections, the traffic and the
+//! memory.
+//!
+//! The core pushes all three over its WebSocket interface:
+//!
+//! - `GET /connections?interval=1000` — a snapshot of the active connections,
+//!   every second
+//! - `GET /traffic` — the rate of the traffic, every second
+//! - `GET /memory` — the memory the core takes, every second
+//!
+//! See <https://wiki.metacubex.one/api/>. The shapes of the answers are in
+//! [`connections`] and [`traffic`]; the readers that keep them up to date are
+//! in this module.
+
+pub mod connections;
+pub mod traffic;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{Global, Task};
+
+use crate::features::core_ws::ws;
+
+use self::connections::{Connection, Snapshot};
+use self::traffic::{Memory, Traffic};
+
+/// The path of the connections interface, with the interval it pushes at.
+pub const CONNECTIONS_PATH: &str = "/connections?interval=1000";
+
+/// The path of the traffic interface.
+pub const TRAFFIC_PATH: &str = "/traffic";
+
+/// The path of the memory interface.
+pub const MEMORY_PATH: &str = "/memory";
+
+/// How long the reader waits before it connects to the core again.
+///
+/// The core drops the connection when it reloads its configuration, which the
+/// program does whenever a subscription changes.
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// How many samples of the traffic and of the memory are kept.
+///
+/// The core sends one sample a second, so this is a bit over two minutes —
+/// long enough to see a pattern, short enough to draw.
+pub const MAX_SAMPLES: usize = 120;
+
+/// The state of the connections of the core.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionsState {
+    /// The active connections, newest first.
+    pub connections: Vec<Connection>,
+    /// How much was downloaded since the core started.
+    pub download_total: u64,
+    /// How much was uploaded since the core started.
+    pub upload_total: u64,
+    /// How much memory the core takes.
+    pub memory: u64,
+    /// Whether the core is connected.
+    pub running: bool,
+    /// Why the connection is not there.
+    pub error: Option<String>,
+}
+
+impl ConnectionsState {
+    /// Puts a new snapshot in place of the old one.
+    ///
+    /// The newest connection is first, so the list reads from the top down in
+    /// the order the connections were made.
+    pub fn apply(&mut self, snapshot: Snapshot) {
+        let mut connections = snapshot.connections;
+        connections.sort_by(|left, right| right.start.cmp(&left.start));
+        self.connections = connections;
+        self.download_total = snapshot.download_total;
+        self.upload_total = snapshot.upload_total;
+        self.memory = snapshot.memory;
+    }
+}
+
+/// The state of the traffic and of the memory of the core.
+#[derive(Clone, Debug, Default)]
+pub struct StatsState {
+    /// The samples of the traffic, oldest first.
+    pub traffic: Vec<Traffic>,
+    /// The samples of the memory, oldest first.
+    pub memory: Vec<Memory>,
+    /// Whether the core is connected.
+    pub running: bool,
+    /// Why the connection is not there.
+    pub error: Option<String>,
+}
+
+impl StatsState {
+    /// Adds a sample of the traffic, dropping the oldest one when there are too
+    /// many.
+    pub fn push_traffic(&mut self, sample: Traffic) {
+        self.traffic.push(sample);
+        if self.traffic.len() > MAX_SAMPLES {
+            let extra = self.traffic.len() - MAX_SAMPLES;
+            self.traffic.drain(..extra);
+        }
+    }
+
+    /// Adds a sample of the memory, dropping the oldest one when there are too
+    /// many.
+    pub fn push_memory(&mut self, sample: Memory) {
+        self.memory.push(sample);
+        if self.memory.len() > MAX_SAMPLES {
+            let extra = self.memory.len() - MAX_SAMPLES;
+            self.memory.drain(..extra);
+        }
+    }
+}
+
+/// What the reader of the connections reports.
+pub enum ConnectionEvent {
+    /// The core answered the handshake.
+    Connected,
+    /// A snapshot arrived.
+    Snapshot(Snapshot),
+    /// The connection is gone.
+    Error(String),
+}
+
+/// What the reader of the traffic and of the memory reports.
+pub enum StatsEvent {
+    /// The core answered the handshake.
+    Connected,
+    /// A sample of the traffic arrived.
+    Traffic(Traffic),
+    /// A sample of the memory arrived.
+    Memory(Memory),
+    /// The connection is gone.
+    Error(String),
+}
+
+/// The reader of the connections of the core, shared by the whole program.
+///
+/// The main window can be closed and opened again, and every window has an
+/// application state of its own. The connections belong to the program and not
+/// to a window: the newest window takes the reader over from the one before,
+/// so there is only ever one connection to the core.
+#[derive(Default)]
+pub struct ConnectionsReader {
+    /// The connections and the state of the stream.
+    pub state: ConnectionsState,
+    /// The task that reads the stream.
+    ///
+    /// Replacing it cancels the task before it.
+    pub task: Option<Task<()>>,
+    /// Asks the thread that reads the stream to stop.
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
+impl Global for ConnectionsReader {}
+
+impl ConnectionsReader {
+    /// Starts reading the connections of the core.
+    ///
+    /// The reader of the window before is stopped first, so the core is only
+    /// asked once. The thread that reads them blocks on the core, so it is told
+    /// to stop rather than waited for.
+    ///
+    /// The returned receiver carries what the core sends.
+    pub fn start(&mut self, config_path: PathBuf) -> Receiver<ConnectionEvent> {
+        self.stop_reader();
+
+        let (sender, receiver) = channel::<ConnectionEvent>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop);
+
+        std::thread::spawn(move || {
+            let controller = match crate::features::mihomo_controller::read_controller(&config_path)
+            {
+                Ok(controller) => controller,
+                Err(reason) => {
+                    let _ = sender.send(ConnectionEvent::Error(reason));
+                    return;
+                }
+            };
+            // The core drops the connection when it reloads its configuration,
+            // so the reader connects again and again until it is told to stop.
+            loop {
+                if stop_for_thread.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut socket = match ws::connect(&controller, CONNECTIONS_PATH) {
+                    Ok(socket) => socket,
+                    Err(reason) => {
+                        let _ = sender.send(ConnectionEvent::Error(reason));
+                        if wait_before_retry(&stop_for_thread) {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                if sender.send(ConnectionEvent::Connected).is_err() {
+                    return;
+                }
+                loop {
+                    if stop_for_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match socket.next_message() {
+                        Ok(ws::Message::Text(text)) => {
+                            match connections::parse_snapshot(&text) {
+                                Ok(snapshot) => {
+                                    if sender.send(ConnectionEvent::Snapshot(snapshot)).is_err() {
+                                        return;
+                                    }
+                                }
+                                // A snapshot that cannot be read is dropped:
+                                // the next one comes a second later.
+                                Err(_) => continue,
+                            }
+                        }
+                        Ok(ws::Message::Pending) => continue,
+                        Ok(ws::Message::Closed) => {
+                            let _ =
+                                sender.send(ConnectionEvent::Error("内核关闭了连接".to_string()));
+                            break;
+                        }
+                        Err(reason) => {
+                            let _ = sender.send(ConnectionEvent::Error(reason));
+                            break;
+                        }
+                    }
+                }
+                if wait_before_retry(&stop_for_thread) {
+                    return;
+                }
+            }
+        });
+
+        self.stop = Some(stop);
+        receiver
+    }
+
+    /// Asks the thread that reads the connections to stop.
+    pub fn stop_reader(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The reader of the traffic and of the memory of the core, shared by the
+/// whole program.
+///
+/// The traffic and the memory come over two streams, so this reader keeps two
+/// threads; they are told to stop together.
+#[derive(Default)]
+pub struct StatsReader {
+    /// The samples and the state of the streams.
+    pub state: StatsState,
+    /// The task that reads the streams.
+    ///
+    /// Replacing it cancels the task before it.
+    pub task: Option<Task<()>>,
+    /// Asks the threads that read the streams to stop.
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
+impl Global for StatsReader {}
+
+impl StatsReader {
+    /// Starts reading the traffic and the memory of the core.
+    ///
+    /// The returned receiver carries what the core sends.
+    pub fn start(&mut self, config_path: PathBuf) -> Receiver<StatsEvent> {
+        self.stop_reader();
+
+        let (sender, receiver) = channel::<StatsEvent>();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        // One thread per stream: each blocks on its own socket.
+        for path in [TRAFFIC_PATH, MEMORY_PATH] {
+            let sender = sender.clone();
+            let stop = Arc::clone(&stop);
+            let config_path = config_path.clone();
+            std::thread::spawn(move || {
+                let controller =
+                    match crate::features::mihomo_controller::read_controller(&config_path) {
+                        Ok(controller) => controller,
+                        Err(reason) => {
+                            let _ = sender.send(StatsEvent::Error(reason));
+                            return;
+                        }
+                    };
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let mut socket = match ws::connect(&controller, path) {
+                        Ok(socket) => socket,
+                        Err(reason) => {
+                            let _ = sender.send(StatsEvent::Error(reason));
+                            if wait_before_retry(&stop) {
+                                return;
+                            }
+                            continue;
+                        }
+                    };
+                    if sender.send(StatsEvent::Connected).is_err() {
+                        return;
+                    }
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        match socket.next_message() {
+                            Ok(ws::Message::Text(text)) => {
+                                let event = match path {
+                                    TRAFFIC_PATH => {
+                                        traffic::parse_traffic(&text).map(StatsEvent::Traffic).ok()
+                                    }
+                                    _ => traffic::parse_memory(&text).map(StatsEvent::Memory).ok(),
+                                };
+                                // A sample that cannot be read is dropped: the
+                                // next one comes a second later.
+                                if let Some(event) = event {
+                                    if sender.send(event).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            Ok(ws::Message::Pending) => continue,
+                            Ok(ws::Message::Closed) => {
+                                let _ =
+                                    sender.send(StatsEvent::Error("内核关闭了连接".to_string()));
+                                break;
+                            }
+                            Err(reason) => {
+                                let _ = sender.send(StatsEvent::Error(reason));
+                                break;
+                            }
+                        }
+                    }
+                    if wait_before_retry(&stop) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        self.stop = Some(stop);
+        receiver
+    }
+
+    /// Asks the threads that read the streams to stop.
+    pub fn stop_reader(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Waits a little before the reader connects again.
+///
+/// Returns whether the reader was told to stop while it waited.
+fn wait_before_retry(stop: &AtomicBool) -> bool {
+    for _ in 0..RETRY_DELAY.as_millis() / 100 {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    stop.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConnectionsState, StatsState, MAX_SAMPLES};
+    use crate::features::core_stats::connections::Snapshot;
+    use crate::features::core_stats::traffic::{Memory, Traffic};
+
+    fn connection(start: &str) -> crate::features::core_stats::connections::Connection {
+        crate::features::core_stats::connections::Connection {
+            id: start.to_string(),
+            start: start.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_newest_connection_is_first() {
+        let mut state = ConnectionsState::default();
+        state.apply(Snapshot {
+            connections: vec![
+                connection("2026-11-10T09:00:00Z"),
+                connection("2026-11-10T09:30:00Z"),
+            ],
+            ..Default::default()
+        });
+        let starts: Vec<&str> = state
+            .connections
+            .iter()
+            .map(|connection| connection.start.as_str())
+            .collect();
+        assert_eq!(starts, vec!["2026-11-10T09:30:00Z", "2026-11-10T09:00:00Z"]);
+    }
+
+    #[test]
+    fn a_snapshot_puts_the_totals_in_place() {
+        let mut state = ConnectionsState::default();
+        state.apply(Snapshot {
+            connections: Vec::new(),
+            download_total: 100,
+            upload_total: 50,
+            memory: 4096,
+        });
+        assert_eq!(state.download_total, 100);
+        assert_eq!(state.upload_total, 50);
+        assert_eq!(state.memory, 4096);
+    }
+
+    #[test]
+    fn the_oldest_samples_are_dropped_when_there_are_too_many() {
+        let mut state = StatsState::default();
+        for number in 0..MAX_SAMPLES + 10 {
+            state.push_traffic(Traffic {
+                up: number as u64,
+                ..Default::default()
+            });
+            state.push_memory(Memory {
+                inuse: number as u64,
+                ..Default::default()
+            });
+        }
+        assert_eq!(state.traffic.len(), MAX_SAMPLES);
+        assert_eq!(state.traffic.first().unwrap().up, 10);
+        assert_eq!(state.memory.len(), MAX_SAMPLES);
+        assert_eq!(state.memory.first().unwrap().inuse, 10);
+    }
+}

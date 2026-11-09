@@ -1,11 +1,8 @@
 //! The live log of the core, read over the WebSocket interface of mihomo.
 //!
 //! The core pushes its log lines over `GET /logs`; the client is in
-//! [`ws`]. This module knows what a line looks like and keeps the ones that
-//! arrived.
-
-pub mod sha1;
-pub mod ws;
+//! [`crate::features::core_ws::ws`]. This module knows what a line looks like
+//! and keeps the ones that arrived.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +12,8 @@ use std::time::Duration;
 
 use gpui_kit::{Global, Task};
 use serde::Deserialize;
+
+use crate::features::core_ws::ws;
 
 /// The path of the log interface of the core, with the structured format.
 ///
@@ -46,14 +45,6 @@ pub struct CoreLogLine {
 }
 
 impl CoreLogLine {
-    /// The line as the page shows it.
-    pub fn text(&self) -> String {
-        match &self.time {
-            Some(time) => format!("{time} [{}] {}", self.level, self.message),
-            None => format!("[{}] {}", self.level, self.message),
-        }
-    }
-
     /// Whether two lines say the same thing.
     ///
     /// The file of the core and the stream of the core say the same line in
@@ -421,23 +412,6 @@ mod tests {
         let line = parse_line(r#"{"message":"hello"}"#);
         assert_eq!(line.level, "info");
         assert_eq!(line.message, "hello");
-    }
-
-    #[test]
-    fn the_line_is_shown_with_its_time() {
-        let line = CoreLogLine {
-            time: Some("00:51:24".to_string()),
-            level: "info".to_string(),
-            message: "hello".to_string(),
-        };
-        assert_eq!(line.text(), "00:51:24 [info] hello");
-
-        let line = CoreLogLine {
-            time: None,
-            level: "error".to_string(),
-            message: "boom".to_string(),
-        };
-        assert_eq!(line.text(), "[error] boom");
     }
 
     #[test]

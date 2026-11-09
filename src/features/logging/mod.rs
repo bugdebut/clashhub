@@ -47,6 +47,72 @@ pub struct LogFile {
     pub rotated: Vec<(String, u64)>,
 }
 
+/// One line of a log, split into the parts a table shows.
+///
+/// The program's own log writes a line as
+/// `2026-11-07 00:07:25 ERROR [subscription] the message`, so the parts are
+/// taken out of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogRow {
+    /// When the line was written.
+    pub time: String,
+    /// The level of the line: `INFO`, `ERROR` and so on.
+    pub level: String,
+    /// The part of the program the line is about.
+    pub scope: String,
+    /// The text of the line.
+    pub message: String,
+}
+
+impl LogRow {
+    /// The row of a line of the log of the core.
+    ///
+    /// The core writes its time on its own, so the line is taken as it is.
+    pub fn of_core_line(line: &crate::features::core_logs::CoreLogLine) -> Self {
+        Self {
+            time: line.time.clone().unwrap_or_default(),
+            level: line.level.clone(),
+            scope: "core".to_string(),
+            message: line.message.clone(),
+        }
+    }
+}
+
+/// Reads a line of the program's own log.
+///
+/// A line that is not in the shape the program writes is taken as it is, so
+/// nothing is lost.
+pub fn parse_line(line: &str) -> LogRow {
+    // The line is written as `2026-11-07 00:07:25 INFO  [scope] message`:
+    // the time is two words, the level one, and the rest is the scope in
+    // brackets and the message. The parts are taken by their place, so a
+    // message with spaces in it stays whole.
+    let mut parts = line.splitn(4, ' ');
+    let date = parts.next().unwrap_or_default().trim();
+    let clock = parts.next().unwrap_or_default().trim();
+    let level = parts.next().unwrap_or_default().trim();
+    let rest = parts.next().unwrap_or_default().trim_start();
+    let time = if clock.is_empty() {
+        date.to_string()
+    } else {
+        format!("{date} {clock}")
+    };
+    // The scope is written in brackets: `[subscription] the message`.
+    let (scope, message) = match rest.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((scope, message)) => (scope.to_string(), message.trim_start().to_string()),
+            None => (String::new(), rest.to_string()),
+        },
+        None => (String::new(), rest.to_string()),
+    };
+    LogRow {
+        time,
+        level: level.to_string(),
+        scope,
+        message,
+    }
+}
+
 /// Reads the log of `base` from the log directory.
 pub fn read_log_file(base: &str) -> LogFile {
     let directory = log_directory().ok();
@@ -308,4 +374,42 @@ fn spawn_pump<R: Read + Send + 'static>(reader: R, is_error: bool) {
 /// Writes a line into the core's log, from the program itself.
 pub fn core_line(message: &str) {
     write_core(message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_line;
+
+    #[test]
+    fn a_line_of_the_program_is_split_into_its_parts() {
+        let row = parse_line("2026-11-07 00:07:25 ERROR [subscription] 订阅已更新");
+        assert_eq!(row.time, "2026-11-07 00:07:25");
+        assert_eq!(row.level, "ERROR");
+        assert_eq!(row.scope, "subscription");
+        assert_eq!(row.message, "订阅已更新");
+    }
+
+    #[test]
+    fn a_line_with_a_scope_is_split_into_its_parts() {
+        let row = parse_line("2026-11-07 00:07:25 ERROR [subscription] 订阅已更新");
+        assert_eq!(row.time, "2026-11-07 00:07:25");
+        assert_eq!(row.level, "ERROR");
+        assert_eq!(row.scope, "subscription");
+        assert_eq!(row.message, "订阅已更新");
+    }
+
+    #[test]
+    fn a_line_that_is_not_in_the_shape_of_the_program_is_kept() {
+        let row = parse_line("something happened");
+        assert_eq!(row.time, "something happened");
+        assert_eq!(row.level, "");
+        assert_eq!(row.message, "");
+    }
+
+    #[test]
+    fn a_message_with_brackets_in_it_is_not_cut_short() {
+        let row = parse_line("2026-11-07 00:07:25 ERROR [core] failed to read [abc] here");
+        assert_eq!(row.scope, "core");
+        assert_eq!(row.message, "failed to read [abc] here");
+    }
 }

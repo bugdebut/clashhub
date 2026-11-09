@@ -6,6 +6,20 @@ trailer.
 
 ## Unreleased
 
+- Show the connections of the core on the 连接 page: the core pushes its
+  active connections over the WebSocket interface `/connections`, every second,
+  and the page lists them in a table with the newest connection first. The
+  columns are the establishment time, the source, the destination, the domain,
+  the protocol, the chain of proxies, the rule that was hit and the traffic of
+  the connection. The table scrolls virtually, so a core with hundreds of
+  connections costs the same as one with ten.
+- Show the logs in a table: the 程序日志 and the 内核日志 tabs both list their
+  lines with the columns 时间 / 级别 / 来源 / 内容, and the level of a line is
+  coloured, so an error is seen at once.
+- Show the traffic and the memory of the core on the overview page: the core
+  sends a sample of both every second, over the WebSocket interfaces
+  `/traffic` and `/memory`, and they are drawn as two charts — the upload and
+  the download rate, and the memory the core takes.
 - Show the icons that were missing: the program registered only the default
   icon bundle of GPUI Kit, so every icon outside it — the crossed out refresh
   of a subscription that keeps out of the automatic update, and the icons of

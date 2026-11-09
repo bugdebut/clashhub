@@ -1,20 +1,25 @@
-//! A small WebSocket client, enough to read the log stream of mihomo.
+//! A small WebSocket client, enough to read the streams of mihomo.
 //!
-//! The core offers its log over `GET /logs`; with the WebSocket upgrade the
-//! same lines are pushed as they happen. Only the part of RFC 6455 the core
-//! uses is implemented: the handshake, the unmasked text frames the server
-//! sends, the ping that has to be answered, and the close frame.
+//! The core offers its log over `GET /logs`, its connections over
+//! `GET /connections`, its traffic over `GET /traffic` and its memory over
+//! `GET /memory`; with the WebSocket upgrade the same data is pushed as it
+//! happens. Only the part of RFC 6455 the core uses is implemented: the
+//! handshake, the unmasked text frames the server sends, the ping that has to
+//! be answered, and the close frame.
 //!
 //! The connection runs over the same transports the rest of the program uses to
 //! reach the core: the local socket when there is one, the address of the
 //! controller otherwise.
+//!
+//! The client knows nothing about what the messages mean: each stream reads
+//! them in its own way.
 
 use std::io::{Read, Write};
 use std::time::Duration;
 
 use crate::features::mihomo_controller::{Controller, LocalEndpoint};
 
-use super::sha1::handshake_accept;
+use super::sha1::{self, handshake_accept};
 
 /// How long a read waits before the caller is asked whether it should stop.
 ///
@@ -48,8 +53,8 @@ pub enum Message {
     Closed,
 }
 
-/// A connection to the log interface of the core.
-pub struct LogSocket {
+/// A connection to one of the stream interfaces of the core.
+pub struct Socket {
     stream: Box<dyn Stream>,
     /// The nonce of the handshake, kept to check the answer of the core.
     key: String,
@@ -67,10 +72,10 @@ pub struct LogSocket {
 trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
-/// Opens the log stream of the core.
+/// Opens a stream of the core.
 ///
 /// `path` is the path and the query of the interface, e.g. `/logs`.
-pub fn connect(controller: &Controller, path: &str) -> Result<LogSocket, String> {
+pub fn connect(controller: &Controller, path: &str) -> Result<Socket, String> {
     // The local socket first, the address of the controller second: the same
     // order the rest of the program uses.
     if let Some(local) = &controller.local {
@@ -93,7 +98,7 @@ fn connect_over_local(
     endpoint: &LocalEndpoint,
     controller: &Controller,
     path: &str,
-) -> Result<LogSocket, String> {
+) -> Result<Socket, String> {
     match endpoint {
         LocalEndpoint::Unix(socket_path) => {
             use std::os::unix::net::UnixStream;
@@ -122,7 +127,7 @@ fn connect_over_local(
 }
 
 /// Opens the stream over the address of the controller.
-fn connect_over_tcp(controller: &Controller, path: &str) -> Result<LogSocket, String> {
+fn connect_over_tcp(controller: &Controller, path: &str) -> Result<Socket, String> {
     let host = controller
         .base
         .host_str()
@@ -153,7 +158,7 @@ fn handshake(
     host: &str,
     path: &str,
     secret: &str,
-) -> Result<LogSocket, String> {
+) -> Result<Socket, String> {
     use base64::Engine as _;
 
     let key = base64::engine::general_purpose::STANDARD.encode(nonce());
@@ -165,7 +170,7 @@ fn handshake(
         .flush()
         .map_err(|error| format!("发送握手请求失败：{error}"))?;
 
-    let mut socket = LogSocket {
+    let mut socket = Socket {
         stream,
         key: key.clone(),
         buffer: Vec::new(),
@@ -212,13 +217,13 @@ fn nonce() -> [u8; 16] {
     // same nanosecond do not get the same nonce.
     let block = [0u8; 32];
     seed.extend_from_slice(&(&block as *const u8 as usize).to_le_bytes());
-    let digest = super::sha1::sha1(&seed);
+    let digest = sha1::sha1(&seed);
     let mut key = [0u8; 16];
     key.copy_from_slice(&digest[..16]);
     key
 }
 
-impl LogSocket {
+impl Socket {
     /// Reads the answer of the handshake and checks it.
     fn read_handshake(&mut self) -> Result<(), String> {
         let head = loop {
@@ -245,7 +250,7 @@ impl LogSocket {
         if status != 101 {
             return Err(match status {
                 401 | 403 => "内核拒绝了密钥".to_string(),
-                404 => "内核没有日志接口".to_string(),
+                404 => "内核没有这个接口".to_string(),
                 code => format!("内核的握手响应是 {code}"),
             });
         }
@@ -295,7 +300,7 @@ impl LogSocket {
                 {
                     return Ok(Message::Pending)
                 }
-                Err(error) => return Err(format!("读取内核日志失败：{error}")),
+                Err(error) => return Err(format!("读取内核数据失败：{error}")),
             }
         }
     }

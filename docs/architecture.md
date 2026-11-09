@@ -37,6 +37,9 @@ main.rs
          ├── policy_presets/              Saved configurations of the policy: the plain YAML file format, the geo settings a configuration depends on, and the files in the policies folder
          ├── routing_rules/               The rules that send the traffic they match to a policy group, in the mihomo rule format; the order is the priority (ADR 0023)
          ├── core_check/                  Asks the core whether it accepts a runtime configuration, by writing it to a temporary file and running `mihomo -t` (ADR 0024)
+         ├── core_ws/                     The WebSocket client the streams of the core are read over (the handshake of RFC 6455, the text frames and the ping); it knows nothing about what the messages mean
+         ├── core_logs/                   The live log of the core, read over `GET /logs`; the shape of a line and the ones that arrived
+         ├── core_stats/                  What the core reports about itself: the active connections (`GET /connections`), the traffic (`GET /traffic`) and the memory (`GET /memory`), each in its own reader
          └── subscription_manager/        Subscription download/validation plus the SQLite catalog (subscriptions, nodes, node groups, policy groups)
 ```
 
@@ -59,6 +62,8 @@ app.rs ──────────► runtime_config
 - `features/icons` owns the icon set (the 离歌 icon pack, two files read as one), the update of it from its source and the local cache of the icon pictures. The icons are remote images, and the desktop GPUI has no HTTP client, so the pictures are fetched by this feature and kept in the application data directory.
 - `features/routing_rules` owns the rule model, the rule types and the line the core reads. A rule points at a policy group by its id; `runtime_config` resolves the id to the name the core knows. The built-in exit group 兜底 is not stored, but it is a target the rules can point at, so `runtime_config` resolves its id too. The rule kinds are the ones mihomo reads in the simple `类型,内容,目标` form, grouped by what they match (ADR 0025).
 - `features/cleanip` owns the CleanIP report: it reads the report SVG of the site and the parts of it the overview page shows. `features/web_image` owns the pictures that come from the network: the desktop GPUI has no HTTP client, so they are fetched by the application and kept in the application data directory.
+- `features/core_ws` owns the WebSocket client. `features/core_logs` and `features/core_stats` read the streams of the core over it, and each of them knows what the messages of its own stream mean. The client does not depend on them, and they do not depend on each other.
+- `features/core_stats` owns the shape of the connections, the traffic and the memory of the core, and the readers that keep them up to date. The pages only present them.
 - `features/core_check` owns the temporary configuration and the `mihomo -t` run. `runtime_config` builds the configuration the change would produce; the check asks the core whether it accepts it (ADR 0024). The exit groups, the policy groups and the routing rules all go through this check before they are saved. It reuses the strategy and parameter types of the exit groups, so both kinds of group behave the same in the core. `pages/policy_groups/` only presents it.
 - `runtime.yaml` is a derived file in the application data directory. Deleting it does not affect `settings.yaml`, `application.yaml`, or subscription data.
 - `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020).

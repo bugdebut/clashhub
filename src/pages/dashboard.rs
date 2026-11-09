@@ -9,6 +9,8 @@ use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::cleanip::{self, Report};
+use crate::features::core_stats::StatsReader;
+use crate::pages::components::core_charts;
 use crate::pages::settings::app_entity;
 
 /// Page ID: page.dashboard
@@ -30,6 +32,7 @@ pub fn render(app: &App, cx: &mut Context<App>) -> Div {
                     .text_color(cx.theme().muted_foreground)
                     .child("查看项目状态、最近活动和当前工作流。"),
             )
+            .child(core_stats_card(cx))
             .child(info_card(
                 "Agent 工作流",
                 "规划 → 设计 → 编码 → 测试 → 文档",
@@ -43,6 +46,81 @@ pub fn render(app: &App, cx: &mut Context<App>) -> Div {
             .child(report_card(app, cx))
             .into_any_element(),
     )
+}
+
+/// The card with the traffic and the memory of the core.
+///
+/// The numbers come from the core over its WebSocket interface, one sample a
+/// second; the charts draw the samples that came in.
+fn core_stats_card(cx: &mut Context<App>) -> GroupBox {
+    // The state is taken out of the global, so the context can be used again
+    // while the charts are drawn.
+    let state = cx.default_global::<StatsReader>().state.clone();
+
+    let traffic = core_charts::traffic_points(&state.traffic);
+    let memory = core_charts::memory_points(&state.memory);
+
+    let status = match (&state.error, state.running) {
+        (Some(reason), _) => format!("已断开：{reason}"),
+        (None, true) => "通过内核的 WebSocket 接口读取".to_string(),
+        (None, false) => "还没有连上内核".to_string(),
+    };
+
+    let rates = match (state.traffic.last(), state.memory.last()) {
+        (Some(traffic), Some(memory)) => format!(
+            "上传 {} · 下载 {} · 内存 {}",
+            core_charts::format_bytes(traffic.up as f64),
+            core_charts::format_bytes(traffic.down as f64),
+            core_charts::format_bytes(memory.inuse as f64),
+        ),
+        _ => "还没有数据。".to_string(),
+    };
+
+    let title = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().font_semibold().child("内核的流量与内存"))
+        .child(
+            div()
+                .id("core-stats-status")
+                .aria_label("内核流量与内存状态")
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(status),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(rates),
+        );
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().font_semibold().child("流量（每秒）"))
+                .child(core_charts::traffic_chart(traffic, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().font_semibold().child("内存占用"))
+                .child(core_charts::memory_chart(memory, cx)),
+        );
+
+    GroupBox::new()
+        .with_variant(GroupBoxVariant::Fill)
+        .title(title)
+        .child(content)
 }
 
 fn info_card(title: &'static str, body: &'static str, cx: &mut Context<App>) -> GroupBox {
