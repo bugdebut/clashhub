@@ -738,12 +738,19 @@ impl App {
                                         reader.state.error = None;
                                     }
                                     core_logs::Event::Line(line) => reader.state.push(line),
+                                    core_logs::Event::History(lines) => {
+                                        reader.state.merge_history(lines)
+                                    }
                                     core_logs::Event::Error(reason) => {
                                         reader.state.running = false;
                                         reader.state.error = Some(reason);
                                     }
                                 }
-                                cx.notify();
+                                // Every window is refreshed, not only the one
+                                // of this application: the reader belongs to
+                                // the program, and the window that is open
+                                // may be another one.
+                                cx.refresh_windows();
                             })
                             .is_err();
                         // The application is gone: there is nothing left to read.

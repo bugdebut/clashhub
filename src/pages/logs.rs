@@ -163,15 +163,18 @@ fn core_log(cx: &mut Context<App>) -> Div {
         .state
         .clone();
 
+    let status = match (&state.error, state.paused) {
+        (Some(reason), _) => format!("已断开：{reason}"),
+        (None, true) => "已暂停收集；连接还在".to_string(),
+        (None, false) => "通过内核的 WebSocket 接口读取".to_string(),
+    };
     let mut content = div().text_sm().font_semibold().child("内核日志").child(
         div()
+            .id("core-log-status")
+            .aria_label("内核日志状态")
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(match (&state.error, state.paused) {
-                (Some(reason), _) => format!("已断开：{reason}"),
-                (None, true) => "已暂停收集；连接还在".to_string(),
-                (None, false) => "通过内核的 WebSocket 接口读取".to_string(),
-            }),
+            .child(status),
     );
 
     if let Some(reason) = &state.error {
@@ -198,13 +201,16 @@ fn core_log(cx: &mut Context<App>) -> Div {
         let family = cx.theme().mono_font_family.clone();
         content = content.child(
             div()
+                .id("core-log-content")
+                .aria_label("内核日志内容")
                 .max_h(px(560.0))
                 .overflow_y_scrollbar()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)
                 .p_2()
-                .children(state.lines.iter().map(|line| {
+                // The newest line is on top, so the log is read from there.
+                .children(state.lines.iter().rev().map(|line| {
                     div()
                         .text_xs()
                         .font_family(family.clone())
@@ -272,13 +278,16 @@ fn log_file_card(file: &logging::LogFile, title: &str, cx: &mut Context<App>) ->
         let family = cx.theme().mono_font_family.clone();
         content = content.child(
             div()
+                .id("program-log-content")
+                .aria_label("程序日志内容")
                 .max_h(px(560.0))
                 .overflow_y_scrollbar()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)
                 .p_2()
-                .children(file.lines.iter().map(|line| {
+                // The newest line is on top, so the log is read from there.
+                .children(file.lines.iter().rev().map(|line| {
                     div()
                         .text_xs()
                         .font_family(family.clone())

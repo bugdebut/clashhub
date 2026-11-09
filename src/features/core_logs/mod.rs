@@ -53,6 +53,101 @@ impl CoreLogLine {
             None => format!("[{}] {}", self.level, self.message),
         }
     }
+
+    /// Whether two lines say the same thing.
+    ///
+    /// The file of the core and the stream of the core say the same line in
+    /// two ways, so this is how a line of the file is recognised in the
+    /// stream.
+    pub fn same_as(&self, other: &CoreLogLine) -> bool {
+        self.time == other.time && self.level == other.level && self.message == other.message
+    }
+}
+
+/// Reads a line of the log file of the core.
+///
+/// The core writes its log in the `key=value` form, e.g.
+/// `time="2026-11-09T13:40:54.893579000+08:00" level=info msg="Start initial provider"`.
+/// The line is read into the same shape the stream delivers, so the two can
+/// be put together.
+pub fn parse_file_line(line: &str) -> Option<CoreLogLine> {
+    let time = value_of(line, "time")?;
+    let level = value_of(line, "level")?;
+    let message = value_of(line, "msg")?;
+    Some(CoreLogLine {
+        time: clock_of(&time),
+        level,
+        message,
+    })
+}
+
+/// The value of a key in a `key=value` line.
+///
+/// The value is either quoted (`key="value"`) or a bare word (`key=value`).
+fn value_of(line: &str, key: &str) -> Option<String> {
+    let start = find_key(line, key)? + key.len() + 1;
+    let rest = &line[start..];
+    let Some(stripped) = rest.strip_prefix('"') else {
+        let end = rest.find(' ').unwrap_or(rest.len());
+        return Some(rest[..end].to_string());
+    };
+    let mut value = String::new();
+    let mut escaped = false;
+    for character in stripped.chars() {
+        if escaped {
+            value.push(character);
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' => escaped = true,
+            '"' => return Some(value),
+            _ => value.push(character),
+        }
+    }
+    None
+}
+
+/// Where a key of a `key=value` line starts.
+///
+/// A key counts only when it stands on its own, so a message that mentions
+/// `level=` does not pass for the level.
+fn find_key(line: &str, key: &str) -> Option<usize> {
+    let needle = format!("{key}=");
+    let mut from = 0;
+    while let Some(at) = line[from..].find(&needle) {
+        let at = from + at;
+        if at == 0 || line.as_bytes()[at - 1] == b' ' {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// The time of day of a timestamp.
+///
+/// The core writes the whole time in its log file but only the time of day in
+/// the stream, so the file is shortened to the same.
+fn clock_of(timestamp: &str) -> Option<String> {
+    let time = timestamp.split('T').nth(1)?;
+    if time.len() < 8 {
+        return None;
+    }
+    Some(time.chars().take(8).collect())
+}
+
+/// The lines of the log file of the core, oldest first.
+///
+/// The core does not send its log to a new subscriber, so the file is the
+/// only place the lines that came before the connection are.
+pub fn history() -> Vec<CoreLogLine> {
+    let file =
+        crate::features::logging::read_log_file(crate::features::core_manager::CORE_LOG_NAME);
+    file.lines
+        .iter()
+        .filter_map(|line| parse_file_line(line))
+        .collect()
 }
 
 /// The shape of the structured format of the core.
@@ -130,6 +225,26 @@ impl CoreLogState {
         }
     }
 
+    /// Puts the lines of the log file in place of the ones that are there.
+    ///
+    /// The file of the core has every line the stream delivered, so it is the
+    /// truth. The lines that came after the file was read are newer than it
+    /// and are kept.
+    pub fn merge_history(&mut self, history: Vec<CoreLogLine>) {
+        let live = std::mem::take(&mut self.lines);
+        let mut merged = history;
+        for line in live {
+            if !merged.iter().any(|old| old.same_as(&line)) {
+                merged.push(line);
+            }
+        }
+        if merged.len() > MAX_LINES {
+            let extra = merged.len() - MAX_LINES;
+            merged.drain(..extra);
+        }
+        self.lines = merged;
+    }
+
     /// Empties the lines.
     pub fn clear(&mut self) {
         self.lines.clear();
@@ -142,6 +257,9 @@ pub enum Event {
     Connected,
     /// A line arrived.
     Line(CoreLogLine),
+    /// The lines of the log file of the core, so the ones that came before the
+    /// connection are there too.
+    History(Vec<CoreLogLine>),
     /// The connection is gone.
     Error(String),
 }
@@ -210,6 +328,13 @@ impl CoreLogReader {
                 if sender.send(Event::Connected).is_err() {
                     return;
                 }
+                // The core does not send its log to a new subscriber, so the
+                // lines that came before the connection are taken from the log
+                // file of the core.
+                let history = history();
+                if !history.is_empty() && sender.send(Event::History(history)).is_err() {
+                    return;
+                }
                 loop {
                     if stop_for_thread.load(Ordering::Relaxed) {
                         return;
@@ -264,7 +389,7 @@ fn wait_before_retry(stop: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_line, CoreLogLine, CoreLogState, MAX_LINES};
+    use super::{parse_file_line, parse_line, CoreLogLine, CoreLogState, MAX_LINES};
 
     #[test]
     fn reads_the_structured_shape() {
@@ -345,5 +470,100 @@ mod tests {
             state.lines.last().unwrap().message,
             (MAX_LINES + 9).to_string()
         );
+    }
+
+    fn file_line(time: &str, level: &str, message: &str) -> String {
+        format!("time=\"{time}\" level={level} msg=\"{message}\"")
+    }
+
+    #[test]
+    fn a_line_of_the_log_file_is_read_into_the_same_shape() {
+        let line = parse_file_line(&file_line(
+            "2026-11-09T13:40:54.893579000+08:00",
+            "info",
+            "Start initial provider",
+        ))
+        .unwrap();
+        assert_eq!(line.time.as_deref(), Some("13:40:54"));
+        assert_eq!(line.level, "info");
+        assert_eq!(line.message, "Start initial provider");
+    }
+
+    #[test]
+    fn a_message_with_quotes_in_it_is_read_as_it_is() {
+        let line = parse_file_line(
+            "time=\"2026-11-09T13:40:54.000000000+08:00\" level=warning msg=\"say \\\"hi\\\" now\"",
+        )
+        .unwrap();
+        assert_eq!(line.message, "say \"hi\" now");
+    }
+
+    #[test]
+    fn a_key_inside_a_message_does_not_pass_for_the_key() {
+        let line = parse_file_line(
+            "time=\"2026-11-09T13:40:54.000000000+08:00\" level=info msg=\"the level=debug of it\"",
+        )
+        .unwrap();
+        assert_eq!(line.level, "info");
+        assert_eq!(line.message, "the level=debug of it");
+    }
+
+    #[test]
+    fn a_line_that_is_not_in_the_form_of_the_core_is_not_read() {
+        assert!(parse_file_line("just some text").is_none());
+    }
+
+    #[test]
+    fn the_history_replaces_the_lines_and_keeps_the_ones_that_are_newer() {
+        let mut state = CoreLogState::default();
+        state.push(CoreLogLine {
+            time: Some("13:40:54".to_string()),
+            level: "info".to_string(),
+            message: "Start initial provider".to_string(),
+        });
+        state.push(CoreLogLine {
+            time: Some("13:40:55".to_string()),
+            level: "info".to_string(),
+            message: "Newest".to_string(),
+        });
+
+        // The file holds the first line and one that is older.
+        let history = vec![
+            CoreLogLine {
+                time: Some("13:40:50".to_string()),
+                level: "info".to_string(),
+                message: "Older".to_string(),
+            },
+            CoreLogLine {
+                time: Some("13:40:54".to_string()),
+                level: "info".to_string(),
+                message: "Start initial provider".to_string(),
+            },
+        ];
+        state.merge_history(history);
+
+        let messages: Vec<&str> = state
+            .lines
+            .iter()
+            .map(|line| line.message.as_str())
+            .collect();
+        assert_eq!(messages, vec!["Older", "Start initial provider", "Newest"]);
+    }
+
+    #[test]
+    fn the_history_does_not_put_the_same_line_in_twice() {
+        let mut state = CoreLogState::default();
+        state.push(CoreLogLine {
+            time: Some("13:40:54".to_string()),
+            level: "info".to_string(),
+            message: "Same".to_string(),
+        });
+        let history = vec![CoreLogLine {
+            time: Some("13:40:54".to_string()),
+            level: "info".to_string(),
+            message: "Same".to_string(),
+        }];
+        state.merge_history(history);
+        assert_eq!(state.lines.len(), 1);
     }
 }

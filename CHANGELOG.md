@@ -12,6 +12,10 @@ trailer.
 - Read the log of the core over its WebSocket interface (`GET /logs`) instead
   of its log file, so the lines arrive while they happen; the collection can be
   paused and resumed, and the connection is made again when the core drops it.
+- Fill the log of the core with the lines that came before the connection, so
+  a restarted core does not leave the page empty: the core does not send its
+  log to a new subscriber, so the lines are taken from its log file.
+- Show the logs the other way round, with the newest line on top.
 - Use `clash.mate` as the User-Agent of a new subscription; it can be changed
   in the add bar and in the edit dialog, and every subscription keeps its own.
 - Let a subscription keep out of the automatic update on its own: the edit
