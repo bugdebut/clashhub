@@ -19,9 +19,9 @@ trailer.
 - Use `clash.mate` as the User-Agent of a new subscription; it can be changed
   in the add bar and in the edit dialog, and every subscription keeps its own.
 - Let a subscription keep out of the automatic update on its own: the edit
-  dialog has an 自动更新 switch, a subscription that has turned it off says
-  不自动更新 on its card, and it is left alone even while the program-wide
-  定期更新订阅 switch is on.
+  dialog has an 自动更新 switch, a subscription that has turned it off shows a
+  crossed out refresh icon after its name on its card, and it is left alone
+  even while the program-wide 定期更新订阅 switch is on.
 - Update the subscriptions that are due on their own, following the program-wide
   定期更新订阅 switch and the update interval; the worker was configured but
   never run before.

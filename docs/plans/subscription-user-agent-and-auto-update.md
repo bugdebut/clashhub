@@ -56,7 +56,7 @@
 - `download::DEFAULT_USER_AGENT` 从 `yanet-clash subscription-manager` 改成 `clash.mate`；`App::add_subscription` 把空白的 User-Agent 归一成默认值，数据库里不留空串。
 - 添加栏加了 User-Agent 输入框，默认填 `clash.mate`。
 - `Subscription` 加 `auto_update: bool`，`SubscriptionSettingsPatch` 加 `auto_update: Option<bool>`；数据库加 `auto_update` 列（`user_version` 10，`DEFAULT 1`），旧订阅升级后默认参与自动更新。
-- 编辑对话框加「自动更新」开关；订阅卡片在关掉时显示「不自动更新」标记。
+- 编辑对话框加「自动更新」开关；订阅卡片在关掉时，名称后面显示一个 `refresh-cw-off` 图标（划掉的刷新），鼠标停上去说明是「不自动更新」。
 - 新增 `src/features/subscription_manager/auto_update.rs`：判定规则是纯函数，带 7 个单元测试。
 - 新增程序级全局 `AutoUpdateState`（`src/app.rs`）：里面放定时器和「上次尝试时间」。
   - **为什么不在 `App` 里**：每开一个窗口就会有一个新的 `App`（`gpui_kit::open_window` 重新构造模型），定时器放在 `App` 里的话，关窗再开窗会有两个定时器同时更新订阅。新窗口建好时建一个新的定时器替换全局里的，替换会丢掉旧的 `Task`，`Task` 一丢就取消，所以任何时候只有一个定时器。
@@ -78,4 +78,8 @@
 ### 测试
 
 `cargo fmt --check` 通过；`cargo check` 通过；`cargo test` 365 通过 0 失败（1 ignored）；`cargo clippy --all-targets --all-features -- -D warnings` 通过。
+
+### 补充（2026-11-09）
+
+卡片上的标记改成图标：订阅名称后面放一个 `refresh-cw-off`（lucide 的划掉刷新），灰显，鼠标停上去有提示「不自动更新」。原来的「不自动更新」文字块去掉了——同一个意思用两处说反而乱。图标元素的 id 带上订阅的 id，否则好几张卡片会撞同一个 id。
 

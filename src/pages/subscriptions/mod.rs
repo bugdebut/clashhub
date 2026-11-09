@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,8 +13,9 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -228,8 +230,9 @@ fn subscription_card(
     let toggle_id = subscription.id.clone();
     let delete_id = subscription.id.clone();
     let enabled = subscription.enabled;
-    // The badge is built before the chain, so the context is not borrowed twice.
-    let badge = (!subscription.auto_update).then(|| auto_update_badge(cx));
+    // The icon is built before the chain, so the context is not borrowed twice.
+    let auto_update_off =
+        (!subscription.auto_update).then(|| auto_update_off_icon(&subscription.id, cx));
 
     div()
         .id(SharedString::from(card_id.clone()))
@@ -305,6 +308,9 @@ fn subscription_card(
                         .truncate()
                         .child(subscription.name.clone()),
                 )
+                // A subscription that keeps out of the automatic update says
+                // so with a crossed out refresh right after its name.
+                .children(auto_update_off)
                 .when(busy, |this| {
                     this.child(Spinner::new().with_size(Size::Small))
                 }),
@@ -330,8 +336,7 @@ fn subscription_card(
                         .child(match subscription.usage.expire {
                             Some(expire) => format!("到期 {}", format_unix_date(expire)),
                             None => "无到期信息".to_string(),
-                        })
-                        .children(badge),
+                        }),
                 )
                 .child(expiry_badge(subscription, now, cx)),
         )
@@ -376,16 +381,22 @@ fn enabled_dot(enabled: bool, cx: &mut Context<App>) -> Div {
 }
 
 /// The mark that says the subscription is left out of the automatic update.
-fn auto_update_badge(cx: &mut Context<App>) -> Div {
+///
+/// It is the crossed out refresh of the program, so the state reads at a
+/// glance; hovering says what it means.
+fn auto_update_off_icon(id: &str, cx: &mut Context<App>) -> impl IntoElement {
+    let color = cx.theme().muted_foreground;
     div()
-        .rounded_full()
-        .px_2()
-        .py_0p5()
-        .text_xs()
-        .font_medium()
-        .bg(cx.theme().muted.opacity(0.18))
-        .text_color(cx.theme().muted_foreground)
-        .child("不自动更新")
+        .id(SharedString::from(format!(
+            "subscription-auto-update-off-{id}"
+        )))
+        .flex_shrink_0()
+        .tooltip(move |window, cx| Tooltip::new("不自动更新").build(window, cx))
+        .child(
+            Icon::new(IconName::RefreshCwOff)
+                .with_size(Size::Small)
+                .text_color(color),
+        )
 }
 
 fn expiry_badge(subscription: &Subscription, now: u64, cx: &mut Context<App>) -> Div {
