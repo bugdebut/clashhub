@@ -86,15 +86,6 @@
       "source": "src/pages/tasks.rs"
     },
     {
-      "id": "page.proxy",
-      "name": "代理",
-      "aliases": [
-        "代理策略",
-        "节点"
-      ],
-      "source": "src/pages/proxy.rs"
-    },
-    {
       "id": "page.subscriptions",
       "name": "订阅",
       "aliases": [
@@ -156,14 +147,6 @@
         "偏好设置"
       ],
       "source": "src/pages/settings/mod.rs"
-    },
-    {
-      "id": "page.rules",
-      "name": "规则配置",
-      "aliases": [
-        "规则设置"
-      ],
-      "source": "src/pages/settings/rules.rs"
     },
     {
       "id": "page.core",

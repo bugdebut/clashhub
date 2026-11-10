@@ -20,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::App;
-use crate::features::subscription_manager::download::DEFAULT_USER_AGENT;
+use crate::features::subscription_manager::download::{is_local, local_url, DEFAULT_USER_AGENT};
 use crate::features::subscription_manager::model::{
     format_bytes, format_relative_time, Subscription, SubscriptionSettingsPatch,
 };
@@ -101,6 +101,7 @@ fn page_header(cx: &mut Context<App>) -> Div {
 struct UrlInputState {
     input: Entity<InputState>,
     user_agent: Entity<InputState>,
+    local: Entity<InputState>,
 }
 
 fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -112,58 +113,148 @@ fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -
             user_agent: cx.new(|cx| {
                 InputState::new(window, cx).default_value(DEFAULT_USER_AGENT.to_string())
             }),
+            local: cx.new(|cx| InputState::new(window, cx).default_value("")),
         },
     );
     let loading = app.subscriptions.loading;
+    // Each button needs the state of its own, so both get a copy of the
+    // entity that holds them.
+    let remote_state = input_state.clone();
+    let local_state = input_state.clone();
 
     div()
         .flex()
-        .items_center()
+        .flex_col()
         .gap_3()
         .px_4()
         .py_3()
         .border_b_1()
         .border_color(cx.theme().border)
+        // The remote subscription: a link and the agent that asks for it.
         .child(
-            Input::new(&input_state.read(cx).input)
-                .aria_label("订阅链接")
-                .w_full(),
-        )
-        .child(
-            Input::new(&input_state.read(cx).user_agent)
-                .aria_label("订阅 User-Agent")
-                .w(px(180.0))
-                .flex_shrink_0(),
-        )
-        .child(
-            Button::new("add-subscription")
-                .primary()
-                .label("添加订阅")
-                .loading(loading)
-                .disabled(loading)
-                .on_click(move |_, window, cx| {
-                    let url = input_state.read(cx).input.read(cx).value().to_string();
-                    if url.trim().is_empty() {
-                        if let Some(app) = app_entity(window, &*cx) {
-                            app.update(cx, |app, _| {
-                                app.subscriptions.add_error = Some("订阅链接不能为空".to_string());
+            div()
+                .flex()
+                .items_end()
+                .gap_3()
+                .child(
+                    labelled_input(
+                        "订阅链接",
+                        Input::new(&input_state.read(cx).input)
+                            .aria_label("订阅链接")
+                            .w_full(),
+                        cx,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(
+                    labelled_input(
+                        "User-Agent",
+                        Input::new(&input_state.read(cx).user_agent)
+                            .aria_label("订阅 User-Agent")
+                            .w_full(),
+                        cx,
+                    )
+                    .w(px(200.0))
+                    .flex_shrink_0(),
+                )
+                .child(
+                    Button::new("add-subscription")
+                        .primary()
+                        .label("添加订阅")
+                        .loading(loading)
+                        .disabled(loading)
+                        .on_click(move |_, window, cx| {
+                            let url = remote_state.read(cx).input.read(cx).value().to_string();
+                            if url.trim().is_empty() {
+                                if let Some(app) = app_entity(window, &*cx) {
+                                    app.update(cx, |app, _| {
+                                        app.subscriptions.add_error =
+                                            Some("订阅链接不能为空".to_string());
+                                    });
+                                }
+                                return;
+                            }
+                            let user_agent = remote_state
+                                .read(cx)
+                                .user_agent
+                                .read(cx)
+                                .value()
+                                .to_string();
+                            remote_state.update(cx, |state, cx| {
+                                state.input.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
                             });
-                        }
-                        return;
-                    }
-                    let user_agent = input_state.read(cx).user_agent.read(cx).value().to_string();
-                    input_state.update(cx, |state, cx| {
-                        state.input.update(cx, |input, cx| {
-                            input.set_value("", window, cx);
-                        });
-                    });
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| {
-                            app.add_subscription(url, Some(user_agent), cx)
-                        });
-                    }
-                }),
+                            if let Some(app) = app_entity(window, &*cx) {
+                                app.update(cx, |app, cx| {
+                                    app.add_subscription(url, Some(user_agent), cx)
+                                });
+                            }
+                        }),
+                ),
         )
+        // A subscription that comes from a file on this computer.
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap_3()
+                .child(
+                    labelled_input(
+                        "本地配置文件",
+                        Input::new(&input_state.read(cx).local)
+                            .aria_label("本地配置文件路径")
+                            .w_full(),
+                        cx,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(
+                    Button::new("add-local-subscription")
+                        .label("添加本地订阅")
+                        .loading(loading)
+                        .disabled(loading)
+                        .on_click(move |_, window, cx| {
+                            let path = local_state.read(cx).local.read(cx).value().to_string();
+                            if path.trim().is_empty() {
+                                if let Some(app) = app_entity(window, &*cx) {
+                                    app.update(cx, |app, _| {
+                                        app.subscriptions.add_error =
+                                            Some("本地配置文件路径不能为空".to_string());
+                                    });
+                                }
+                                return;
+                            }
+                            let url = local_url(path.trim());
+                            local_state.update(cx, |state, cx| {
+                                state.local.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
+                            });
+                            if let Some(app) = app_entity(window, &*cx) {
+                                app.update(cx, |app, cx| app.add_subscription(url, None, cx));
+                            }
+                        }),
+                ),
+        )
+}
+
+/// An input with a label above it.
+fn labelled_input(label: &str, input: impl IntoElement, cx: &Context<App>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_0()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_string()),
+        )
+        .child(input)
 }
 
 fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
@@ -233,6 +324,13 @@ fn subscription_card(
     // The icon is built before the chain, so the context is not borrowed twice.
     let auto_update_off =
         (!subscription.auto_update).then(|| auto_update_off_icon(&subscription.id, cx));
+    // A subscription that comes from a file on this computer says so.
+    let local = is_local(&subscription.url).then(|| {
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child("本地")
+    });
 
     div()
         .id(SharedString::from(card_id.clone()))
@@ -311,6 +409,7 @@ fn subscription_card(
                 // A subscription that keeps out of the automatic update says
                 // so with a crossed out refresh right after its name.
                 .children(auto_update_off)
+                .children(local)
                 .when(busy, |this| {
                     this.child(Spinner::new().with_size(Size::Small))
                 }),

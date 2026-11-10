@@ -7,7 +7,6 @@ pub mod application_settings;
 pub mod core;
 pub mod global_settings;
 mod release_modal;
-pub mod rules;
 mod state;
 
 pub use state::{CoreUpdateState, ReleaseLoadState, SettingsState};

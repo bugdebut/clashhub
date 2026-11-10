@@ -21,13 +21,6 @@ pub fn render(current_page: Page, cx: &mut Context<App>) -> Sidebar<SidebarMenu>
                     cx,
                 ))
                 .child(page_item(
-                    "代理",
-                    Page::Proxy,
-                    IconName::Globe,
-                    current_page,
-                    cx,
-                ))
-                .child(page_item(
                     "订阅",
                     Page::Subscriptions,
                     IconName::Rss,
@@ -66,7 +59,6 @@ pub fn render(current_page: Page, cx: &mut Context<App>) -> Sidebar<SidebarMenu>
                         .click_to_toggle(true)
                         .children([
                             page_item_without_icon("程序配置", Page::Settings, current_page, cx),
-                            page_item_without_icon("规则配置", Page::Rules, current_page, cx),
                             page_item_without_icon("内核管理", Page::Core, current_page, cx),
                             page_item_without_icon("Mihomo 配置", Page::Mihomo, current_page, cx),
                         ]),

@@ -13,8 +13,9 @@
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -230,17 +231,30 @@ pub fn builtin_card(
 
 /// The delay of the card, as coloured text.
 ///
-/// Clicking it runs the speed test for the node it belongs to. While the test
-/// runs it reads "测试中…". Hovering shows which core answered, or why the
+/// Clicking it tests the node it belongs to again: the core is asked for the
+/// delay of that one node, not of the whole subscription. While the test runs
+/// a small spinner says so. Hovering shows which core answered, or why the
 /// test failed.
 fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
-    let (text, color) = delay_text(&delay.latency, delay.testing, cx);
-    let element = div()
-        .id(SharedString::from(format!("{scope}-node-speed-{index}")))
-        .text_sm()
-        .font_semibold()
-        .text_color(color)
-        .child(text);
+    let element = if delay.testing {
+        // The spinner takes the place of the delay, so the card does not
+        // change size while the node is being tested.
+        div()
+            .id(SharedString::from(format!("{scope}-node-speed-{index}")))
+            .flex()
+            .items_center()
+            .justify_end()
+            .w(px(64.))
+            .child(Spinner::new().with_size(Size::Small))
+    } else {
+        let (text, color) = delay_text(&delay.latency, cx);
+        div()
+            .id(SharedString::from(format!("{scope}-node-speed-{index}")))
+            .text_sm()
+            .font_semibold()
+            .text_color(color)
+            .child(text)
+    };
     let provider = delay.provider.clone();
     let node = delay.node.clone();
     let clickable = element.cursor_pointer().on_click(move |_, window, cx| {
@@ -269,10 +283,7 @@ fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>
 }
 
 /// The delay as text and the colour it is shown in.
-fn delay_text(latency: &Latency, testing: bool, cx: &mut Context<App>) -> (String, Hsla) {
-    if testing {
-        return ("测试中…".to_string(), cx.theme().muted_foreground);
-    }
+fn delay_text(latency: &Latency, cx: &mut Context<App>) -> (String, Hsla) {
     match latency {
         Latency::Measured { rtt, .. } => {
             let text = format!("{} ms", rtt.as_millis());

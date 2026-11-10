@@ -1,3 +1,4 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -6,7 +7,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -41,22 +42,14 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
             .banner()
         }))
         .when(missing > 0, |this| {
-            this.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Alert::warning(
-                            SharedString::from("node-missing-from-core"),
-                            format!(
-                                "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
-                            ),
-                        )
-                        .banner(),
-                    )
-                    .child(restart_core_button(app)),
-            )
+            this.child(warning_banner(
+                "node-missing-from-core",
+                format!(
+                    "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
+                ),
+                restart_core_button(app),
+                cx,
+            ))
         })
         .children(app.subscriptions.latency_error.iter().map(|error| {
             Alert::error(SharedString::from("node-latency-error"), error.clone()).banner()
@@ -244,20 +237,12 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
         .flex_col()
         .gap_3()
         .when(app.subscriptions.node_source.core_is_down(), |this| {
-            this.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Alert::warning(
-                            SharedString::from("node-core-down"),
-                            "内核未启动，下面显示的是上次测速的结果。".to_string(),
-                        )
-                        .banner(),
-                    )
-                    .child(start_core_button(cx)),
-            )
+            this.child(warning_banner(
+                "node-core-down",
+                "内核未启动，下面显示的是上次测速的结果。".to_string(),
+                start_core_button(cx),
+                cx,
+            ))
         })
         .child(
             div()
@@ -295,6 +280,37 @@ fn loading_state() -> AnyElement {
                 .header(EmptyHeader::new().title(EmptyTitle::new().child("正在从内核读取节点…"))),
         )
         .into_any_element()
+}
+
+/// A warning banner with an action inside it.
+///
+/// The `Alert` of the component holds a message and nothing else, so a banner
+/// that also carries a button is drawn here. The colours are the ones the
+/// component uses for a warning, so the two look like the same kind of thing.
+fn warning_banner(
+    id: &'static str,
+    message: String,
+    action: impl IntoElement,
+    cx: &mut Context<App>,
+) -> Stateful<Div> {
+    let warning = cx.theme().warning;
+    div()
+        .id(id)
+        .role(Role::Alert)
+        .flex()
+        .items_center()
+        .gap_3()
+        .w_full()
+        .text_sm()
+        .text_color(warning)
+        .bg(warning.mix_oklab(transparent_white(), 0.04))
+        .border_1()
+        .border_color(warning.mix_oklab(transparent_white(), 0.3))
+        .px_4()
+        .py_3()
+        .child(Icon::new(IconName::TriangleAlert))
+        .child(div().flex_1().min_w_0().child(message))
+        .child(action)
 }
 
 /// Shown instead of any node list when the core is stopped. It offers the same

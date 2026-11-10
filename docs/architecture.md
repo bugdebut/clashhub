@@ -12,12 +12,10 @@ main.rs
     │   │   └── pages/mod.rs            Page enum and dispatch
     │   │       ├── pages/dashboard.rs
     │   │       ├── pages/initialization.rs
-    │   │       ├── pages/proxy.rs and other navigation pages
     │   │       ├── pages/subscriptions/mod.rs    Subscription file manager
     │   │       ├── pages/projects.rs and pages/tasks.rs (unlisted legacy pages)
     │   │       ├── pages/settings/mod.rs            Program settings dispatcher
     │   │       ├── pages/settings/application_settings.rs Application YAML settings form
-    │   │       ├── pages/settings/rules.rs          Rule settings
     │   │       ├── pages/settings/core.rs           Core version management
     │   │       ├── pages/settings/global_settings.rs YAML-driven Mihomo form
     │   │       ├── pages/settings/release_modal.rs  Core release picker with Markdown notes
@@ -65,6 +63,7 @@ app.rs ──────────► runtime_config
 - `features/core_ws` owns the WebSocket client. `features/core_logs` and `features/core_stats` read the streams of the core over it, and each of them knows what the messages of its own stream mean. The client does not depend on them, and they do not depend on each other.
 - `features/core_stats` owns the shape of the connections, the traffic and the memory of the core, and the readers that keep them up to date. The pages only present them. The traffic and the memory are read in the background all the time, not when a page is opened, so the samples are already there when the page opens; the reader reads the address of the controller again on every attempt, so it finds the core again after the core has been restarted.
 - `features/core_check` owns the temporary configuration and the `mihomo -t` run. `runtime_config` builds the configuration the change would produce; the check asks the core whether it accepts it (ADR 0024). The exit groups, the policy groups and the routing rules all go through this check before they are saved. It reuses the strategy and parameter types of the exit groups, so both kinds of group behave the same in the core. `pages/policy_groups/` only presents it.
+- A subscription is a link, or a file on this computer. The link of a local subscription starts with `file://`, and `subscription_manager::download` reads that file instead of making a request, so adding, updating and refreshing a local subscription all go through the same code. The subscription database keeps the link as it is, so a local subscription is told apart from a remote one at any time.
 - `runtime.yaml` is a derived file in the application data directory. Deleting it does not affect `settings.yaml`, `application.yaml`, or subscription data.
 - `application.yaml` holds the preferences of the program itself: the colour scheme, the mode, the speed-test settings and the sort order of the node list. The sort is stored as a word (`name-ascending`); the module that owns the sort gives the word its meaning, so the configuration module does not have to know what a node sort is. A word that is not known falls back to the default, because the file can be edited by hand.
 - `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020). It also remembers when the periodic update last ran, because that round is one for the whole set and not one per subscription.

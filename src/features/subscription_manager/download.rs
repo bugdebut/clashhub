@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::blocking::Client;
@@ -13,11 +15,106 @@ const MAX_PROFILE_BYTES: usize = 10 * 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the connection to the subscription host may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The prefix of a link that points at a file on this computer.
+pub const LOCAL_PREFIX: &str = "file://";
+
+/// Whether the link points at a file on this computer.
+pub fn is_local(url: &str) -> bool {
+    url.trim().starts_with(LOCAL_PREFIX)
+}
+
+/// The link of a file on this computer, as a subscription link.
+///
+/// A path that already carries the prefix is left as it is, so a link that
+/// was copied somewhere else still works.
+pub fn local_url(path: &str) -> String {
+    let path = expand_home(path.trim());
+    if path.starts_with(LOCAL_PREFIX) {
+        path
+    } else {
+        format!("{LOCAL_PREFIX}{path}")
+    }
+}
+
+/// The path of the file a local link points at.
+pub fn local_path(url: &str) -> Option<PathBuf> {
+    let path = url.trim().strip_prefix(LOCAL_PREFIX)?;
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(path))
+}
+
+/// A path that starts with `~` points at the home directory.
+fn expand_home(path: &str) -> String {
+    let Some(rest) = path.strip_prefix('~') else {
+        return path.to_string();
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let Some(home) = std::env::var_os("HOME") else {
+        return path.to_string();
+    };
+    let home = PathBuf::from(home);
+    if rest.is_empty() {
+        home.to_string_lossy().into_owned()
+    } else {
+        home.join(rest).to_string_lossy().into_owned()
+    }
+}
+
+/// Reads a subscription from a file on this computer.
+///
+/// The file is read the way a downloaded subscription is: it may be plain YAML
+/// or Base64 YAML, and a file of share links is converted. A local file has no
+/// traffic information, so the usage stays empty.
+fn fetch_local_subscription(path: &Path) -> Result<SubscriptionPayload, String> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("读取本地订阅文件失败（{}）：{error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("本地订阅不是一个文件：{}", path.display()));
+    }
+    if metadata.len() > MAX_PROFILE_BYTES as u64 {
+        return Err("订阅内容超过 10MB 大小限制".to_string());
+    }
+    let bytes = fs::read(path)
+        .map_err(|error| format!("读取本地订阅文件失败（{}）：{error}", path.display()))?;
+    let text = String::from_utf8(bytes).map_err(|_| "订阅内容不是有效 UTF-8 文本".to_string())?;
+    let (profile_text, skipped) = match decode_profile_text(&text) {
+        Ok(profile_text) => (profile_text, 0),
+        Err(yaml_error) => {
+            if !looks_like_share_links(&text) {
+                return Err(yaml_error);
+            }
+            let conversion = convert_share_links(&text)?;
+            (conversion.profile_yaml, conversion.skipped)
+        }
+    };
+    Ok(SubscriptionPayload {
+        skipped,
+        name: local_name(path),
+        usage: SubscriptionUsage::default(),
+        profile_text,
+    })
+}
+
+/// The name of a local subscription: the name of the file without its suffix.
+fn local_name(path: &Path) -> Option<String> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
 
 pub fn fetch_subscription(url: &str, user_agent: &str) -> Result<SubscriptionPayload, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("订阅链接不能为空".to_string());
+    }
+    // A local file is read instead of downloaded, so the same code adds it,
+    // updates it and refreshes it in the periodic update.
+    if let Some(path) = local_path(url) {
+        return fetch_local_subscription(&path);
     }
     let user_agent = if user_agent.trim().is_empty() {
         DEFAULT_USER_AGENT
@@ -81,6 +178,18 @@ pub fn fetch_subscription(url: &str, user_agent: &str) -> Result<SubscriptionPay
 mod tests {
     use super::*;
 
+    /// A mihomo configuration with one node in it.
+    const PROFILE: &str = "proxies:\n  - name: \"香港 01\"\n    type: ss\n    server: example.com\n    port: 443\n    cipher: aes-128-gcm\n    password: secret\n";
+
+    fn temporary_file(name: &str, content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "yanet-clash-local-subscription-{}-{name}",
+            std::process::id()
+        ));
+        fs::write(&path, content).unwrap();
+        path
+    }
+
     #[test]
     fn a_subscription_request_may_take_thirty_seconds() {
         assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(30));
@@ -96,5 +205,61 @@ mod tests {
     #[test]
     fn the_default_user_agent_is_clash_mate() {
         assert_eq!(DEFAULT_USER_AGENT, "clash.mate");
+    }
+
+    #[test]
+    fn a_local_link_is_told_apart_from_a_remote_one() {
+        assert!(is_local("file:///Users/me/config.yaml"));
+        assert!(!is_local("https://example.com/config.yaml"));
+        assert_eq!(
+            local_path("file:///Users/me/config.yaml"),
+            Some(PathBuf::from("/Users/me/config.yaml"))
+        );
+        assert_eq!(local_path("https://example.com/config.yaml"), None);
+    }
+
+    #[test]
+    fn a_local_link_is_built_from_a_path() {
+        assert_eq!(
+            local_url("/Users/me/config.yaml"),
+            "file:///Users/me/config.yaml"
+        );
+        // A link that is already one is left as it is.
+        assert_eq!(
+            local_url("file:///Users/me/config.yaml"),
+            "file:///Users/me/config.yaml"
+        );
+    }
+
+    #[test]
+    fn a_local_subscription_is_read_from_the_file() {
+        let path = temporary_file("read.yaml", PROFILE);
+        let payload = fetch_subscription(&local_url(path.to_str().unwrap()), "ua").unwrap();
+        assert!(payload.profile_text.contains("香港 01"));
+        // The name of the file without its suffix is the name of the
+        // subscription.
+        let expected = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(payload.name.as_deref(), Some(expected.as_str()));
+        // A local file has no traffic information.
+        assert_eq!(payload.usage, SubscriptionUsage::default());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_local_subscription_that_is_not_there_says_so() {
+        let error = fetch_subscription("file:///nowhere/at/all.yaml", "ua").unwrap_err();
+        assert!(error.contains("本地订阅文件"), "{error}");
+    }
+
+    #[test]
+    fn a_local_subscription_that_is_not_a_subscription_is_refused() {
+        let path = temporary_file("broken.yaml", "just: a mapping\n");
+        let error = fetch_subscription(&local_url(path.to_str().unwrap()), "ua").unwrap_err();
+        assert!(error.contains("YAML") || error.contains("节点"), "{error}");
+        let _ = fs::remove_file(path);
     }
 }
