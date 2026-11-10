@@ -101,12 +101,26 @@ impl ApplicationSettings {
         Ok(())
     }
 
+    /// The key of the sort order the node list uses.
+    ///
+    /// The configuration can be edited by hand, so a value that is not text
+    /// or not a known word must not keep the program from starting: the
+    /// default is used instead.
+    pub fn node_sort(cx: &App) -> String {
+        cx.global::<Self>()
+            .text_value_or("node-sort", DEFAULT_NODE_SORT)
+    }
+
+    /// Saves the key of the sort order the node list uses.
+    pub fn set_node_sort(cx: &mut App, key: &str) {
+        Self::set_value(cx, "node-sort", Value::from(key));
+    }
+
     /// The color scheme that is used: the key of one of the schemes the
     /// application offers.
     pub fn theme_value(cx: &App) -> String {
         Self::text_value(cx, "theme")
     }
-
     /// Sets the color scheme by its key.
     pub fn set_theme_value(cx: &mut App, key: &str) {
         if color_schemes::find(key).is_none() {
@@ -399,6 +413,19 @@ impl ApplicationSettings {
             .to_string()
     }
 
+    /// The text of a setting, or the given default when it is not there or is
+    /// not text.
+    ///
+    /// The configuration can be edited by hand, so a setting that is not
+    /// written the way the program writes it must not keep the program from
+    /// starting.
+    fn text_value_or(&self, path: &str, fallback: &str) -> String {
+        value_at(&self.values, path)
+            .and_then(|value| value.as_str())
+            .unwrap_or(fallback)
+            .to_string()
+    }
+
     fn value(&self, path: &str) -> &Value {
         value_at(&self.values, path)
             .unwrap_or_else(|| panic!("unknown application setting: {path}"))
@@ -454,6 +481,13 @@ pub const SPEED_TEST_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 1000..=32767
 
 /// The timeout used when the stored value cannot be used at all.
 pub const DEFAULT_SPEED_TEST_TIMEOUT: u64 = 5000;
+
+/// The sort order of the node list used when the stored one cannot be read.
+///
+/// The key belongs to the node list, so the module that owns the sort gives
+/// the name; this is only the fallback for a configuration that was edited by
+/// hand.
+pub const DEFAULT_NODE_SORT: &str = "name-ascending";
 
 /// The mode that is used for a scheme.
 ///
@@ -752,6 +786,46 @@ mod tests {
             &Value::from("https://www.gstatic.com/generate_204")
         );
         assert_eq!(settings.value("speed-test-timeout"), &Value::from(5000));
+    }
+
+    #[test]
+    fn the_node_sort_defaults_to_the_name_order() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(settings.value("node-sort"), &Value::from(DEFAULT_NODE_SORT));
+        assert_eq!(
+            settings.text_value_or("node-sort", DEFAULT_NODE_SORT),
+            DEFAULT_NODE_SORT
+        );
+    }
+
+    #[test]
+    fn the_node_sort_is_saved_and_read_back() {
+        let path = temporary_settings_path();
+        let mut settings =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set_value_at_path("node-sort", Value::from("latency-ascending"));
+        settings.save_overrides().unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("node-sort: latency-ascending"));
+
+        let loaded =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(
+            loaded.text_value_or("node-sort", DEFAULT_NODE_SORT),
+            "latency-ascending"
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_node_sort_that_is_not_text_falls_back_to_the_default() {
+        let mut settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        settings.set_value_at_path("node-sort", Value::from(7));
+        assert_eq!(
+            settings.text_value_or("node-sort", DEFAULT_NODE_SORT),
+            DEFAULT_NODE_SORT
+        );
     }
 
     #[test]

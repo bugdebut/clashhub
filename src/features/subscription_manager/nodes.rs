@@ -370,6 +370,30 @@ pub enum NodeSort {
     LatencyAscending,
 }
 
+impl NodeSort {
+    /// The key the sort is stored under in the program configuration.
+    pub fn key(&self) -> &'static str {
+        match self {
+            NodeSort::NameAscending => "name-ascending",
+            NodeSort::NameDescending => "name-descending",
+            NodeSort::LatencyAscending => "latency-ascending",
+        }
+    }
+
+    /// The sort of the given key.
+    ///
+    /// A key that is not known gives the default sort: the program
+    /// configuration can be edited by hand, and an unknown word in it must not
+    /// keep the program from starting.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "name-descending" => NodeSort::NameDescending,
+            "latency-ascending" => NodeSort::LatencyAscending,
+            _ => NodeSort::NameAscending,
+        }
+    }
+}
+
 /// Compares two names with numbers read as values, so `香港 2` < `香港 10`.
 ///
 /// Each name is split into runs of digits and runs of other characters. Two digit
@@ -504,6 +528,26 @@ mod tests {
     fn tabs_follow_first_seen_subscription_order() {
         let nodes = [entry("B", "x"), entry("A", "y"), entry("B", "z")];
         assert_eq!(source_subscriptions(&nodes), ["B", "A"]);
+    }
+
+    #[test]
+    fn every_sort_has_a_key_it_comes_back_from() {
+        for sort in [
+            NodeSort::NameAscending,
+            NodeSort::NameDescending,
+            NodeSort::LatencyAscending,
+        ] {
+            assert_eq!(NodeSort::from_key(sort.key()), sort);
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_known_gives_the_default_sort() {
+        assert_eq!(
+            NodeSort::from_key("whatever-the-user-wrote"),
+            NodeSort::NameAscending
+        );
+        assert_eq!(NodeSort::from_key(""), NodeSort::NameAscending);
     }
 
     fn names(nodes: &[NodeEntry], source: Option<&str>, sort: NodeSort) -> Vec<String> {

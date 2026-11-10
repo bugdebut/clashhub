@@ -42,13 +42,20 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         }))
         .when(missing > 0, |this| {
             this.child(
-                Alert::warning(
-                    SharedString::from("node-missing-from-core"),
-                    format!(
-                        "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
-                    ),
-                )
-                .banner(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Alert::warning(
+                            SharedString::from("node-missing-from-core"),
+                            format!(
+                                "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
+                            ),
+                        )
+                        .banner(),
+                    )
+                    .child(restart_core_button(app)),
             )
         })
         .children(app.subscriptions.latency_error.iter().map(|error| {
@@ -301,6 +308,25 @@ fn start_core_button(_cx: &mut Context<App>) -> AnyElement {
         .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(app) = crate::pages::settings::app_entity(window, cx) {
                 app.update(cx, |app, cx| app.start_core(cx));
+            }
+        })
+        .into_any_element()
+}
+
+/// The button that restarts the core, shown next to the warning about nodes
+/// that the core does not know.
+///
+/// The core is restarted because that regenerates the runtime configuration
+/// from the subscriptions, which is what puts the missing nodes into it.
+fn restart_core_button(app: &App) -> AnyElement {
+    Button::new("node-restart-core")
+        .warning()
+        .small()
+        .label("重启内核")
+        .disabled(app.core_run.is_busy())
+        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+            if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                app.update(cx, |app, cx| app.restart_core(cx));
             }
         })
         .into_any_element()

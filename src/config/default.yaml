@@ -9,6 +9,7 @@ application:
   core-auto-start: false # 应用启动时自动启动内核switch
   speed-test-url: https://www.gstatic.com/generate_204 # 节点测速使用的测试 URL（http/https）
   speed-test-timeout: 5000 # 节点测速超时（ms），1000–32767（内核按 int16 解析，超过 32767 会被拒绝）
+  node-sort: name-ascending # 节点列表的排序：name-ascending;name-descending;latency-ascending
   log-rotation: true # 是否自动轮转日志文件switch
   log-rotation-by-date: true # 跨天时轮转日志文件switch
   log-rotation-by-size: true # 日志文件超过大小上限时轮转switch

@@ -258,6 +258,8 @@ pub struct App {
     _latency_task: Option<Task<()>>,
     _node_speed_task: Option<Task<()>>,
     _node_list_task: Option<Task<()>>,
+    /// The task that reads the nodes of the core again after it started.
+    _node_refresh_task: Option<Task<()>>,
     /// The read of the member every group of the core points at.
     _policy_selections_task: Option<Task<()>>,
     /// The read of the CleanIP report.
@@ -367,6 +369,7 @@ impl Default for App {
             _latency_task: None,
             _node_speed_task: None,
             _node_list_task: None,
+            _node_refresh_task: None,
             _policy_selections_task: None,
             _cleanip_task: None,
             _group_check_task: None,
@@ -1503,6 +1506,12 @@ impl App {
                                 }
                                 app._core_process_task = None;
                                 app.start_core_watch(cx);
+                                // The core runs with a new configuration, so
+                                // what it has is read again: the nodes it knows
+                                // are the ones the node page shows. The
+                                // controller needs a moment to listen, so the
+                                // read waits for it.
+                                app.refresh_nodes_when_the_core_is_ready(cx);
                                 cx.notify();
                             })
                             .ok();
@@ -3307,6 +3316,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.subscriptions.node_sort = sort;
+        // The sort is a preference of the program, so it is kept in the
+        // program configuration and is still there the next time it starts.
+        ApplicationSettings::set_node_sort(cx, sort.key());
         cx.notify();
     }
 
@@ -3560,6 +3572,22 @@ impl App {
         self._node_list_task = Some(task);
     }
 
+    /// Reads the nodes of the core again, once the core is ready for it.
+    ///
+    /// The core needs a moment to open its controller after it starts, so the
+    /// read waits for it. Without the wait the read would find no core and
+    /// the page would say the core is not running while it is.
+    fn refresh_nodes_when_the_core_is_ready(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                this.update(&mut cx, |app, cx| app.refresh_nodes(cx)).ok();
+            }
+        });
+        self._node_refresh_task = Some(task);
+    }
+
     /// Stores the core's answer as the node page's list.
     fn apply_core_providers(
         &mut self,
@@ -3711,6 +3739,10 @@ impl Render for App {
 /// and not in one of them.
 pub fn build(cx: &mut Context<App>) -> App {
     let mut app = App::default();
+    // The sort of the node list is a preference of the program, so it comes
+    // back from the program configuration.
+    app.subscriptions.node_sort =
+        subscription_manager::nodes::NodeSort::from_key(&ApplicationSettings::node_sort(cx));
     app.start_initialization(cx);
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
