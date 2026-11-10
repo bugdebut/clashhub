@@ -81,7 +81,7 @@ app.rs ──────────► runtime_config
 - `ui/workspace.rs`: full-size host for the selected page; no padding or page-specific business logic.
 - `pages/mod.rs`: page IDs, titles, and dispatch to page modules.
 - `pages/<page>.rs`: page-level presentation. Grow complex pages into `pages/<page>/mod.rs` plus local components/state/tests.
-- `pages/components/`: components more than one page uses, e.g. the node card the node page and the node group page share.
+- `pages/components/`: components more than one page uses, e.g. the node card the node page and the node group page share, and the shell of the data tables the connections page and the logs page share (`data_table.rs`): the columns, their order and widths, the sort and the filter. The pages' delegates only draw the cells.
 - `pages/policy_groups/`: the 分流策略 page — `groups.rs` (policy groups), `rules.rs` (routing rules), `exits.rs` (exit groups) and `view.rs` (the sankey diagram of the whole policy).
 - `features/<feature>/`: reusable business capabilities/use cases that can be used by multiple pages.
 - `domain/`: stable business types and rules.

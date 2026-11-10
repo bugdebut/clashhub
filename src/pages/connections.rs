@@ -4,25 +4,30 @@
 //! interface `/connections`, every second. The page shows them in a table, the
 //! newest first.
 
+use std::cmp::Ordering;
+
+use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
+use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::{ConnectionsReader, ConnectionsState};
+use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
 
-/// The keys of the columns, in the order they are drawn.
-const COLUMNS: [&str; 8] = [
-    "start",
-    "source",
-    "destination",
-    "host",
-    "kind",
-    "chains",
-    "rule",
-    "traffic",
+/// The columns of the table of the connections: the key, the name and the
+/// width the column starts at.
+const COLUMNS: [(&str, &str, f32); 8] = [
+    ("start", "建立时间", 160.),
+    ("source", "来源", 180.),
+    ("destination", "目标", 200.),
+    ("host", "域名", 200.),
+    ("kind", "协议", 90.),
+    ("chains", "链路", 200.),
+    ("rule", "规则", 200.),
+    ("traffic", "流量", 160.),
 ];
 
 /// Page ID: page.connections
@@ -94,126 +99,87 @@ fn page_header(state: &ConnectionsState, cx: &mut Context<App>) -> Div {
 /// The table only draws the rows that are on the screen, so a core with
 /// hundreds of connections costs the same as one with ten.
 fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -> Div {
-    // The table keeps its own state — the scroll position and the order of the
-    // columns — so it is kept in the window and not made anew every frame.
+    // The table keeps its own state — the scroll position, the order of the
+    // columns and the widths of them — so it is kept in the window and not
+    // made anew every frame.
     let table_state = window.use_keyed_state("connections-table", cx, |window, cx| {
         TableState::new(ConnectionsDelegate::new(), window, cx)
             .sortable(true)
             .row_selectable(true)
             .col_selectable(false)
     });
-
-    // The rows come from the core, so the delegate is given the newest ones.
-    table_state.update(cx, |table, cx| {
-        table
-            .delegate_mut()
-            .set_connections(state.connections.clone());
-        table.refresh(cx);
+    // The controls of the table: the filter, and the memory of the columns.
+    let controls = window.use_keyed_state("connections-controls", cx, |window, cx| {
+        TableControls::new(window, cx, table_state.clone(), "connections", &[])
     });
 
-    div().flex_1().min_h_0().p_4().child(
-        DataTable::new(&table_state)
-            .stripe(true)
-            .bordered(true)
-            .with_size(Size::Small)
-            .accessibility_label("内核的连接"),
-    )
+    // The rows come from the core, so the delegate is given the newest ones.
+    // The table is not refreshed: the columns do not change, and refreshing
+    // them would throw the widths the user dragged out away.
+    table_state.update(cx, |table, cx| {
+        table.delegate_mut().set_connections(&state.connections);
+        cx.notify();
+    });
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .flex_col()
+        .gap_3()
+        .child(controls)
+        .child(
+            DataTable::new(&table_state)
+                .stripe(true)
+                .bordered(true)
+                .with_size(Size::Small)
+                .accessibility_label("内核的连接"),
+        )
 }
 
 /// The data of the table of the connections.
 ///
-/// The delegate holds the connections it shows, so the table can sort them
-/// without touching the state of the program.
+/// The delegate holds the connections it shows, so the table can sort and
+/// filter them without touching the state of the program.
 pub struct ConnectionsDelegate {
-    /// The connections, in the order they are shown.
-    connections: Vec<Connection>,
-    /// The columns of the table.
-    columns: Vec<Column>,
+    /// All the connections the core reported.
+    rows: Vec<Connection>,
+    /// The rows that are shown, in the order they are shown. They are indexes
+    /// into `rows`, so filtering and sorting do not undo each other.
+    visible: Vec<usize>,
+    /// The columns, their order and widths, the sort and the filter.
+    shell: TableShell,
 }
 
 impl ConnectionsDelegate {
-    /// A delegate over the given connections.
+    /// A delegate over no connections.
     pub fn new() -> Self {
+        let mut shell = TableShell::new(columns());
+        // The newest connection is first, so the time starts out descending.
+        shell.sort_by_key("start", ColumnSort::Descending);
         Self {
-            connections: Vec::new(),
-            columns: columns(),
+            rows: Vec::new(),
+            visible: Vec::new(),
+            shell,
         }
     }
 
     /// Puts the given connections in place of the old ones.
     ///
     /// The order of the core is kept: the newest connection is first.
-    pub fn set_connections(&mut self, connections: Vec<Connection>) {
-        if self.connections == connections {
+    pub fn set_connections(&mut self, connections: &[Connection]) {
+        if self.rows == connections {
             return;
         }
-        self.connections = connections;
-    }
-}
-
-/// The columns of the table of the connections.
-fn columns() -> Vec<Column> {
-    vec![
-        Column::new("start", "建立时间")
-            .width(px(160.))
-            .fixed_left()
-            .descending(),
-        Column::new("source", "来源").width(px(180.)),
-        Column::new("destination", "目标").width(px(200.)),
-        Column::new("host", "域名").width(px(200.)),
-        Column::new("kind", "协议").width(px(90.)),
-        Column::new("chains", "链路").width(px(200.)),
-        Column::new("rule", "规则").width(px(200.)),
-        Column::new("traffic", "流量").width(px(160.)).text_right(),
-    ]
-}
-
-impl TableDelegate for ConnectionsDelegate {
-    fn columns_count(&self, _: &gpui_kit::App) -> usize {
-        self.columns.len()
+        self.rows = connections.to_vec();
+        self.rebuild_rows();
     }
 
-    fn rows_count(&self, _: &gpui_kit::App) -> usize {
-        self.connections.len()
-    }
-
-    fn column(&self, col_ix: usize, _: &gpui_kit::App) -> Column {
-        self.columns[col_ix].clone()
-    }
-
-    /// Sorts the connections by the column that was clicked.
-    ///
-    /// The newest connection is first by default, so the column of the time
-    /// starts out descending.
-    fn perform_sort(
-        &mut self,
-        col_ix: usize,
-        sort: ColumnSort,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) {
-        let key = COLUMNS.get(col_ix).copied().unwrap_or_default();
-        match sort {
-            ColumnSort::Default => {
-                self.connections
-                    .sort_by(|left, right| right.start.cmp(&left.start));
-            }
-            ColumnSort::Ascending => sort_by(&mut self.connections, key, true),
-            ColumnSort::Descending => sort_by(&mut self.connections, key, false),
-        }
-    }
-
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let Some(connection) = self.connections.get(row_ix) else {
-            return div().into_any_element();
+    /// The text of a cell.
+    fn cell_text(&self, row_ix: usize, key: &str) -> String {
+        let Some(connection) = self.rows.get(row_ix) else {
+            return String::new();
         };
-        let key = COLUMNS.get(col_ix).copied().unwrap_or_default();
         match key {
             "start" => connection.start.clone(),
             "source" => connection.source.clone(),
@@ -229,29 +195,159 @@ impl TableDelegate for ConnectionsDelegate {
             ),
             _ => String::new(),
         }
-        .into_any_element()
+    }
+
+    /// Whether the connection is kept by the filter.
+    fn keeps(&self, connection: &Connection) -> bool {
+        if self.shell.keyword().is_empty() {
+            return true;
+        }
+        self.shell.matches(&connection.source)
+            || self.shell.matches(&connection.destination)
+            || self.shell.matches(&connection.host)
+            || self.shell.matches(&connection.kind)
+            || self.shell.matches(&connection.chains.join(" → "))
+            || self.shell.matches(&rule_text(connection))
+    }
+}
+
+/// The columns of the table of the connections.
+fn columns() -> Vec<TableColumn> {
+    COLUMNS
+        .iter()
+        .map(|(key, name, width)| {
+            let column = TableColumn::new(key, name, *width);
+            match *key {
+                // The time stays in sight when the table is scrolled sideways.
+                "start" => column.fixed_left(),
+                "traffic" => column.right(),
+                _ => column,
+            }
+        })
+        .collect()
+}
+
+impl ShellDelegate for ConnectionsDelegate {
+    fn shell(&self) -> &TableShell {
+        &self.shell
+    }
+
+    fn shell_mut(&mut self) -> &mut TableShell {
+        &mut self.shell
+    }
+
+    /// Works out which rows are shown, and in which order.
+    ///
+    /// The rows are filtered first and sorted after, so the sort is on the
+    /// rows the table shows and not on all of them.
+    fn rebuild_rows(&mut self) {
+        let visible: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, connection)| self.keeps(connection))
+            .map(|(ix, _)| ix)
+            .collect();
+        self.visible = visible;
+        self.sort_rows();
+    }
+}
+
+impl ConnectionsDelegate {
+    /// Sorts the rows that are shown.
+    fn sort_rows(&mut self) {
+        let Some((key, order)) = self.shell.sort() else {
+            return;
+        };
+        let rows = &self.rows;
+        match order {
+            // The order the core gave the connections in.
+            ColumnSort::Default => self.visible.sort_unstable(),
+            ColumnSort::Ascending => self
+                .visible
+                .sort_by(|left, right| compare(rows, key, *left, *right)),
+            ColumnSort::Descending => self
+                .visible
+                .sort_by(|left, right| compare(rows, key, *right, *left)),
+        }
+    }
+}
+
+impl TableDelegate for ConnectionsDelegate {
+    fn columns_count(&self, _: &gpui_kit::App) -> usize {
+        self.shell.columns_count()
+    }
+
+    fn rows_count(&self, _: &gpui_kit::App) -> usize {
+        self.visible.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &gpui_kit::App) -> gpui_kit::component::table::Column {
+        self.shell.column(col_ix)
+    }
+
+    /// Sorts the connections by the column that was clicked.
+    ///
+    /// The newest connection is first by default, so the column of the time
+    /// starts out descending.
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        self.shell.set_sort(col_ix, sort);
+        self.sort_rows();
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let Some(&row) = self.visible.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let key = self.shell.key_at(col_ix);
+        self.cell_text(row, key).into_any_element()
     }
 
     /// The text a screen reader reads for the cell.
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &gpui_kit::App) -> Option<SharedString> {
-        let connection = self.connections.get(row_ix)?;
-        let key = COLUMNS.get(col_ix).copied().unwrap_or_default();
-        let text = match key {
-            "start" => connection.start.clone(),
-            "source" => connection.source.clone(),
-            "destination" => connection.destination.clone(),
-            "host" => connection.host.clone(),
-            "kind" => connection.kind.clone(),
-            "chains" => connection.chains.join(" → "),
-            "rule" => rule_text(connection),
-            "traffic" => format!(
-                "上传 {}，下载 {}",
-                format_bytes(connection.upload),
-                format_bytes(connection.download)
-            ),
-            _ => String::new(),
-        };
+        let row = *self.visible.get(row_ix)?;
+        let key = self.shell.key_at(col_ix);
+        let text = self.cell_text(row, key);
         (!text.is_empty()).then(|| text.into())
+    }
+
+    /// The width the column needs to show its content whole.
+    ///
+    /// It is what a double-click on the resize handle asks for.
+    fn fit_column(
+        &mut self,
+        col_ix: usize,
+        window: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Option<Pixels> {
+        let key = self.shell.key_at(col_ix);
+        let mut widest = 0.0f32;
+        for &row in &self.visible {
+            let text = self.cell_text(row, key);
+            widest = widest.max(measure_text_width(&text.into(), px(14.), window));
+        }
+        // The header is at least as wide as its name, and a column that can
+        // be sorted holds the arrows of the table as well.
+        let header = self.shell.name_at(col_ix);
+        let mut header_width = measure_text_width(&header.into(), px(14.), window);
+        if self.shell.sortable_at(col_ix) {
+            // The arrows are a 0.75rem icon with 2 px of padding on each side.
+            header_width += 16.;
+        }
+        widest = widest.max(header_width);
+        Some(px(widest))
     }
 }
 
@@ -264,27 +360,24 @@ fn rule_text(connection: &Connection) -> String {
     }
 }
 
-/// Sorts the connections by the given column.
-fn sort_by(connections: &mut [Connection], key: &str, ascending: bool) {
+/// Compares two connections by the given column.
+fn compare(rows: &[Connection], key: &str, left: usize, right: usize) -> Ordering {
+    let (Some(left), Some(right)) = (rows.get(left), rows.get(right)) else {
+        return Ordering::Equal;
+    };
     match key {
-        "start" => connections.sort_by(|left, right| left.start.cmp(&right.start)),
-        "source" => connections.sort_by(|left, right| left.source.cmp(&right.source)),
-        "destination" => {
-            connections.sort_by(|left, right| left.destination.cmp(&right.destination))
-        }
-        "host" => connections.sort_by(|left, right| left.host.cmp(&right.host)),
-        "kind" => connections.sort_by(|left, right| left.kind.cmp(&right.kind)),
-        "chains" => connections.sort_by_key(|connection| connection.chains.join(" ")),
-        "rule" => connections.sort_by(|left, right| left.rule.cmp(&right.rule)),
-        "traffic" => connections.sort_by(|left, right| {
-            left.upload
-                .cmp(&right.upload)
-                .then(left.download.cmp(&right.download))
-        }),
-        _ => return,
-    }
-    if !ascending {
-        connections.reverse();
+        "start" => left.start.cmp(&right.start),
+        "source" => left.source.cmp(&right.source),
+        "destination" => left.destination.cmp(&right.destination),
+        "host" => left.host.cmp(&right.host),
+        "kind" => left.kind.cmp(&right.kind),
+        "chains" => left.chains.join(" ").cmp(&right.chains.join(" ")),
+        "rule" => left.rule.cmp(&right.rule),
+        "traffic" => left
+            .upload
+            .cmp(&right.upload)
+            .then(left.download.cmp(&right.download)),
+        _ => Ordering::Equal,
     }
 }
 
@@ -306,8 +399,11 @@ fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, sort_by, ConnectionsDelegate};
+    use super::{compare, ConnectionsDelegate};
     use crate::features::core_stats::connections::Connection;
+    use crate::pages::components::data_table::ShellDelegate;
+    use gpui_kit::component::table::ColumnSort;
+    use std::cmp::Ordering;
 
     fn connection(start: &str, source: &str, upload: u64) -> Connection {
         Connection {
@@ -322,36 +418,73 @@ mod tests {
     #[test]
     fn the_table_has_a_column_for_every_key() {
         let delegate = ConnectionsDelegate::new();
-        assert_eq!(delegate.columns.len(), super::COLUMNS.len());
+        assert_eq!(delegate.shell().columns_count(), super::COLUMNS.len());
     }
 
     #[test]
     fn the_connections_are_sorted_by_the_given_column() {
-        let mut connections = vec![
+        let rows = vec![
             connection("2026-11-10T09:00:00Z", "10.0.0.3", 30),
             connection("2026-11-10T09:00:00Z", "10.0.0.1", 10),
             connection("2026-11-10T09:00:00Z", "10.0.0.2", 20),
         ];
-        sort_by(&mut connections, "source", true);
-        let sources: Vec<&str> = connections
-            .iter()
-            .map(|connection| connection.source.as_str())
-            .collect();
-        assert_eq!(sources, vec!["10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+        let mut left = 0;
+        let mut right = 1;
+        assert_eq!(
+            compare(&rows, "source", left, right),
+            Ordering::Greater,
+            "10.0.0.3 comes after 10.0.0.1"
+        );
+        left = 1;
+        right = 0;
+        assert_eq!(compare(&rows, "source", left, right), Ordering::Less);
+    }
 
-        sort_by(&mut connections, "source", false);
-        let sources: Vec<&str> = connections
-            .iter()
-            .map(|connection| connection.source.as_str())
-            .collect();
-        assert_eq!(sources, vec!["10.0.0.3", "10.0.0.2", "10.0.0.1"]);
+    #[test]
+    fn the_filter_keeps_the_rows_that_hold_the_keyword() {
+        let mut delegate = ConnectionsDelegate::new();
+        delegate.set_connections(&[
+            connection("2026-11-10T09:00:00Z", "10.0.0.1", 10),
+            connection("2026-11-10T09:00:01Z", "10.0.0.2", 20),
+        ]);
+        assert_eq!(delegate.visible.len(), 2);
+
+        delegate.shell_mut().set_keyword("10.0.0.2");
+        delegate.rebuild_rows();
+        assert_eq!(delegate.visible.len(), 1);
+        assert_eq!(delegate.visible.first(), Some(&1));
+
+        delegate.shell_mut().set_keyword("");
+        delegate.rebuild_rows();
+        assert_eq!(delegate.visible.len(), 2);
+    }
+
+    #[test]
+    fn the_sort_is_on_the_rows_the_table_shows() {
+        let mut delegate = ConnectionsDelegate::new();
+        delegate.set_connections(&[
+            connection("2026-11-10T09:00:02Z", "10.0.0.3", 30),
+            connection("2026-11-10T09:00:01Z", "10.0.0.2", 20),
+            connection("2026-11-10T09:00:00Z", "10.0.0.1", 10),
+        ]);
+        // The newest connection is first to begin with.
+        assert_eq!(delegate.visible, vec![0, 1, 2]);
+
+        delegate.shell_mut().set_sort(0, ColumnSort::Ascending);
+        delegate.rebuild_rows();
+        assert_eq!(delegate.visible, vec![2, 1, 0]);
+
+        // The filter and the sort do not undo each other.
+        delegate.shell_mut().set_keyword("10.0.0.1");
+        delegate.rebuild_rows();
+        assert_eq!(delegate.visible, vec![2]);
     }
 
     #[test]
     fn the_bytes_are_shown_with_a_unit() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(super::format_bytes(0), "0 B");
+        assert_eq!(super::format_bytes(512), "512 B");
+        assert_eq!(super::format_bytes(2048), "2.0 KB");
+        assert_eq!(super::format_bytes(5 * 1024 * 1024), "5.0 MB");
     }
 }
