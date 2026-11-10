@@ -1533,9 +1533,9 @@ impl App {
             // The overview shows the report of the address the machine goes
             // out by.
             self.refresh_cleanip(cx);
-            // The overview also shows the traffic and the memory of the core,
-            // which arrive over the WebSocket interface of the core.
-            self.start_core_stats(cx);
+            // The traffic and the memory of the core are read in the background
+            // all the time, so there is nothing to start here: the samples are
+            // already there when the page opens.
         }
         if page == Page::Connections {
             // The connections of the core arrive over its WebSocket

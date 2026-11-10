@@ -174,20 +174,25 @@ impl ConnectionsReader {
         let stop_for_thread = Arc::clone(&stop);
 
         std::thread::spawn(move || {
-            let controller = match crate::features::mihomo_controller::read_controller(&config_path)
-            {
-                Ok(controller) => controller,
-                Err(reason) => {
-                    let _ = sender.send(ConnectionEvent::Error(reason));
-                    return;
-                }
-            };
             // The core drops the connection when it reloads its configuration,
             // so the reader connects again and again until it is told to stop.
+            // The address of the controller is read again every time, because
+            // the core can be restarted and listen somewhere else than before.
             loop {
                 if stop_for_thread.load(Ordering::Relaxed) {
                     return;
                 }
+                let controller =
+                    match crate::features::mihomo_controller::read_controller(&config_path) {
+                        Ok(controller) => controller,
+                        Err(reason) => {
+                            let _ = sender.send(ConnectionEvent::Error(reason));
+                            if wait_before_retry(&stop_for_thread) {
+                                return;
+                            }
+                            continue;
+                        }
+                    };
                 let mut socket = match ws::connect(&controller, CONNECTIONS_PATH) {
                     Ok(socket) => socket,
                     Err(reason) => {
@@ -283,18 +288,24 @@ impl StatsReader {
             let stop = Arc::clone(&stop);
             let config_path = config_path.clone();
             std::thread::spawn(move || {
-                let controller =
-                    match crate::features::mihomo_controller::read_controller(&config_path) {
-                        Ok(controller) => controller,
-                        Err(reason) => {
-                            let _ = sender.send(StatsEvent::Error(reason));
-                            return;
-                        }
-                    };
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
+                    // The address of the controller is read again every time:
+                    // the core can be restarted, and it may listen somewhere
+                    // else than before.
+                    let controller =
+                        match crate::features::mihomo_controller::read_controller(&config_path) {
+                            Ok(controller) => controller,
+                            Err(reason) => {
+                                let _ = sender.send(StatsEvent::Error(reason));
+                                if wait_before_retry(&stop) {
+                                    return;
+                                }
+                                continue;
+                            }
+                        };
                     let mut socket = match ws::connect(&controller, path) {
                         Ok(socket) => socket,
                         Err(reason) => {

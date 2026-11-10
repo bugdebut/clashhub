@@ -91,7 +91,7 @@ impl Page {
 /// out of `ui/shell.rs` and `ui/workspace.rs`.
 pub fn render(page: Page, app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     match page {
-        Page::Dashboard => dashboard::render(app, cx),
+        Page::Dashboard => dashboard::render(app, window, cx),
         Page::Initialization => initialization::render(app, cx),
         Page::Proxy => proxy::render(cx),
         Page::Subscriptions => subscriptions::render(app, window, cx),

@@ -3,11 +3,12 @@
 //! The core pushes a sample of the traffic and of the memory every second;
 //! the charts draw them.
 
-use gpui_kit::component::chart::AreaChart;
+use gpui_kit::component::chart::{AreaChart, LineChart};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::features::core_stats::traffic::{Memory, Traffic};
+use crate::features::core_stats::StatsState;
 
 /// One point of the traffic chart: the rates of the moment.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,32 +53,42 @@ pub fn memory_points(samples: &[Memory]) -> Vec<MemoryPoint> {
         .collect()
 }
 
-/// The time of a sample as the axis shows it: the hour, the minute and the
-/// second.
-fn time_label(time: u64) -> String {
-    let moment = crate::features::logging::datetime::from_unix_seconds(time as i64);
-    format!(
-        "{:02}:{:02}:{:02}",
-        moment.hour, moment.minute, moment.second
-    )
+/// The color of the upload line of the traffic chart.
+///
+/// The chart colors of the theme are all shades of blue, so the upload and the
+/// download would be hard to tell apart. The upload takes the warning colour
+/// and the download the success colour, so the two lines read at a glance.
+pub fn upload_color(cx: &gpui_kit::App) -> Hsla {
+    cx.theme().warning
 }
 
-/// The chart of the traffic of the core.
+/// The color of the download line of the traffic chart.
+pub fn download_color(cx: &gpui_kit::App) -> Hsla {
+    cx.theme().success
+}
+
+/// The line of the traffic of the core.
 ///
 /// The upload and the download are two lines of the same chart, so they can be
-/// compared at a glance.
+/// compared at a glance. The chart is an area chart with a transparent fill,
+/// which leaves only the two lines; the component draws one line per series on
+/// one pair of axes, and a line chart of its own draws only one series.
 pub fn traffic_chart(points: Vec<TrafficPoint>, cx: &mut gpui_kit::App) -> impl IntoElement {
-    let up_color = cx.theme().chart_2;
-    let down_color = cx.theme().chart_3;
-    div().h(px(180.)).w_full().child(
+    let up_color = upload_color(cx);
+    let down_color = download_color(cx);
+    // The area under the line is not filled, so only the two lines show.
+    let no_fill = cx.theme().chart_2.opacity(0.);
+    div().size_full().child(
         AreaChart::new(points)
             .id("dashboard-traffic-chart")
             .x(|point| time_label(point.time))
             .y(|point| point.up as f64)
-            .y(|point| point.down as f64)
             .stroke(up_color)
-            .stroke(down_color)
+            .fill(no_fill)
             .name("上传")
+            .y(|point| point.down as f64)
+            .stroke(down_color)
+            .fill(no_fill)
             .name("下载")
             .linear()
             .y_axis(true)
@@ -100,8 +111,8 @@ pub fn traffic_chart(points: Vec<TrafficPoint>, cx: &mut gpui_kit::App) -> impl 
 /// The chart of the memory the core takes.
 pub fn memory_chart(points: Vec<MemoryPoint>, cx: &mut gpui_kit::App) -> impl IntoElement {
     let color = cx.theme().chart_4;
-    div().h(px(180.)).w_full().child(
-        AreaChart::new(points)
+    div().size_full().child(
+        LineChart::new(points)
             .id("dashboard-memory-chart")
             .x(|point| time_label(point.time))
             .y(|point| point.inuse as f64)
@@ -110,13 +121,77 @@ pub fn memory_chart(points: Vec<MemoryPoint>, cx: &mut gpui_kit::App) -> impl In
             .linear()
             .y_axis(true)
             .grid(true)
-            // Only a few labels on the time axis, so they do not run into
-            // each other.
             .x_tick_count(5)
             .y_tick_format(format_bytes)
-            .tooltip_value(|point, _, value| {
-                format!("{value} ({})", format_bytes(point.inuse as f64)).into()
+            .tooltip_value(|point, value| {
+                format!(
+                    "{} ({})",
+                    format_bytes(value),
+                    format_bytes(point.inuse as f64)
+                )
+                .into()
             }),
+    )
+}
+
+/// What the traffic card says under its title.
+///
+/// When the core cannot be reached, that is what the card says: the reason is
+/// more useful than an empty chart.
+pub fn traffic_text(state: &StatsState) -> String {
+    if let Some(error) = state.error.as_deref() {
+        return format!("已断开：{error}");
+    }
+    match state.traffic.last() {
+        Some(traffic) => format!(
+            "上传 {}/s · 下载 {}/s",
+            format_bytes(traffic.up as f64),
+            format_bytes(traffic.down as f64)
+        ),
+        None => "还没有连上内核。".to_string(),
+    }
+}
+
+/// The legend of the traffic chart: a dot of the colour of each line and its
+/// name, so the two lines can be told apart.
+pub fn traffic_legend(cx: &gpui_kit::App) -> impl IntoElement {
+    let mut row = div().flex().items_center().gap_3().flex_shrink_0();
+    for (label, color) in [("上传", upload_color(cx)), ("下载", download_color(cx))] {
+        row = row.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().size(px(8.)).rounded_full().bg(color))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                ),
+        );
+    }
+    row
+}
+
+/// What the memory card says under its title.
+pub fn memory_text(state: &StatsState) -> String {
+    if let Some(error) = state.error.as_deref() {
+        return format!("已断开：{error}");
+    }
+    match state.memory.last() {
+        Some(memory) => format!("内核占用 {}", format_bytes(memory.inuse as f64)),
+        None => "还没有连上内核。".to_string(),
+    }
+}
+
+/// The time of a sample as the axis shows it: the hour, the minute and the
+/// second.
+fn time_label(time: u64) -> String {
+    let moment = crate::features::logging::datetime::from_unix_seconds(time as i64);
+    format!(
+        "{:02}:{:02}:{:02}",
+        moment.hour, moment.minute, moment.second
     )
 }
 
@@ -143,8 +218,9 @@ pub fn format_bytes(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, memory_points, traffic_points};
+    use super::{format_bytes, memory_points, memory_text, traffic_points, traffic_text};
     use crate::features::core_stats::traffic::{Memory, Traffic};
+    use crate::features::core_stats::StatsState;
 
     #[test]
     fn the_samples_become_the_points_of_the_charts() {
@@ -179,5 +255,35 @@ mod tests {
         assert_eq!(format_bytes(512.0), "512 B");
         assert_eq!(format_bytes(2048.0), "2.0 KB");
         assert_eq!(format_bytes(5.0 * 1024.0 * 1024.0), "5.0 MB");
+    }
+
+    #[test]
+    fn the_card_says_the_rates_of_the_last_sample() {
+        let mut state = StatsState::default();
+        assert_eq!(traffic_text(&state), "还没有连上内核。");
+        assert_eq!(memory_text(&state), "还没有连上内核。");
+
+        state.push_traffic(Traffic {
+            up: 1024,
+            down: 2048,
+            ..Default::default()
+        });
+        assert_eq!(traffic_text(&state), "上传 1.0 KB/s · 下载 2.0 KB/s");
+
+        state.push_memory(Memory {
+            inuse: 4096,
+            ..Default::default()
+        });
+        assert_eq!(memory_text(&state), "内核占用 4.0 KB");
+    }
+
+    #[test]
+    fn the_card_says_why_the_core_is_not_there() {
+        let state = StatsState {
+            error: Some("连不上".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(traffic_text(&state), "已断开：连不上");
+        assert_eq!(memory_text(&state), "已断开：连不上");
     }
 }

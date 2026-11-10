@@ -17,7 +17,7 @@
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
 | GPUI Kit | 已采用 | 以 `Cargo.toml` 的版本约束为准；升级前核对变更 | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
-| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.8.1），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
+| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.9.1），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
 | serde / serde_json | 已采用 | 精确版本见 `Cargo.toml` | GitHub Release API JSON 解析 | `src/features/core_manager/`、`src/domain/` | https://serde.rs/ |
@@ -25,7 +25,7 @@
 | zip | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo Windows `.zip` 包 | `src/features/core_manager/` | https://docs.rs/zip/ |
 | rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
 | base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置 | 仅 `src/features/subscription_manager/` | https://docs.rs/base64/ |
-| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.8.1`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
+| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.9.1`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
 | tree-sitter 与 tree-sitter-yaml | 已采用（经 gpui-component 特性引入） | `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`（gpui-component 的 tree-sitter 特性依赖）；以 lockfile 为准 | 增量语法解析，驱动 YAML 高亮与折叠区间 | 仅经 gpui-component 间接使用，项目代码不直接调用 tree-sitter API | https://tree-sitter.github.io/tree-sitter/ |
 | objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData` | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
 | tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |

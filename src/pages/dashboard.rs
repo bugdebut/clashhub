@@ -1,7 +1,13 @@
+//! The overview of the program.
+//!
+//! The page is a grid of three cards: the report of the address the machine
+//! goes out by, the memory the core takes, and the traffic of the core. The
+//! grid is the one of GPUI Kit, so the cards can be dragged and resized.
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _};
+use gpui_kit::component::grid_layout::{grid_layout, GridArea, GridItem, GridLayoutState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,10 +19,39 @@ use crate::features::core_stats::StatsReader;
 use crate::pages::components::core_charts;
 use crate::pages::settings::app_entity;
 
+/// The id of the card with the report of the address.
+const REPORT_ITEM: &str = "report";
+/// The id of the card with the traffic of the core.
+const TRAFFIC_ITEM: &str = "traffic";
+/// The id of the card with the memory of the core.
+const MEMORY_ITEM: &str = "memory";
+
 /// Page ID: page.dashboard
 /// Aliases: 概览页, 首页, 仪表盘
-pub fn render(app: &App, cx: &mut Context<App>) -> Div {
-    // The content can be longer than the window, so the frame scrolls.
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    // The grid keeps its own state — where the cards sit — so it is kept in the
+    // window and not made anew every frame.
+    let grid = window.use_keyed_state("dashboard-grid", cx, |_, cx| {
+        GridLayoutState::new(cx).default_areas([
+            // The report is tall and narrow; the two charts sit beside it.
+            GridArea::new(REPORT_ITEM)
+                .col(0)
+                .row(0)
+                .col_span(4)
+                .row_span(6),
+            GridArea::new(TRAFFIC_ITEM)
+                .col(4)
+                .row(0)
+                .col_span(8)
+                .row_span(3),
+            GridArea::new(MEMORY_ITEM)
+                .col(4)
+                .row(3)
+                .col_span(8)
+                .row_span(3),
+        ])
+    });
+
     div().size_full().child(
         div()
             .size_full()
@@ -30,109 +65,139 @@ pub fn render(app: &App, cx: &mut Context<App>) -> Div {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("查看项目状态、最近活动和当前工作流。"),
+                    .child("内核的连接、流量与内存，以及本机的出口地址。"),
             )
-            .child(core_stats_card(cx))
-            .child(info_card(
-                "Agent 工作流",
-                "规划 → 设计 → 编码 → 测试 → 文档",
-                cx,
-            ))
-            .child(info_card(
-                "模块导航",
-                "侧边栏、工作区和各业务页面分别维护。",
-                cx,
-            ))
-            .child(report_card(app, cx))
+            .child(
+                grid_layout("dashboard-grid", &grid, cx)
+                    .row_height(rems(6.))
+                    .item(
+                        GridItem::new(REPORT_ITEM)
+                            .rounded(cx.theme().radius_lg)
+                            .child(report_card(app, cx)),
+                    )
+                    .item(
+                        GridItem::new(TRAFFIC_ITEM)
+                            .rounded(cx.theme().radius_lg)
+                            .child(traffic_card(cx)),
+                    )
+                    .item(
+                        GridItem::new(MEMORY_ITEM)
+                            .rounded(cx.theme().radius_lg)
+                            .child(memory_card(cx)),
+                    ),
+            )
             .into_any_element(),
     )
 }
 
-/// The card with the traffic and the memory of the core.
+/// The card with the traffic of the core.
 ///
-/// The numbers come from the core over its WebSocket interface, one sample a
-/// second; the charts draw the samples that came in.
-fn core_stats_card(cx: &mut Context<App>) -> GroupBox {
-    // The state is taken out of the global, so the context can be used again
-    // while the charts are drawn.
+/// The card fills the cell of the grid it sits in, so the chart takes the room
+/// that is left under the title. The chart draws itself in that room, so it
+/// follows the cell when the user resizes it.
+fn traffic_card(cx: &mut Context<App>) -> impl IntoElement {
     let state = cx.default_global::<StatsReader>().state.clone();
+    let points = core_charts::traffic_points(&state.traffic);
 
-    let traffic = core_charts::traffic_points(&state.traffic);
-    let memory = core_charts::memory_points(&state.memory);
+    let title = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().font_semibold().child("流量信息"))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .id("core-traffic-status")
+                        .aria_label("内核流量状态")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(core_charts::traffic_text(&state)),
+                )
+                .child(core_charts::traffic_legend(cx)),
+        );
 
-    let status = match (&state.error, state.running) {
-        (Some(reason), _) => format!("已断开：{reason}"),
-        (None, true) => "通过内核的 WebSocket 接口读取".to_string(),
-        (None, false) => "还没有连上内核".to_string(),
-    };
+    chart_card(title, core_charts::traffic_chart(points, cx), cx)
+}
 
-    let rates = match (state.traffic.last(), state.memory.last()) {
-        (Some(traffic), Some(memory)) => format!(
-            "上传 {}/s · 下载 {}/s · 内存 {}",
-            core_charts::format_bytes(traffic.up as f64),
-            core_charts::format_bytes(traffic.down as f64),
-            core_charts::format_bytes(memory.inuse as f64),
-        ),
-        _ => "还没有数据。".to_string(),
-    };
+/// The card with the memory the core takes.
+///
+/// The card fills the cell of the grid it sits in, so the chart takes the room
+/// that is left under the title.
+fn memory_card(cx: &mut Context<App>) -> impl IntoElement {
+    let state = cx.default_global::<StatsReader>().state.clone();
+    let points = core_charts::memory_points(&state.memory);
 
     let title = div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().font_semibold().child("内核的流量与内存"))
+        .child(div().text_sm().font_semibold().child("内存占用"))
         .child(
             div()
-                .id("core-stats-status")
-                .aria_label("内核流量与内存状态")
+                .id("core-memory-status")
+                .aria_label("内核内存状态")
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(status),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(rates),
+                .child(core_charts::memory_text(&state)),
         );
 
-    let content = div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().font_semibold().child("流量（每秒）"))
-                .child(core_charts::traffic_chart(traffic, cx)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().font_semibold().child("内存占用"))
-                .child(core_charts::memory_chart(memory, cx)),
-        );
-
-    GroupBox::new()
-        .with_variant(GroupBoxVariant::Fill)
-        .title(title)
-        .child(content)
+    chart_card(title, core_charts::memory_chart(points, cx), cx)
 }
 
-fn info_card(title: &'static str, body: &'static str, cx: &mut Context<App>) -> GroupBox {
-    GroupBox::new()
-        .with_variant(GroupBoxVariant::Fill)
-        .title(title)
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(body),
-        )
+/// A card of the grid that holds a chart.
+///
+/// The card is a column that fills the cell of the grid: the title sits at the
+/// top, and the chart takes the room that is left. The chart draws itself in
+/// the room it is given, so it follows the cell when the user resizes it.
+fn chart_card(
+    title: impl IntoElement,
+    chart: impl IntoElement,
+    cx: &mut Context<App>,
+) -> impl IntoElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .overflow_hidden()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .p_4()
+        .child(title)
+        .child(div().flex_1().min_h_0().child(chart))
+}
+
+/// A card of the grid that holds text.
+///
+/// The card fills the cell of the grid, and the text scrolls in it when it is
+/// longer than the cell.
+fn text_card(
+    title: impl IntoElement,
+    text: impl IntoElement,
+    cx: &mut Context<App>,
+) -> impl IntoElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .overflow_hidden()
+        .rounded(cx.theme().radius_lg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .p_4()
+        .child(title)
+        .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(text))
 }
 
 /// The card of the CleanIP report: the address the machine goes out by, the
@@ -140,7 +205,7 @@ fn info_card(title: &'static str, body: &'static str, cx: &mut Context<App>) -> 
 ///
 /// The report is drawn compactly: one line for the address, and one line for
 /// every section of it. The values are coloured by how good they are.
-fn report_card(app: &App, cx: &mut Context<App>) -> GroupBox {
+fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
     let state = app.cleanip.clone();
     let title = div()
         .flex()
@@ -184,10 +249,8 @@ fn report_card(app: &App, cx: &mut Context<App>) -> GroupBox {
             .into_any_element(),
     };
 
-    GroupBox::new()
-        .with_variant(GroupBoxVariant::Fill)
-        .title(title)
-        .child(content)
+    // The report is longer than the cell, so it scrolls in it.
+    text_card(title, content, cx)
 }
 
 /// The link to the site of the report, with the icon of the site.
@@ -356,9 +419,6 @@ fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) ->
 }
 
 /// The colour of a value of the report.
-///
-/// A number is coloured like a score; a word says how good the thing is, so
-/// the word decides the colour.
 fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
     let text = value.trim();
     if let Ok(number) = text.parse::<u32>() {
@@ -380,9 +440,11 @@ fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
         // Nothing was found: that is good news.
         "未检出" | "未命中" => Some(cx.theme().success),
         "未测" | "—" => Some(cx.theme().muted_foreground),
-        // How well the address fits the scene.
+        // Not suitable.
         "不宜" => Some(cx.theme().danger),
+        // Use with care.
         "谨慎" => Some(cx.theme().warning),
+        // Fine.
         "可试" | "适合" => Some(cx.theme().success),
         _ => None,
     }

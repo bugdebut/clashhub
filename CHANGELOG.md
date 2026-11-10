@@ -6,6 +6,16 @@ trailer.
 
 ## Unreleased
 
+- Lay the overview page out as a grid: the IP report, the traffic and the
+  memory are three cards of a GPUI Kit `GridLayout`, so they can be dragged and
+  resized. The 「Agent 工作流」and 「模块导航」cards are gone.
+- Draw the traffic of the core as a line plot with two lines on one pair of
+  axes, the upload rate and the download rate, with a legend that names them.
+- Read the traffic and the memory of the core in the background all the time
+  instead of when the overview page is opened, so the samples are already there
+  when the page opens and the curve is not cut off when the page is left and
+  opened again. The reader reads the address of the controller again on every
+  attempt, so it finds the core again after it has been restarted.
 - Say the unit of the traffic and the memory charts: the traffic is a rate per
   second, so the numbers carry `/s`, and the time axis of both charts labels
   only a few moments, so the labels of two minutes of samples do not run into
