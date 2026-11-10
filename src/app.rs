@@ -83,17 +83,11 @@ fn now_seconds() -> u64 {
 /// from the one before, and only one of them runs it.
 #[derive(Default)]
 struct AutoUpdateState {
-    /// The task that watches for the subscriptions that are due.
+    /// The task that watches for the rounds that are due.
     ///
     /// Replacing it cancels the task before it, so there is only ever one
-    /// watch.
+    /// watch, however many windows the program has had.
     task: Option<Task<()>>,
-    /// When each subscription was last tried, by id.
-    ///
-    /// Only in memory: it keeps a subscription whose update failed from being
-    /// tried again on every check. The time of the last successful update
-    /// counts as well, so it only outlives a restart by one check.
-    attempts: HashMap<String, u64>,
 }
 
 impl Global for AutoUpdateState {}
@@ -254,6 +248,11 @@ pub struct App {
     _core_update_task: Option<Task<()>>,
     _core_update_check_task: Option<Task<()>>,
     _subscription_task: Option<Task<()>>,
+    /// The task of the round of the automatic update that is running.
+    ///
+    /// It has a slot of its own, so a manual update of one subscription does
+    /// not cancel the round that is running.
+    _subscription_round_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     _latency_task: Option<Task<()>>,
@@ -362,6 +361,7 @@ impl Default for App {
             _core_update_task: None,
             _core_update_check_task: None,
             _subscription_task: None,
+            _subscription_round_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _latency_task: None,
@@ -1120,7 +1120,7 @@ impl App {
         self._subscription_task = Some(task);
     }
 
-    /// Watches for the subscriptions that are due for an automatic update.
+    /// Watches for the rounds of the automatic update that are due.
     ///
     /// The program-wide switch says whether subscriptions are updated at all;
     /// every subscription has a switch of its own that says whether it takes
@@ -1151,28 +1151,176 @@ impl App {
         cx.default_global::<AutoUpdateState>().task = Some(task);
     }
 
-    /// Updates the subscriptions that are due for an automatic update.
+    /// Runs the round of the automatic update, if one is due.
+    ///
+    /// The round is one for the whole set: every subscription that takes part
+    /// is downloaded at the same time, and the runtime configuration is written
+    /// once, when they are all done.
     fn update_due_subscriptions(&mut self, cx: &mut Context<Self>) {
         let program_wide = ApplicationSettings::subscription_auto_update(cx);
         let interval = auto_update_interval(ApplicationSettings::subscription_update_interval(cx));
         let now = now_seconds();
-        let attempts = cx.default_global::<AutoUpdateState>().attempts.clone();
-        let due = auto_update::due_subscription_ids(
-            program_wide,
-            &self.subscriptions.items,
-            &attempts,
-            now,
-            interval,
-        );
-        for id in due {
-            // The attempt is remembered before the update starts, so a
-            // subscription whose update fails waits for another interval
-            // instead of being tried on every check.
-            cx.default_global::<AutoUpdateState>()
-                .attempts
-                .insert(id.clone(), now);
-            self.update_subscription(id, cx);
+
+        let Some(store) = self.subscription_store.clone() else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let last_ran_at = match store.last_auto_update_round() {
+            Ok(last_ran_at) => last_ran_at,
+            Err(error) => {
+                crate::features::logging::error(
+                    "subscription",
+                    &format!("读取定期更新时间失败：{error}"),
+                );
+                return;
+            }
+        };
+        if !auto_update::round_due(program_wide, last_ran_at, now, interval) {
+            return;
         }
+        let members = auto_update::round_members(program_wide, &self.subscriptions.items);
+        if members.is_empty() {
+            return;
+        }
+
+        // The time of the round is remembered before it starts, so a slow round
+        // does not make the next one run on top of it, and a round that fails
+        // waits for another interval instead of being tried on every check.
+        // Without the time there is no clock, so the round is not run at all:
+        // it would be run again on every check.
+        if let Err(error) = store.record_auto_update_round(now) {
+            crate::features::logging::error(
+                "subscription",
+                &format!("记录定期更新时间失败：{error}"),
+            );
+            return;
+        }
+        crate::features::logging::info(
+            "subscription",
+            &format!("开始定期更新，共 {} 个订阅", members.len()),
+        );
+        self.update_subscriptions_in_round(members, cx);
+    }
+
+    /// Downloads the subscriptions of one round at the same time.
+    ///
+    /// Every subscription is fetched on a thread of its own, so one slow server
+    /// does not hold up the others. When they are all done, the list is
+    /// refreshed and the runtime configuration is written once for the whole
+    /// round.
+    fn update_subscriptions_in_round(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(store) = self.subscription_store.clone() else {
+            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        // The subscriptions that were removed in the meantime are left out.
+        let targets: Vec<Subscription> = ids
+            .iter()
+            .filter_map(|id| {
+                self.subscriptions
+                    .items
+                    .iter()
+                    .find(|subscription| &subscription.id == id)
+                    .cloned()
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+
+        self.subscriptions.action_error = None;
+        for target in &targets {
+            if !self.subscriptions.busy_ids.contains(&target.id) {
+                self.subscriptions.busy_ids.push(target.id.clone());
+            }
+        }
+        cx.notify();
+
+        let (tx, rx) = channel::<(String, Result<Subscription, String>)>();
+        for target in targets {
+            let tx = tx.clone();
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let id = target.id.clone();
+                let result = fetch_subscription(&target.url, &target.user_agent)
+                    .and_then(|payload| store.mark_updated(&id, &payload))
+                    .inspect_err(|error| {
+                        let _ = store.set_error(&id, error);
+                    });
+                let _ = tx.send((id, result));
+            });
+        }
+        // The sender is dropped here, so the channel closes when the last
+        // thread is done and the reader knows the round is over.
+        drop(tx);
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let mut failed = 0usize;
+                loop {
+                    match rx.try_recv() {
+                        Ok((id, result)) => {
+                            let error = this
+                                .update(&mut cx, |app, cx| {
+                                    app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
+                                    let error = match result {
+                                        Ok(_) => {
+                                            crate::features::logging::info(
+                                                "subscription",
+                                                "订阅已更新",
+                                            );
+                                            None
+                                        }
+                                        Err(error) => {
+                                            crate::features::logging::error(
+                                                "subscription",
+                                                &format!("更新订阅失败：{error}"),
+                                            );
+                                            Some(error)
+                                        }
+                                    };
+                                    cx.notify();
+                                    error
+                                })
+                                .unwrap_or(None);
+                            if let Some(error) = error {
+                                failed += 1;
+                                // The first failure is the one shown, the
+                                // others are in the log.
+                                this.update(&mut cx, |app, _cx| {
+                                    if app.subscriptions.action_error.is_none() {
+                                        app.subscriptions.action_error = Some(error);
+                                    }
+                                })
+                                .ok();
+                            }
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+                // The whole round is done: the list is refreshed and the
+                // runtime configuration is written once.
+                this.update(&mut cx, |app, cx| {
+                    app.refresh_subscriptions();
+                    app.regenerate_runtime(cx);
+                    crate::features::logging::info(
+                        "subscription",
+                        &format!("定期更新完成，{} 个订阅失败", failed),
+                    );
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._subscription_round_task = Some(task);
     }
 
     pub fn save_subscription_settings(

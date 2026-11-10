@@ -297,6 +297,46 @@ impl SubscriptionStore {
             .map_err(|error| format!("读取订阅「{}」失败：{error}", subscription.name))
     }
 
+    /// When the automatic update last ran, in seconds since the epoch.
+    ///
+    /// `None` when it has never run.
+    pub fn last_auto_update_round(&self) -> Result<Option<u64>, String> {
+        let connection = self.connect()?;
+        let mut statement = connection
+            .prepare("SELECT ran_at FROM auto_update_rounds WHERE id = 1")
+            .map_err(|error| format!("读取定期更新时间失败：{error}"))?;
+        let mut rows = statement
+            .query([])
+            .map_err(|error| format!("读取定期更新时间失败：{error}"))?;
+        match rows
+            .next()
+            .map_err(|error| format!("读取定期更新时间失败：{error}"))?
+        {
+            Some(row) => {
+                let ran_at: i64 = row
+                    .get(0)
+                    .map_err(|error| format!("读取定期更新时间失败：{error}"))?;
+                Ok(Some(ran_at.max(0) as u64))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Records that the automatic update ran at the given time.
+    ///
+    /// The time is when the round started, so a slow round does not make the
+    /// next one run on top of it.
+    pub fn record_auto_update_round(&self, ran_at: u64) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "INSERT INTO auto_update_rounds (id, ran_at) VALUES (1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET ran_at = excluded.ran_at",
+                params![ran_at as i64],
+            )
+            .map(|_| ())
+            .map_err(|error| format!("记录定期更新时间失败：{error}"))
+    }
+
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let current = self.get(id)?;
         self.connect()?
@@ -897,6 +937,20 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 11 {
+            // When the automatic update last ran. The update is one round for
+            // all the subscriptions that take part, so the time of the round
+            // is kept on its own rather than on each subscription.
+            connection
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS auto_update_rounds (
+                        id INTEGER PRIMARY KEY,
+                        ran_at INTEGER NOT NULL
+                    );
+                     PRAGMA user_version = 11;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -1096,7 +1150,32 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_time_of_the_last_round_is_kept() {
+        let (store, root) = temporary_store();
+        // No round has run yet.
+        assert_eq!(store.last_auto_update_round().unwrap(), None);
+        store.record_auto_update_round(1234).unwrap();
+        assert_eq!(store.last_auto_update_round().unwrap(), Some(1234));
+        // The next round replaces the time of the last one.
+        store.record_auto_update_round(5678).unwrap();
+        assert_eq!(store.last_auto_update_round().unwrap(), Some(5678));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_time_of_the_last_round_survives_a_restart() {
+        let (store, root) = temporary_store();
+        store.record_auto_update_round(4321).unwrap();
+        // The store is opened again, as it is when the program starts.
+        let store =
+            SubscriptionStore::new(root.join("subscriptions.sqlite3"), root.join("subscribes"))
+                .unwrap();
+        assert_eq!(store.last_auto_update_round().unwrap(), Some(4321));
         let _ = fs::remove_dir_all(root);
     }
 

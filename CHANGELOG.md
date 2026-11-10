@@ -6,6 +6,11 @@ trailer.
 
 ## Unreleased
 
+- 定期更新订阅改成整体更新：以前每个订阅各自记着上次更新的时间、各自算自己
+  到没到间隔，所以同一轮更新里的订阅其实散在不同的时间里。现在整轮只有一个
+  时钟——间隔到了，把所有参与了定期更新的订阅一起下载，收齐之后统一刷新列表、
+  统一重生成一次运行时配置。手动更新其中一个订阅不再把整轮推后。这一轮的时间
+  记在订阅数据库里，所以重启程序不会立刻又跑一轮。
 - Lay the overview page out as a grid: the IP report, the traffic and the
   memory are three cards of a GPUI Kit `GridLayout`, so they can be dragged and
   resized. The 「Agent 工作流」and 「模块导航」cards are gone.

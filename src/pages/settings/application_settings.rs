@@ -76,7 +76,9 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                         .children([
                             field()
                                 .label("定期更新")
-                                .description("开启后按固定间隔更新已启用订阅。")
+                                .description(
+                                    "开启后按固定间隔，把所有开启了自动更新的订阅一起更新一遍。",
+                                )
                                 .child(switch_field(
                                     "subscription-auto-update",
                                     "定期更新订阅",

@@ -66,7 +66,7 @@ app.rs ──────────► runtime_config
 - `features/core_stats` owns the shape of the connections, the traffic and the memory of the core, and the readers that keep them up to date. The pages only present them. The traffic and the memory are read in the background all the time, not when a page is opened, so the samples are already there when the page opens; the reader reads the address of the controller again on every attempt, so it finds the core again after the core has been restarted.
 - `features/core_check` owns the temporary configuration and the `mihomo -t` run. `runtime_config` builds the configuration the change would produce; the check asks the core whether it accepts it (ADR 0024). The exit groups, the policy groups and the routing rules all go through this check before they are saved. It reuses the strategy and parameter types of the exit groups, so both kinds of group behave the same in the core. `pages/policy_groups/` only presents it.
 - `runtime.yaml` is a derived file in the application data directory. Deleting it does not affect `settings.yaml`, `application.yaml`, or subscription data.
-- `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020).
+- `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020). It also remembers when the periodic update last ran, because that round is one for the whole set and not one per subscription.
 
 ## Ownership
 

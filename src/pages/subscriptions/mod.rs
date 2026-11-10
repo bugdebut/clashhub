@@ -500,7 +500,7 @@ fn open_edit_dialog(window: &mut Window, cx: &mut Context<App>, target: Option<S
                             ),
                             field()
                                 .label("自动更新")
-                                .description("关闭后不跟随全局的定期更新策略。")
+                                .description("关闭后不参加整体的定期更新。")
                                 .child(
                                     Switch::new(SharedString::from(format!(
                                         "edit-subscription-auto-update-{}",
