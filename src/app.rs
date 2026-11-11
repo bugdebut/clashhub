@@ -1042,6 +1042,15 @@ impl App {
         self._subscription_task = Some(task);
     }
 
+    /// The line the program log writes when a subscription was updated.
+    ///
+    /// The name of the subscription is in it, so the log says which one it
+    /// was: a round updates several subscriptions, and the log has one line
+    /// for each of them.
+    fn subscription_updated_message(subscription: &Subscription) -> String {
+        format!("订阅已更新：{}", subscription.name)
+    }
+
     pub fn update_subscription(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(subscription) = self
             .subscriptions
@@ -1085,14 +1094,20 @@ impl App {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
-                                if let Err(error) = result {
-                                    crate::features::logging::error(
-                                        "subscription",
-                                        &format!("更新订阅失败：{error}"),
-                                    );
-                                    app.subscriptions.action_error = Some(error);
-                                } else {
-                                    crate::features::logging::info("subscription", "订阅已更新");
+                                match result {
+                                    Err(error) => {
+                                        crate::features::logging::error(
+                                            "subscription",
+                                            &format!("更新订阅失败：{error}"),
+                                        );
+                                        app.subscriptions.action_error = Some(error);
+                                    }
+                                    Ok(subscription) => {
+                                        crate::features::logging::info(
+                                            "subscription",
+                                            &App::subscription_updated_message(&subscription),
+                                        );
+                                    }
                                 }
                                 app.refresh_subscriptions();
                                 app.regenerate_runtime(cx);
@@ -1270,10 +1285,10 @@ impl App {
                                 .update(&mut cx, |app, cx| {
                                     app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
                                     let error = match result {
-                                        Ok(_) => {
+                                        Ok(subscription) => {
                                             crate::features::logging::info(
                                                 "subscription",
-                                                "订阅已更新",
+                                                &App::subscription_updated_message(&subscription),
                                             );
                                             None
                                         }
@@ -3776,6 +3791,37 @@ mod auto_update_tests {
         assert!(auto_update_interval(f64::NEG_INFINITY).as_secs() > 0);
         assert!(auto_update_interval(1e300).as_secs() > 0);
         assert!(auto_update_interval(-5.0).as_secs() == 0);
+    }
+}
+
+#[cfg(test)]
+mod subscription_log_tests {
+    use super::App;
+    use crate::features::subscription_manager::model::Subscription;
+
+    fn subscription(name: &str) -> Subscription {
+        Subscription {
+            id: "id".to_string(),
+            name: name.to_string(),
+            url: "https://example.com/config.yaml".to_string(),
+            user_agent: "clash.mate".to_string(),
+            enabled: true,
+            auto_update: true,
+            file_name: "id.yaml".to_string(),
+            usage: Default::default(),
+            updated_at: 0,
+            created_at: 0,
+            name_prefix: String::new(),
+            last_error: None,
+            node_count: 0,
+        }
+    }
+
+    #[test]
+    fn the_line_about_an_updated_subscription_names_it() {
+        let message = App::subscription_updated_message(&subscription("网际快车"));
+        assert!(message.contains("网际快车"), "{message}");
+        assert!(message.contains("订阅已更新"), "{message}");
     }
 }
 
