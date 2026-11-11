@@ -67,6 +67,7 @@ app.rs ──────────► runtime_config
 - `runtime.yaml` is a derived file in the application data directory. Deleting it does not affect `settings.yaml`, `application.yaml`, or subscription data.
 - `application.yaml` holds the preferences of the program itself: the colour scheme, the mode, the speed-test settings and the sort order of the node list. The sort is stored as a word (`name-ascending`); the module that owns the sort gives the word its meaning, so the configuration module does not have to know what a node sort is. A word that is not known falls back to the default, because the file can be edited by hand.
 - `subscriptions.sqlite3` is the catalog: subscriptions, their nodes, the node groups and the policy groups. The nodes are the single source of truth for the node list, the runtime configuration and the groups (ADR 0020). It also remembers when the periodic update last ran, because that round is one for the whole set and not one per subscription.
+- A subscription brings its nodes into the runtime configuration when it is turned on, its traffic is not used up and its time is not over (`Subscription::takes_part`). The node page uses the same rule, so the list it shows and the configuration the core runs agree on which nodes exist — otherwise the page would report nodes as missing from the core that were left out on purpose.
 
 ## Ownership
 

@@ -20,6 +20,19 @@ impl SubscriptionUsage {
         self.expire
             .is_some_and(|expire| expire > now && expire.saturating_sub(now) < 7 * 24 * 60 * 60)
     }
+
+    /// Whether the traffic of the subscription is used up.
+    ///
+    /// A subscription without a quota (`total` is 0) never runs out: the
+    /// server did not say there is a quota, so there is nothing to run out of.
+    pub fn exhausted(&self) -> bool {
+        self.total > 0 && self.upload.saturating_add(self.download) >= self.total
+    }
+
+    /// Whether the subscription is over its time.
+    pub fn expired(&self, now: u64) -> bool {
+        self.expire.is_some_and(|expire| expire <= now)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +69,18 @@ pub struct Subscription {
     pub last_error: Option<String>,
     /// How many nodes the subscription has in the database.
     pub node_count: u64,
+}
+
+impl Subscription {
+    /// Whether the nodes of this subscription belong in the runtime
+    /// configuration.
+    ///
+    /// A subscription that is turned off does not bring its nodes along, and
+    /// neither does one whose traffic is used up or whose time is over: there
+    /// is nothing to connect to any more.
+    pub fn takes_part(&self, now: u64) -> bool {
+        self.enabled && !self.usage.exhausted() && !self.usage.expired(now)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -166,5 +191,90 @@ mod tests {
     #[test]
     fn a_time_in_the_future_does_not_turn_negative() {
         assert_eq!(format_relative_time(200, 100), "刚刚");
+    }
+
+    fn subscription(enabled: bool, usage: SubscriptionUsage) -> Subscription {
+        Subscription {
+            id: "id".to_string(),
+            name: "名字".to_string(),
+            url: "https://example.com/config.yaml".to_string(),
+            user_agent: "clash.mate".to_string(),
+            enabled,
+            auto_update: true,
+            file_name: "id.yaml".to_string(),
+            usage,
+            updated_at: 0,
+            created_at: 0,
+            name_prefix: String::new(),
+            last_error: None,
+            node_count: 0,
+        }
+    }
+
+    #[test]
+    fn a_subscription_without_a_quota_never_runs_out() {
+        let usage = SubscriptionUsage {
+            upload: 100,
+            download: 100,
+            total: 0,
+            expire: None,
+        };
+        assert!(!usage.exhausted());
+    }
+
+    #[test]
+    fn a_subscription_whose_traffic_is_used_up_is_used_up() {
+        let usage = SubscriptionUsage {
+            upload: 60,
+            download: 40,
+            total: 100,
+            expire: None,
+        };
+        assert!(usage.exhausted());
+        // A little more traffic than the quota is still used up.
+        let usage = SubscriptionUsage {
+            upload: 60,
+            download: 41,
+            total: 100,
+            expire: None,
+        };
+        assert!(usage.exhausted());
+    }
+
+    #[test]
+    fn a_subscription_is_over_when_its_time_has_passed() {
+        let usage = SubscriptionUsage {
+            upload: 0,
+            download: 0,
+            total: 0,
+            expire: Some(1000),
+        };
+        assert!(!usage.expired(999));
+        assert!(usage.expired(1000));
+        assert!(usage.expired(1001));
+    }
+
+    #[test]
+    fn only_a_subscription_that_is_in_use_brings_its_nodes() {
+        let usage = SubscriptionUsage::default();
+        assert!(subscription(true, usage.clone()).takes_part(1000));
+        // A subscription that is turned off does not.
+        assert!(!subscription(false, usage.clone()).takes_part(1000));
+        // One whose traffic is used up does not.
+        let exhausted = SubscriptionUsage {
+            upload: 100,
+            download: 100,
+            total: 100,
+            expire: None,
+        };
+        assert!(!subscription(true, exhausted).takes_part(1000));
+        // One whose time is over does not.
+        let expired = SubscriptionUsage {
+            upload: 0,
+            download: 0,
+            total: 0,
+            expire: Some(500),
+        };
+        assert!(!subscription(true, expired).takes_part(1000));
     }
 }

@@ -331,6 +331,20 @@ fn subscription_card(
             .text_color(cx.theme().muted_foreground)
             .child("本地")
     });
+    // A subscription whose traffic is used up or whose time is over does not
+    // bring its nodes along, so it says why.
+    let exhausted = subscription.usage.exhausted().then(|| {
+        div()
+            .text_xs()
+            .text_color(cx.theme().warning)
+            .child("已用完")
+    });
+    let expired = subscription.usage.expired(now).then(|| {
+        div()
+            .text_xs()
+            .text_color(cx.theme().warning)
+            .child("已过期")
+    });
 
     div()
         .id(SharedString::from(card_id.clone()))
@@ -410,6 +424,8 @@ fn subscription_card(
                 // so with a crossed out refresh right after its name.
                 .children(auto_update_off)
                 .children(local)
+                .children(exhausted)
+                .children(expired)
                 .when(busy, |this| {
                     this.child(Spinner::new().with_size(Size::Small))
                 }),

@@ -80,7 +80,7 @@ pub fn candidate_runtime(
     rules: Option<&[crate::features::routing_rules::RoutingRule]>,
     health_check: &ProviderHealthCheck,
 ) -> Result<Value, String> {
-    let (mut inputs, problems) = read_inputs(store);
+    let (mut inputs, problems) = read_inputs(store, now_seconds());
     if !problems.is_empty() {
         return Err(problems.join("；"));
     }
@@ -108,14 +108,17 @@ pub fn candidate_runtime(
 ///
 /// The reasons a part could not be read are returned with them, so the caller
 /// can show them.
-pub fn read_inputs(store: &SubscriptionStore) -> (RuntimeInputs, Vec<String>) {
+///
+/// `now` is the current time in seconds since the epoch. It decides whether a
+/// subscription is still within its time.
+pub fn read_inputs(store: &SubscriptionStore, now: u64) -> (RuntimeInputs, Vec<String>) {
     let mut problems = Vec::new();
     let mut sources = Vec::new();
     match store.list() {
         Ok(subscriptions) => {
             for subscription in subscriptions
                 .iter()
-                .filter(|subscription| subscription.enabled)
+                .filter(|subscription| subscription.takes_part(now))
             {
                 let nodes = match store.list_nodes(std::slice::from_ref(&subscription.id)) {
                     Ok(nodes) => nodes,
@@ -938,13 +941,24 @@ fn quote_value(value: &str) -> Option<String> {
         .then(|| format!("'{value}'"))
 }
 
+/// The current time in seconds since the epoch.
+///
+/// It is read once for a configuration, so every subscription of that
+/// configuration is judged by the same moment.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
 pub fn regenerate(
     custom: &Value,
     store: &SubscriptionStore,
     path: &Path,
     health_check: &ProviderHealthCheck,
 ) -> Option<String> {
-    let (inputs, mut problems) = read_inputs(store);
+    let (inputs, mut problems) = read_inputs(store, now_seconds());
     match build_runtime(
         custom,
         &inputs.profiles,
@@ -2152,6 +2166,75 @@ mod tests {
         };
         store.add("https://example.com", "ua", &payload).unwrap();
         (store, root)
+    }
+
+    /// A store with one subscription that has the given usage.
+    fn store_with_a_subscription(
+        usage: crate::features::subscription_manager::model::SubscriptionUsage,
+    ) -> (
+        crate::features::subscription_manager::store::SubscriptionStore,
+        std::path::PathBuf,
+    ) {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "yanet-clash-usage-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        let store = crate::features::subscription_manager::store::SubscriptionStore::new(
+            root.join("subscriptions.sqlite3"),
+            root.join("subscribes"),
+        )
+        .unwrap();
+        let payload = crate::features::subscription_manager::model::SubscriptionPayload {
+            name: Some("测试订阅".to_string()),
+            usage,
+            profile_text: "proxies:\n  - name: 示例节点\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n".to_string(),
+            skipped: 0,
+        };
+        store.add("https://example.com", "ua", &payload).unwrap();
+        (store, root)
+    }
+
+    fn usage(
+        upload: u64,
+        download: u64,
+        total: u64,
+        expire: Option<u64>,
+    ) -> crate::features::subscription_manager::model::SubscriptionUsage {
+        crate::features::subscription_manager::model::SubscriptionUsage {
+            upload,
+            download,
+            total,
+            expire,
+        }
+    }
+
+    #[test]
+    fn a_subscription_whose_traffic_is_used_up_brings_no_nodes() {
+        let (store, root) = store_with_a_subscription(usage(60, 40, 100, None));
+        let (inputs, problems) = read_inputs(&store, 1000);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(inputs.profiles.is_empty(), "{:?}", inputs.profiles.len());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_subscription_whose_time_is_over_brings_no_nodes() {
+        let (store, root) = store_with_a_subscription(usage(0, 0, 0, Some(500)));
+        let (inputs, problems) = read_inputs(&store, 1000);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(inputs.profiles.is_empty(), "{:?}", inputs.profiles.len());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_subscription_that_is_in_use_brings_its_nodes() {
+        let (store, root) = store_with_a_subscription(usage(1, 2, 100, Some(5000)));
+        let (inputs, problems) = read_inputs(&store, 1000);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(inputs.profiles.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

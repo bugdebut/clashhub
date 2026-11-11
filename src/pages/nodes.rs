@@ -84,7 +84,7 @@ fn page_header(count: usize, app: &App, cx: &mut Context<App>) -> Div {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("启用订阅中的全部节点，共 {count} 个。")),
+                        .child(format!("参与使用的订阅的全部节点，共 {count} 个。")),
                 ),
         )
         .child(

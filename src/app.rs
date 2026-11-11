@@ -1051,6 +1051,15 @@ impl App {
         format!("订阅已更新：{}", subscription.name)
     }
 
+    /// The line the program log writes when a subscription could not be
+    /// updated.
+    ///
+    /// The name is in it, so the log says which subscription failed: a round
+    /// updates several subscriptions, and each of them has its own line.
+    fn subscription_failed_message(name: &str, error: &str) -> String {
+        format!("更新订阅失败（{name}）：{error}")
+    }
+
     pub fn update_subscription(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(subscription) = self
             .subscriptions
@@ -1077,6 +1086,8 @@ impl App {
 
         let (tx, rx) = channel::<Result<Subscription, String>>();
         let update_id = id.clone();
+        // The name is kept, so the log says which subscription failed.
+        let name = subscription.name.clone();
         std::thread::spawn(move || {
             let result = fetch_subscription(&subscription.url, &subscription.user_agent)
                 .and_then(|payload| store.mark_updated(&update_id, &payload))
@@ -1098,7 +1109,7 @@ impl App {
                                     Err(error) => {
                                         crate::features::logging::error(
                                             "subscription",
-                                            &format!("更新订阅失败：{error}"),
+                                            &App::subscription_failed_message(&name, &error),
                                         );
                                         app.subscriptions.action_error = Some(error);
                                     }
@@ -1256,18 +1267,21 @@ impl App {
         }
         cx.notify();
 
-        let (tx, rx) = channel::<(String, Result<Subscription, String>)>();
+        // The name of the subscription comes back with its result, so the log
+        // says which one failed without looking it up again.
+        let (tx, rx) = channel::<(String, String, Result<Subscription, String>)>();
         for target in targets {
             let tx = tx.clone();
             let store = store.clone();
             std::thread::spawn(move || {
                 let id = target.id.clone();
+                let name = target.name.clone();
                 let result = fetch_subscription(&target.url, &target.user_agent)
                     .and_then(|payload| store.mark_updated(&id, &payload))
                     .inspect_err(|error| {
                         let _ = store.set_error(&id, error);
                     });
-                let _ = tx.send((id, result));
+                let _ = tx.send((id, name, result));
             });
         }
         // The sender is dropped here, so the channel closes when the last
@@ -1280,7 +1294,7 @@ impl App {
                 let mut failed = 0usize;
                 loop {
                     match rx.try_recv() {
-                        Ok((id, result)) => {
+                        Ok((id, name, result)) => {
                             let error = this
                                 .update(&mut cx, |app, cx| {
                                     app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
@@ -1295,7 +1309,7 @@ impl App {
                                         Err(error) => {
                                             crate::features::logging::error(
                                                 "subscription",
-                                                &format!("更新订阅失败：{error}"),
+                                                &App::subscription_failed_message(&name, &error),
                                             );
                                             Some(error)
                                         }
@@ -1927,10 +1941,14 @@ impl App {
             .find(|node| node.runtime_name == runtime_name)
     }
 
-    /// The nodes of the enabled subscriptions, or the reason they are missing.
+    /// The nodes of the subscriptions that are in use, or the reason they are
+    /// missing.
     ///
     /// A database that cannot be read is reported instead of showing an empty
     /// list, so a broken query is not mistaken for "no nodes".
+    ///
+    /// The subscriptions that are in use are the ones the runtime configuration
+    /// holds, so the list and the core agree on which nodes exist.
     fn read_node_entries(&self) -> Result<Vec<subscription_manager::nodes::NodeEntry>, String> {
         let names: HashMap<String, String> = self
             .subscriptions
@@ -1947,11 +1965,12 @@ impl App {
         let Some(store) = &self.subscription_store else {
             return Err("订阅数据库不可用".to_string());
         };
+        let now = now_seconds();
         let enabled: Vec<String> = self
             .subscriptions
             .items
             .iter()
-            .filter(|subscription| subscription.enabled)
+            .filter(|subscription| subscription.takes_part(now))
             .map(|subscription| subscription.id.clone())
             .collect();
         let records = store
@@ -3822,6 +3841,13 @@ mod subscription_log_tests {
         let message = App::subscription_updated_message(&subscription("网际快车"));
         assert!(message.contains("网际快车"), "{message}");
         assert!(message.contains("订阅已更新"), "{message}");
+    }
+
+    #[test]
+    fn the_line_about_a_failed_subscription_names_it() {
+        let message = App::subscription_failed_message("白月光", "下载订阅失败：HTTP 500");
+        assert!(message.contains("白月光"), "{message}");
+        assert!(message.contains("下载订阅失败"), "{message}");
     }
 }
 
