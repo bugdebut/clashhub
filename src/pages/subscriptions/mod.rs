@@ -13,8 +13,8 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,6 +29,9 @@ use crate::pages::settings::app_entity;
 
 /// Page ID: page.subscriptions
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    if app.subscriptions.add_dialog_open && !window.has_active_dialog(cx) {
+        open_add_dialog(window, cx);
+    }
     if app.subscriptions.edit_dialog_open && !window.has_active_dialog(cx) {
         open_edit_dialog(window, cx, app.subscriptions.edit_target.clone());
     }
@@ -77,184 +80,251 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                     }
                 })
         }))
-        .child(add_subscription_bar(app, window, cx))
         .child(subscription_content(app, window, cx))
 }
 
+/// The head of the page: what the page is, and the button that adds a
+/// subscription.
 fn page_header(cx: &mut Context<App>) -> Div {
     div()
         .flex()
-        .flex_col()
-        .gap_1()
+        .items_center()
+        .justify_between()
+        .gap_3()
         .p_4()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().text_lg().font_semibold().child("订阅"))
         .child(
             div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("下载并管理 mihomo 订阅文件；订阅正文保存为明文 YAML。"),
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_lg().font_semibold().child("订阅"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("下载并管理 mihomo 订阅文件；订阅正文保存为明文 YAML。"),
+                ),
+        )
+        .child(
+            Button::new("add-subscription")
+                .ghost()
+                .icon(Icon::new(IconName::Plus))
+                .tooltip("添加订阅")
+                .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                    if let Some(app) = app_entity(window, &*cx) {
+                        app.update(cx, |app, cx| app.open_add_subscription_dialog(cx));
+                    }
+                }),
         )
 }
 
-struct UrlInputState {
-    input: Entity<InputState>,
+/// The state of the dialog that adds a subscription.
+struct AddSubscriptionDialogState {
+    /// The link of a remote subscription.
+    url: Entity<InputState>,
+    /// The agent that asks for a remote subscription.
     user_agent: Entity<InputState>,
-    local: Entity<InputState>,
+    /// The file on this computer that was picked.
+    picked: Option<String>,
+    /// Which of the two ways of adding a subscription is shown: a remote link
+    /// or a local file.
+    tab: usize,
 }
 
-fn add_subscription_bar(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
-    let input_state = window.use_keyed_state(
-        SharedString::from("subscription-url-input"),
-        cx,
-        |window, cx| UrlInputState {
-            input: cx.new(|cx| InputState::new(window, cx).default_value("")),
-            user_agent: cx.new(|cx| {
-                InputState::new(window, cx).default_value(DEFAULT_USER_AGENT.to_string())
-            }),
-            local: cx.new(|cx| InputState::new(window, cx).default_value("")),
-        },
-    );
-    let loading = app.subscriptions.loading;
-    // Each button needs the state of its own, so both get a copy of the
-    // entity that holds them.
-    let remote_state = input_state.clone();
-    let local_state = input_state.clone();
+/// The two ways of adding a subscription.
+const ADD_TABS: [&str; 2] = ["远程订阅", "本地订阅"];
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        // The remote subscription: a link and the agent that asks for it.
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(
-                    labelled_input(
-                        "订阅链接",
-                        Input::new(&input_state.read(cx).input)
-                            .aria_label("订阅链接")
-                            .w_full(),
-                        cx,
+fn open_add_dialog(window: &mut Window, cx: &mut Context<App>) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let state = window.use_keyed_state(
+            SharedString::from("add-subscription-dialog"),
+            cx,
+            |window, cx| AddSubscriptionDialogState {
+                url: cx.new(|cx| InputState::new(window, cx).default_value("")),
+                user_agent: cx.new(|cx| {
+                    InputState::new(window, cx).default_value(DEFAULT_USER_AGENT.to_string())
+                }),
+                picked: None,
+                tab: 0,
+            },
+        );
+        let state_for_tab = state.clone();
+        let state_for_add = state.clone();
+        let state_for_pick = state.clone();
+
+        dialog
+            .title("添加订阅")
+            .w(px(560.0))
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .on_close(|_, window, cx| {
+                if let Some(app) = app_entity(window, &*cx) {
+                    app.update(cx, |app, cx| app.close_add_subscription_dialog(cx));
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        TabBar::new("add-subscription-tabs")
+                            .underline()
+                            .selected_index(state.read(cx).tab)
+                            .children(ADD_TABS.iter().map(|label| Tab::new().label(*label)))
+                            .on_click(move |index, _window, cx| {
+                                state_for_tab.update(cx, |state, _| {
+                                    state.tab = *index;
+                                });
+                            }),
                     )
-                    .flex_1()
-                    .min_w_0(),
-                )
-                .child(
-                    labelled_input(
-                        "User-Agent",
-                        Input::new(&input_state.read(cx).user_agent)
-                            .aria_label("订阅 User-Agent")
-                            .w_full(),
-                        cx,
-                    )
-                    .w(px(200.0))
-                    .flex_shrink_0(),
-                )
-                .child(
-                    Button::new("add-subscription")
-                        .primary()
-                        .label("添加订阅")
-                        .loading(loading)
-                        .disabled(loading)
-                        .on_click(move |_, window, cx| {
-                            let url = remote_state.read(cx).input.read(cx).value().to_string();
-                            if url.trim().is_empty() {
+                    .child(match state.read(cx).tab {
+                        1 => local_tab(&state_for_pick, cx),
+                        _ => remote_tab(&state, cx),
+                    }),
+            )
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-add-subscription")
+                            .label("取消")
+                            .on_click(|_, window, cx| {
                                 if let Some(app) = app_entity(window, &*cx) {
-                                    app.update(cx, |app, _| {
-                                        app.subscriptions.add_error =
-                                            Some("订阅链接不能为空".to_string());
+                                    app.update(cx, |app, cx| {
+                                        app.close_add_subscription_dialog(cx);
                                     });
                                 }
-                                return;
-                            }
-                            let user_agent = remote_state
-                                .read(cx)
-                                .user_agent
-                                .read(cx)
-                                .value()
-                                .to_string();
-                            remote_state.update(cx, |state, cx| {
-                                state.input.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                });
-                            });
-                            if let Some(app) = app_entity(window, &*cx) {
-                                app.update(cx, |app, cx| {
-                                    app.add_subscription(url, Some(user_agent), cx)
-                                });
-                            }
-                        }),
-                ),
-        )
-        // A subscription that comes from a file on this computer.
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(
-                    labelled_input(
-                        "本地配置文件",
-                        Input::new(&input_state.read(cx).local)
-                            .aria_label("本地配置文件路径")
-                            .w_full(),
-                        cx,
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
                     )
-                    .flex_1()
-                    .min_w_0(),
-                )
-                .child(
-                    Button::new("add-local-subscription")
-                        .label("添加本地订阅")
-                        .loading(loading)
-                        .disabled(loading)
-                        .on_click(move |_, window, cx| {
-                            let path = local_state.read(cx).local.read(cx).value().to_string();
-                            if path.trim().is_empty() {
+                    .child(
+                        Button::new("save-add-subscription")
+                            .primary()
+                            .label("添加")
+                            .on_click(move |_, window, cx| {
+                                let snapshot = state_for_add.read(cx);
+                                let local = snapshot.tab == 1;
+                                let url = if local {
+                                    let path = snapshot.picked.clone().unwrap_or_default();
+                                    if path.trim().is_empty() {
+                                        if let Some(app) = app_entity(window, &*cx) {
+                                            app.update(cx, |app, _| {
+                                                app.subscriptions.add_error =
+                                                    Some("还没有选择本地配置文件".to_string());
+                                            });
+                                        }
+                                        return;
+                                    }
+                                    local_url(path.trim())
+                                } else {
+                                    let url = snapshot.url.read(cx).value().to_string();
+                                    if url.trim().is_empty() {
+                                        if let Some(app) = app_entity(window, &*cx) {
+                                            app.update(cx, |app, _| {
+                                                app.subscriptions.add_error =
+                                                    Some("订阅链接不能为空".to_string());
+                                            });
+                                        }
+                                        return;
+                                    }
+                                    url.trim().to_string()
+                                };
+                                let user_agent = if local {
+                                    None
+                                } else {
+                                    Some(snapshot.user_agent.read(cx).value().to_string())
+                                };
                                 if let Some(app) = app_entity(window, &*cx) {
-                                    app.update(cx, |app, _| {
-                                        app.subscriptions.add_error =
-                                            Some("本地配置文件路径不能为空".to_string());
+                                    app.update(cx, |app, cx| {
+                                        app.add_subscription(url, user_agent, cx)
                                     });
                                 }
-                                return;
-                            }
-                            let url = local_url(path.trim());
-                            local_state.update(cx, |state, cx| {
-                                state.local.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                });
-                            });
-                            if let Some(app) = app_entity(window, &*cx) {
-                                app.update(cx, |app, cx| app.add_subscription(url, None, cx));
-                            }
-                        }),
-                ),
-        )
+                                window.defer(cx, |window, cx| window.close_dialog(cx));
+                            }),
+                    ),
+            )
+    });
 }
 
-/// An input with a label above it.
-fn labelled_input(label: &str, input: impl IntoElement, cx: &Context<App>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .min_w_0()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(input)
+/// The form of a remote subscription: the link and the agent that asks for it.
+fn remote_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> Div {
+    div().flex().flex_col().gap_3().child(
+        Form::new()
+            .label_layout(Axis::Horizontal)
+            .label_width(px(96.0))
+            .children([
+                field()
+                    .label("链接")
+                    .child(Input::new(&state.read(cx).url).aria_label("订阅链接")),
+                field()
+                    .label("User-Agent")
+                    .child(Input::new(&state.read(cx).user_agent).aria_label("订阅 User-Agent")),
+            ]),
+    )
+}
+
+/// The form of a local subscription: the file on this computer.
+fn local_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> Div {
+    let picked = state.read(cx).picked.clone();
+    let state_for_pick = state.clone();
+    div().flex().flex_col().gap_3().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                Button::new("add-local-pick-file")
+                    .label("选择文件")
+                    .on_click(move |_, _window, cx| {
+                        // The chooser of the system answers later, so the
+                        // result is waited for in a task and the path is
+                        // written into the state of the dialog.
+                        let receiver = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some("选择订阅配置文件".into()),
+                        });
+                        let state = state_for_pick.clone();
+                        let task = cx.spawn(move |cx: &mut AsyncApp| {
+                            let mut cx = cx.clone();
+                            async move {
+                                let Ok(Ok(Some(paths))) = receiver.await else {
+                                    return;
+                                };
+                                let Some(path) = paths.first() else {
+                                    return;
+                                };
+                                let path = path.to_string_lossy().into_owned();
+                                state
+                                    .downgrade()
+                                    .update(&mut cx, |state, cx| {
+                                        state.picked = Some(path);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }
+                        });
+                        task.detach();
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match picked {
+                        Some(path) => path,
+                        None => "还没有选择文件。".to_string(),
+                    }),
+            ),
+    )
 }
 
 fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {

@@ -2,12 +2,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Colorize as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Colorize as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -57,7 +61,6 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .children(app.subscriptions.speed_test_error.iter().map(|error| {
             Alert::error(SharedString::from("node-speed-settings-error"), error.clone()).banner()
         }))
-        .child(speed_test_settings(window, cx))
         .when(matches!(source, NodeSource::Ready { .. }), |this| {
             this.child(node_toolbar(app, cx))
         })
@@ -65,7 +68,9 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
 }
 
 fn page_header(count: usize, app: &App, cx: &mut Context<App>) -> Div {
-    let testing = app.subscriptions.latency_running;
+    // Only the test of the whole groups waits for the button; testing a single
+    // node does not.
+    let testing = app.subscriptions.group_test_running;
     div()
         .flex()
         .items_center()
@@ -88,19 +93,38 @@ fn page_header(count: usize, app: &App, cx: &mut Context<App>) -> Div {
                 ),
         )
         .child(
-            Button::new("node-latency-test")
-                .small()
-                .label(if testing {
-                    "测试中…"
-                } else {
-                    "测试延迟"
-                })
-                .disabled(testing || count == 0)
-                .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
-                    if let Some(app) = crate::pages::settings::app_entity(window, cx) {
-                        app.update(cx, |app, cx| app.measure_providers_latency(cx));
-                    }
-                }),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("node-speed-test-settings")
+                        .ghost()
+                        .small()
+                        .label("测速设置")
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            window.open_dialog(cx, |dialog, window, cx| {
+                                speed_test_dialog(dialog, window, cx)
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("node-latency-test")
+                        .primary()
+                        .small()
+                        .label(if testing {
+                            "测试中…"
+                        } else {
+                            "测试延迟"
+                        })
+                        .loading(testing)
+                        .disabled(testing || count == 0)
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            if let Some(app) = crate::pages::settings::app_entity(window, cx) {
+                                app.update(cx, |app, cx| app.measure_providers_latency(cx));
+                            }
+                        }),
+                ),
         )
 }
 
@@ -335,11 +359,15 @@ fn start_core_button(_cx: &mut Context<App>) -> AnyElement {
 /// The core is restarted because that regenerates the runtime configuration
 /// from the subscriptions, which is what puts the missing nodes into it.
 fn restart_core_button(app: &App) -> AnyElement {
+    let busy = app.core_run.is_busy();
     Button::new("node-restart-core")
         .warning()
         .small()
         .label("重启内核")
-        .disabled(app.core_run.is_busy())
+        // The core is stopped and started again, so the button waits. The
+        // icon becomes a spinner while it does.
+        .icon(Icon::new(IconName::RefreshCw))
+        .loading(busy)
         .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(app) = crate::pages::settings::app_entity(window, cx) {
                 app.update(cx, |app, cx| app.restart_core(cx));
@@ -380,10 +408,11 @@ struct SpeedTestInputState {
     timeout: Entity<InputState>,
 }
 
-/// Quick settings for the per-node speed test: the test URL and the timeout in ms.
-fn speed_test_settings(window: &mut Window, cx: &mut Context<App>) -> Div {
+/// The dialog that sets the speed test: the URL that is tested and the timeout
+/// in ms.
+fn speed_test_dialog(dialog: Dialog, window: &mut Window, cx: &mut gpui_kit::App) -> Dialog {
     let inputs = window.use_keyed_state(
-        SharedString::from("speed-test-settings"),
+        SharedString::from("speed-test-settings-dialog"),
         cx,
         |window, cx| {
             let url = ApplicationSettings::speed_test_url(cx);
@@ -395,54 +424,59 @@ fn speed_test_settings(window: &mut Window, cx: &mut Context<App>) -> Div {
             }
         },
     );
-    let url_input = inputs.read(cx).url.clone();
-    let timeout_input = inputs.read(cx).timeout.clone();
+    let inputs_for_save = inputs.clone();
 
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .px_4()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
+    dialog
+        .title("测速设置")
+        .w(px(480.0))
+        .centered()
+        .entrance(DialogEntrance::Fade)
         .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("测速"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(&url_input).aria_label("测速 URL").small()),
-        )
-        .child(
-            div().w(px(120.0)).child(
-                Input::new(&timeout_input)
-                    .aria_label("测速超时（毫秒）")
-                    .small(),
+            div().flex().flex_col().gap_4().child(
+                Form::new()
+                    .label_layout(Axis::Horizontal)
+                    .label_width(px(96.0))
+                    .children([
+                        field()
+                            .label("测速链接")
+                            .description("节点测试时访问的地址。")
+                            .child(Input::new(&inputs.read(cx).url).aria_label("测速 URL")),
+                        field()
+                            .label("超时")
+                            .description("单位：毫秒；1000-32767。")
+                            .child(
+                                Input::new(&inputs.read(cx).timeout).aria_label("测速超时（毫秒）"),
+                            ),
+                    ]),
             ),
         )
-        .child(
+        .footer(
             div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("ms"),
-        )
-        .child(
-            Button::new("speed-test-save")
-                .small()
-                .label("保存")
-                .on_click(move |_, window: &mut Window, cx: &mut gpui_kit::App| {
-                    let url = url_input.read(cx).value().to_string();
-                    let timeout = timeout_input.read(cx).value().to_string();
-                    if let Some(app) = crate::pages::settings::app_entity(window, cx) {
-                        app.update(cx, |app, cx| {
-                            app.save_speed_test_settings(&url, &timeout, cx)
-                        });
-                    }
-                }),
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel-speed-test")
+                        .label("取消")
+                        .on_click(|_, window, cx| {
+                            window.defer(cx, |window, cx| window.close_dialog(cx));
+                        }),
+                )
+                .child(
+                    Button::new("save-speed-test")
+                        .primary()
+                        .label("保存")
+                        .on_click(move |_, window, cx| {
+                            let snapshot = inputs_for_save.read(cx);
+                            let url = snapshot.url.read(cx).value().to_string();
+                            let timeout = snapshot.timeout.read(cx).value().to_string();
+                            if let Some(app) = crate::pages::settings::app_entity(window, &*cx) {
+                                app.update(cx, |app, cx| {
+                                    app.save_speed_test_settings(&url, &timeout, cx)
+                                });
+                            }
+                            window.defer(cx, |window, cx| window.close_dialog(cx));
+                        }),
+                ),
         )
 }

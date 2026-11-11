@@ -95,6 +95,8 @@ pub struct SubscriptionListState {
     pub edit_dialog_open: bool,
     pub delete_target: Option<Subscription>,
     pub delete_dialog_open: bool,
+    /// Whether the dialog for adding a subscription is open.
+    pub add_dialog_open: bool,
     /// Where the node page's list comes from: the running core.
     pub node_source: super::nodes::NodeSource,
     /// Subscriptions whose stored YAML could not be read while listing nodes.
@@ -111,6 +113,12 @@ pub struct SubscriptionListState {
         std::collections::HashMap<String, crate::features::subscription_manager::nodes::NodeCaps>,
     /// A latency test is running; starting another is refused until it finishes.
     pub latency_running: bool,
+    /// The latency test of the whole groups is running.
+    ///
+    /// It is apart from `latency_running` because testing one node is a
+    /// different thing from testing the groups, and the button that tests the
+    /// groups only waits for the groups.
+    pub group_test_running: bool,
     /// Runtime name of the node whose speed test is running, shown as "测试中".
     pub latency_target: Option<String>,
     /// Why the last latency test could not complete, shown on the node page.

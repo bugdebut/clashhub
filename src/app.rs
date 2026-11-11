@@ -1397,6 +1397,18 @@ impl App {
         self.save_subscription_settings(id, patch, cx);
     }
 
+    /// Opens the dialog that adds a subscription.
+    pub fn open_add_subscription_dialog(&mut self, cx: &mut Context<Self>) {
+        self.subscriptions.add_dialog_open = true;
+        cx.notify();
+    }
+
+    /// Closes the dialog that adds a subscription.
+    pub fn close_add_subscription_dialog(&mut self, cx: &mut Context<Self>) {
+        self.subscriptions.add_dialog_open = false;
+        cx.notify();
+    }
+
     pub fn open_subscription_editor(&mut self, id: String, cx: &mut Context<Self>) {
         self.subscriptions.edit_target = self
             .subscriptions
@@ -3380,6 +3392,9 @@ impl App {
         let test_url = ApplicationSettings::speed_test_url(cx);
         let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
         self.subscriptions.latency_running = true;
+        // The groups are tested as a whole, so the button that starts them
+        // waits for them. Testing a single node does not.
+        self.subscriptions.group_test_running = true;
         self.subscriptions.latency_error = None;
         cx.notify();
 
@@ -3460,6 +3475,7 @@ impl App {
                                     }
                                 }
                                 app.subscriptions.latency_running = false;
+                                app.subscriptions.group_test_running = false;
                                 cx.notify();
                             })
                             .ok();
@@ -3473,6 +3489,7 @@ impl App {
                         Err(TryRecvError::Disconnected) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.latency_running = false;
+                                app.subscriptions.group_test_running = false;
                                 app.subscriptions.latency_error =
                                     Some("延迟测试任务意外中断".to_string());
                                 cx.notify();

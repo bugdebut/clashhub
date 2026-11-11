@@ -127,7 +127,9 @@ fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -
         .p_4()
         .flex_col()
         .gap_3()
-        .child(controls)
+        // The filter sits above the table with room to breathe, so the two
+        // do not read as one block.
+        .child(div().mb_4().child(controls))
         .child(
             DataTable::new(&table_state)
                 .stripe(true)
