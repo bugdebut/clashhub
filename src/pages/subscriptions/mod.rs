@@ -128,6 +128,8 @@ struct AddSubscriptionDialogState {
     user_agent: Entity<InputState>,
     /// The file on this computer that was picked.
     picked: Option<String>,
+    /// Why the file chooser of the system could not be opened.
+    pick_error: Option<String>,
     /// Which of the two ways of adding a subscription is shown: a remote link
     /// or a local file.
     tab: usize,
@@ -147,6 +149,7 @@ fn open_add_dialog(window: &mut Window, cx: &mut Context<App>) {
                     InputState::new(window, cx).default_value(DEFAULT_USER_AGENT.to_string())
                 }),
                 picked: None,
+                pick_error: None,
                 tab: 0,
             },
         );
@@ -271,6 +274,7 @@ fn remote_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) ->
 /// The form of a local subscription: the file on this computer.
 fn local_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> Div {
     let picked = state.read(cx).picked.clone();
+    let pick_error = state.read(cx).pick_error.clone();
     let state_for_pick = state.clone();
     div().flex().flex_col().gap_3().child(
         div()
@@ -294,20 +298,37 @@ fn local_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> 
                         let task = cx.spawn(move |cx: &mut AsyncApp| {
                             let mut cx = cx.clone();
                             async move {
-                                let Ok(Ok(Some(paths))) = receiver.await else {
-                                    return;
-                                };
-                                let Some(path) = paths.first() else {
-                                    return;
-                                };
-                                let path = path.to_string_lossy().into_owned();
-                                state
-                                    .downgrade()
-                                    .update(&mut cx, |state, cx| {
-                                        state.picked = Some(path);
-                                        cx.notify();
-                                    })
-                                    .ok();
+                                match receiver.await {
+                                    Ok(Ok(Some(paths))) => {
+                                        let Some(path) = paths.first() else {
+                                            return;
+                                        };
+                                        let path = path.to_string_lossy().into_owned();
+                                        state
+                                            .downgrade()
+                                            .update(&mut cx, |state, cx| {
+                                                state.picked = Some(path);
+                                                state.pick_error = None;
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }
+                                    Ok(Err(error)) => {
+                                        // The chooser could not be opened;
+                                        // the user is told why.
+                                        let message = format!("打不开文件选择框：{error}");
+                                        state
+                                            .downgrade()
+                                            .update(&mut cx, |state, cx| {
+                                                state.pick_error = Some(message);
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }
+                                    // The chooser was cancelled: there is
+                                    // nothing to report.
+                                    Ok(Ok(None)) | Err(_) => {}
+                                }
                             }
                         });
                         task.detach();
@@ -323,7 +344,10 @@ fn local_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> 
                         Some(path) => path,
                         None => "还没有选择文件。".to_string(),
                     }),
-            ),
+            )
+            .when_some(pick_error, |this, error| {
+                this.child(div().text_sm().text_color(cx.theme().danger).child(error))
+            }),
     )
 }
 
