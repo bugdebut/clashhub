@@ -54,6 +54,39 @@ pub fn icon_rect(cx: &mut App) -> Option<tray_icon::Rect> {
         .and_then(|tray| tray.rect())
 }
 
+/// How many physical pixels a point is on the display of the menu bar.
+///
+/// The place of the icon comes in physical pixels, so whoever wants to put
+/// something there (the panel) needs the scale to turn it into points.
+pub fn icon_scale() -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        menu_bar_scale().unwrap_or(1.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        1.0
+    }
+}
+
+/// The scale of the display the menu bar is on.
+///
+/// The screen is asked through the runtime: the bindings of AppKit are not a
+/// dependency of the program, and the scale is the only thing needed from it.
+#[cfg(target_os = "macos")]
+fn menu_bar_scale() -> Option<f32> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    let class = AnyClass::get(c"NSScreen")?;
+    let screen: *mut AnyObject = unsafe { msg_send![class, mainScreen] };
+    if screen.is_null() {
+        return None;
+    }
+    let scale: f64 = unsafe { msg_send![screen, backingScaleFactor] };
+    (scale > 0.0).then_some(scale as f32)
+}
+
 /// Watches for the main window being closed.
 ///
 /// When it closes, the handle is forgotten, so the next request opens a new
@@ -259,10 +292,13 @@ fn watch_events(cx: &mut App) {
                 // The icon itself.
                 while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
                     acted = true;
-                    if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
-                        // Clicking the icon opens the panel with the report of
-                        // the address, the traffic and the memory.
-                        cx.update(|cx: &mut App| crate::panel::toggle(cx));
+                    if let tray_icon::TrayIconEvent::Click { button_state, .. } = event {
+                        if is_a_click(button_state) {
+                            // Clicking the icon opens the panel with the
+                            // report of the address, the traffic and the
+                            // memory.
+                            cx.update(|cx: &mut App| crate::panel::toggle(cx));
+                        }
                     }
                 }
                 if !acted {
@@ -274,6 +310,15 @@ fn watch_events(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether the click on the icon should be acted on.
+///
+/// macOS reports the click twice: once when the button goes down and once when
+/// it comes up. Acting on both would open the panel and close it right away,
+/// so only the click when the button comes up counts.
+fn is_a_click(button_state: tray_icon::MouseButtonState) -> bool {
+    button_state == tray_icon::MouseButtonState::Up
 }
 
 /// Opens the main window, or brings it to the front.
@@ -302,7 +347,8 @@ pub fn open_main_window(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_main_window;
+    use super::{is_a_click, is_main_window};
+    use tray_icon::MouseButtonState;
 
     #[test]
     fn a_closed_dialog_is_not_the_main_window() {
@@ -319,5 +365,17 @@ mod tests {
     fn without_a_main_window_nothing_is_the_main_window() {
         // The window was closed already, so there is no main window left.
         assert!(!is_main_window(None, 7));
+    }
+
+    #[test]
+    fn a_click_counts_when_the_button_comes_up() {
+        assert!(is_a_click(MouseButtonState::Up));
+    }
+
+    #[test]
+    fn a_click_does_not_count_when_the_button_goes_down() {
+        // macOS reports the click twice; acting on the one when the button
+        // goes down would open the panel and close it right away.
+        assert!(!is_a_click(MouseButtonState::Down));
     }
 }

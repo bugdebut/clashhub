@@ -76,7 +76,11 @@ fn open(cx: &mut App) {
             traffic_light_position: Some(point(px(-100.), px(-100.))),
         }),
         window_background: WindowBackgroundAppearance::Transparent,
-        focus: false,
+        // The panel takes the focus of the program. That puts it in front of
+        // the main window (a window that has the focus is drawn above the
+        // other windows), and it is also how the program hears that the user
+        // clicked somewhere else: the panel loses the focus then.
+        focus: true,
         show: true,
         is_resizable: false,
         is_movable: false,
@@ -103,14 +107,36 @@ fn panel_bounds(cx: &mut App, items: usize) -> Bounds<Pixels> {
     let Some(rect) = crate::tray::icon_rect(cx) else {
         return top_right(display, size);
     };
-    let scale = rect.size.height as f32 / MENU_BAR_THICKNESS;
+    // The icon is in physical pixels, the panel is in points: the scale of the
+    // display tells how many pixels a point is.
+    let scale = crate::tray::icon_scale();
     if !(0.5..=4.0).contains(&scale) {
         return top_right(display, size);
     }
-    let right = px((rect.position.x + rect.size.width as f64) as f32 / scale);
-    let bottom = px((rect.position.y + rect.size.height as f64) as f32 / scale);
-    let x = right - size.width;
+    centered_on(rect, scale, size, display)
+}
+
+/// The place of the panel: centered on the icon of the menu bar.
+///
+/// The middle of the panel is the middle of the icon. The panel still has to
+/// stay on the display, so it is moved back to the display when it would hang
+/// over its edge.
+fn centered_on(
+    icon: tray_icon::Rect,
+    scale: f32,
+    size: Size<Pixels>,
+    display: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    // The middle of the icon.
+    let middle = px((icon.position.x + icon.size.width as f64 / 2.0) as f32 / scale);
+    // The bottom of the menu bar is the bottom of the icon.
+    let bottom = px(icon.size.height as f32 / scale);
+    let x = middle - size.width / 2.0;
     let y = bottom + px(GAP);
+    // The panel has to stay on the display.
+    let left = display.left() + px(SIDE_GAP);
+    let right = display.right() - size.width - px(SIDE_GAP);
+    let x = x.max(left).min(right);
     Bounds::new(point(x, y), size)
 }
 
@@ -123,16 +149,48 @@ fn top_right(display: Bounds<Pixels>, size: Size<Pixels>) -> Bounds<Pixels> {
 }
 
 /// The content of the panel.
-struct PanelView;
+struct PanelView {
+    /// Whether the panel was the window the user was in.
+    ///
+    /// The user clicks somewhere else to get rid of the panel; the panel is
+    /// not the active window any more then, and that is when it closes. The
+    /// panel can also lose the focus right after it was opened (when the
+    /// program was in the background), and that must not close it at once.
+    was_active: bool,
+    /// The one that hears that the panel lost the focus.
+    ///
+    /// It has to live as long as the panel: dropping it would stop the
+    /// program from hearing anything.
+    activation: Option<Subscription>,
+}
 
 impl PanelView {
     fn new() -> Self {
-        Self
+        Self {
+            was_active: false,
+            activation: None,
+        }
     }
 }
 
 impl Render for PanelView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Clicking somewhere else closes the panel: the panel is not the
+        // active window any more then.
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |view, window, cx| {
+                let active = window.is_window_active();
+                if view.was_active && !active {
+                    // The panel is closed, so it is not the panel of the
+                    // program any more.
+                    cx.default_global::<PanelTarget>().window = None;
+                    window.remove_window();
+                }
+                view.was_active = active;
+            }));
+        }
+        self.was_active = window.is_window_active();
+
         let items = panel::enabled_items(cx);
         let report = cx.default_global::<CleanIpState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
@@ -209,4 +267,64 @@ fn report_line(state: &CleanIpState) -> String {
         parts.push(score);
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    // The parent's glob import brings in `gpui_kit::*`, whose `test` module
+    // shadows the built-in `#[test]` attribute, so the imports are explicit.
+    use super::{centered_on, GAP, SIDE_GAP, WIDTH};
+    use gpui_kit::{point, px, size, Bounds, Size};
+
+    /// The place of the icon of the menu bar, in physical pixels.
+    fn icon(x: f64, width: f64, height: f64) -> tray_icon::Rect {
+        tray_icon::Rect {
+            position: tray_icon::dpi::PhysicalPosition::new(x, 0.0),
+            size: tray_icon::dpi::PhysicalSize::new(width as u32, height as u32),
+        }
+    }
+
+    /// The display the panel is on.
+    fn display() -> Bounds<gpui_kit::Pixels> {
+        Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)))
+    }
+
+    #[test]
+    fn the_panel_is_centered_on_the_icon() {
+        let size = Size::new(px(WIDTH), px(200.));
+        let place = centered_on(icon(876., 32., 30.), 1.0, size, display());
+        // The icon is at 876..908, so its middle is 892; the panel is 320
+        // wide, so it starts at 892 - 160.
+        assert_eq!(place.origin.x, px(732.));
+        assert_eq!(place.size, size);
+    }
+
+    #[test]
+    fn the_panel_is_below_the_menu_bar() {
+        let size = Size::new(px(WIDTH), px(200.));
+        let place = centered_on(icon(876., 32., 30.), 1.0, size, display());
+        // The menu bar is 30 points tall here, and the panel hangs a little
+        // below it.
+        assert_eq!(place.origin.y, px(30. + GAP));
+    }
+
+    #[test]
+    fn the_icon_is_measured_in_physical_pixels() {
+        let size = Size::new(px(WIDTH), px(200.));
+        // On a display with two pixels per point, the icon is twice as far
+        // from the left edge in pixels, and the panel lands on the same place
+        // in points.
+        let place = centered_on(icon(1752., 64., 60.), 2.0, size, display());
+        assert_eq!(place.origin.x, px(892. - WIDTH / 2.0));
+        assert_eq!(place.origin.y, px(30. + GAP));
+    }
+
+    #[test]
+    fn the_panel_stays_on_the_display() {
+        let size = Size::new(px(WIDTH), px(200.));
+        // An icon at the right edge of the display: the panel would hang over
+        // it, so it is moved back.
+        let place = centered_on(icon(1888., 32., 30.), 1.0, size, display());
+        assert_eq!(place.origin.x, px(1920. - WIDTH - SIDE_GAP));
+    }
 }

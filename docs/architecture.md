@@ -73,7 +73,8 @@ app.rs ──────────► runtime_config
 ## Ownership
 
 - `main.rs`: startup, framework initialization, window creation.
-- `tray.rs`: the icon of the application (the Dock on macOS) and the menu bar / system tray icon, plus the window handle the tray reopens. The Dock icon of a bundled application comes from its `Info.plist`; the runtime setter only covers the bare executable (ADR 0026).
+- `tray.rs`: the icon of the application (the Dock on macOS) and the menu bar / system tray icon, plus the window handle the tray reopens. The Dock icon of a bundled application comes from its `Info.plist`; the runtime setter only covers the bare executable (ADR 0026). The place of the icon is in physical pixels, so the module also tells the scale of the display the menu bar is on; the panel needs both to put itself under the icon.
+- `panel.rs`: the panel of the menu bar icon, a window of its own. It puts itself centered on the icon, takes the focus of the program (so it is drawn above the other windows), and closes itself when it is not the focused window any more, which is what the user does by clicking somewhere else.
 - `build.rs`: embeds the icon of the executable into the binary on Windows only (ADR 0026).
 - `scripts/`: the packaging scripts. `build-macos-app.sh` writes `dist/Yanet-Clash.app`, which is the way to run the application without a terminal window (ADR 0026).
 - `app.rs`: app-level state, including current route/page, settings, subscription list state, and background task ownership.
