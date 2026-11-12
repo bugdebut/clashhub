@@ -359,13 +359,21 @@ fn member_names(
                         .get(&node.runtime_name)
                         .copied()
                         .unwrap_or_default();
-                    node_card(&scope, index, node, caps, &latency, testing, cx)
+                    node_card(
+                        &scope,
+                        &node.runtime_name,
+                        node,
+                        caps,
+                        &latency,
+                        testing,
+                        cx,
+                    )
                 }
             },
             PolicyMember::Group { id } => match app.exit_group(id) {
                 // The exit group is gone, so it contributes nothing.
                 None => missing_member_card("已删除的出口分组", &scope, cx),
-                Some(exit) => exit_group_card(app, &scope, &exit, index, cx),
+                Some(exit) => exit_group_card(app, &scope, &exit, cx),
             },
         };
         cards = cards.child(card);
@@ -373,8 +381,8 @@ fn member_names(
 
     // The core's own entries are in every policy group, so they get a card too.
     let builtin = format!("policy-{}-builtin", group.id);
-    cards = cards.child(builtin_card(&builtin, 0, DIRECT, DIRECT_KIND, cx));
-    cards = cards.child(builtin_card(&builtin, 1, REJECT, REJECT_KIND, cx));
+    cards = cards.child(builtin_card(&builtin, "direct", DIRECT, DIRECT_KIND, cx));
+    cards = cards.child(builtin_card(&builtin, "reject", REJECT, REJECT_KIND, cx));
 
     div()
         .flex()
@@ -400,7 +408,7 @@ fn member_names(
 fn missing_member_card(label: &'static str, scope: &str, cx: &mut Context<App>) -> AnyElement {
     proxy_card(
         scope,
-        0,
+        "missing",
         ProxyCard {
             name: label.to_string(),
             icon: None,
@@ -416,13 +424,7 @@ fn missing_member_card(label: &'static str, scope: &str, cx: &mut Context<App>) 
 ///
 /// The card is the one of a node: the group is the title, and the node the
 /// group has picked is the line under it, with that node's delay.
-fn exit_group_card(
-    app: &App,
-    scope: &str,
-    exit: &NodeGroup,
-    index: usize,
-    cx: &mut Context<App>,
-) -> AnyElement {
+fn exit_group_card(app: &App, scope: &str, exit: &NodeGroup, cx: &mut Context<App>) -> AnyElement {
     // The core says which member the group has picked.
     let picked = app
         .policy_groups
@@ -451,7 +453,7 @@ fn exit_group_card(
     });
     let card = group_member_card(
         scope,
-        index,
+        &exit.name,
         &exit.name,
         exit.icon.as_deref(),
         exit.kind.label(),

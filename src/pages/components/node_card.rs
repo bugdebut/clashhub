@@ -61,7 +61,11 @@ pub struct ProxyCard {
 /// Clicking the delay runs the speed test for the node it belongs to. While the
 /// test runs the delay reads "测试中…". Hovering the name shows the full name,
 /// hovering the delay shows which core answered, or why the test failed.
-pub fn proxy_card(scope: &str, index: usize, card: ProxyCard, cx: &mut Context<App>) -> AnyElement {
+///
+/// The key tells the card apart from the other cards. It has to stay the same
+/// for the same card: a key that follows the place of the card would move the
+/// hover of the card to another card whenever the order changes.
+pub fn proxy_card(scope: &str, key: &str, card: ProxyCard, cx: &mut Context<App>) -> AnyElement {
     let full_name = card.name.clone();
     let title = div()
         .min_w_0()
@@ -69,7 +73,7 @@ pub fn proxy_card(scope: &str, index: usize, card: ProxyCard, cx: &mut Context<A
         .truncate()
         .child(full_name.clone());
 
-    let title = HoverCard::new(SharedString::from(format!("{scope}-node-name-{index}")))
+    let title = HoverCard::new(SharedString::from(format!("{scope}-node-name-{key}")))
         .trigger(title)
         .trigger_style(StyleRefinement::default().min_w_0().w_full())
         .content(move |_, _, cx| {
@@ -85,17 +89,20 @@ pub fn proxy_card(scope: &str, index: usize, card: ProxyCard, cx: &mut Context<A
     let delay = card
         .delay
         .as_ref()
-        .map(|delay| delay_element(scope, index, delay, cx));
+        .map(|delay| delay_element(scope, key, delay, cx));
     let subtitle = card.subtitle.clone();
     let tags = card.tags;
 
     div()
-        .id(SharedString::from(format!("{scope}-node-card-{index}")))
+        .id(SharedString::from(format!("{scope}-node-card-{key}")))
         .flex()
         .flex_col()
         .gap_2()
         .p_4()
         .min_w_0()
+        // The card fills the box it is in, so that it is as big as the place
+        // the grid gives it.
+        .flex_grow_1()
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(cx.theme().border)
@@ -144,7 +151,7 @@ pub fn proxy_card(scope: &str, index: usize, card: ProxyCard, cx: &mut Context<A
 /// The card of one node: its name, its protocol, what it can carry and its delay.
 pub fn node_card(
     scope: &str,
-    index: usize,
+    key: &str,
     node: &NodeEntry,
     caps: NodeCaps,
     latency: &Latency,
@@ -160,7 +167,7 @@ pub fn node_card(
     }
     proxy_card(
         scope,
-        index,
+        key,
         ProxyCard {
             name: node.runtime_name.clone(),
             icon: None,
@@ -183,7 +190,7 @@ pub fn node_card(
 /// that node.
 pub fn group_card(
     scope: &str,
-    index: usize,
+    key: &str,
     name: &str,
     icon: Option<&str>,
     kind_label: &str,
@@ -192,7 +199,7 @@ pub fn group_card(
 ) -> AnyElement {
     proxy_card(
         scope,
-        index,
+        key,
         ProxyCard {
             name: name.to_string(),
             icon: icon.map(str::to_string),
@@ -210,14 +217,14 @@ pub fn group_card(
 /// and no delay, so the card shows only their name and their type.
 pub fn builtin_card(
     scope: &str,
-    index: usize,
+    key: &str,
     name: &str,
     kind_label: &str,
     cx: &mut Context<App>,
 ) -> AnyElement {
     proxy_card(
         scope,
-        index,
+        key,
         ProxyCard {
             name: name.to_string(),
             icon: None,
@@ -235,12 +242,12 @@ pub fn builtin_card(
 /// delay of that one node, not of the whole subscription. While the test runs
 /// a small spinner says so. Hovering shows which core answered, or why the
 /// test failed.
-fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
+fn delay_element(scope: &str, key: &str, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
     let element = if delay.testing {
         // The spinner takes the place of the delay, so the card does not
         // change size while the node is being tested.
         div()
-            .id(SharedString::from(format!("{scope}-node-speed-{index}")))
+            .id(SharedString::from(format!("{scope}-node-speed-{key}")))
             .flex()
             .items_center()
             .justify_end()
@@ -249,7 +256,7 @@ fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>
     } else {
         let (text, color) = delay_text(&delay.latency, cx);
         div()
-            .id(SharedString::from(format!("{scope}-node-speed-{index}")))
+            .id(SharedString::from(format!("{scope}-node-speed-{key}")))
             .text_sm()
             .font_semibold()
             .text_color(color)
@@ -269,7 +276,7 @@ fn delay_element(scope: &str, index: usize, delay: &Delay, cx: &mut Context<App>
     let Some(detail) = latency_detail(&delay.latency) else {
         return clickable.into_any_element();
     };
-    HoverCard::new(SharedString::from(format!("{scope}-node-latency-{index}")))
+    HoverCard::new(SharedString::from(format!("{scope}-node-latency-{key}")))
         .trigger(clickable)
         .content(move |_, _, cx| {
             div()

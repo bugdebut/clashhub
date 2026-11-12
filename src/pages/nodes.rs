@@ -21,6 +21,7 @@ use crate::features::node_latency::Latency;
 use crate::features::subscription_manager::nodes::{
     nodes_for_tab, source_subscriptions, NodeSort, NodeSource,
 };
+use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::node_card::{card_columns, node_card};
 
 /// Page ID: page.nodes
@@ -273,7 +274,7 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
                 .grid()
                 .grid_cols(card_columns(window))
                 .gap_4()
-                .children(shown.iter().enumerate().map(|(index, node)| {
+                .children(shown.iter().map(|node| {
                     let latency = app
                         .subscriptions
                         .latency
@@ -288,7 +289,19 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
                         .get(&node.runtime_name)
                         .copied()
                         .unwrap_or_default();
-                    node_card("node", index, node, caps, &latency, testing, cx)
+                    // The card slides to its place when the order changes.
+                    FlipCard::new(
+                        node.runtime_name.clone(),
+                        node_card(
+                            "node",
+                            &node.runtime_name,
+                            node,
+                            caps,
+                            &latency,
+                            testing,
+                            cx,
+                        ),
+                    )
                 })),
         )
         .into_any_element()

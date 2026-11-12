@@ -401,7 +401,7 @@ fn member_cards(
     cx: &mut Context<App>,
 ) -> AnyElement {
     let mut cards = div().grid().grid_cols(card_columns(window)).gap_3();
-    for (index, name) in members.iter().take(SHOWN_NODES).enumerate() {
+    for name in members.iter().take(SHOWN_NODES) {
         let Some(node) = app.node_entry(name) else {
             continue;
         };
@@ -420,7 +420,7 @@ fn member_cards(
             .unwrap_or_default();
         cards = cards.child(node_card(
             &format!("exit-{group_id}"),
-            index,
+            name,
             node,
             caps,
             &latency,
