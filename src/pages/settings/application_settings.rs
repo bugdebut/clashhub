@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use crate::features::application_config::ApplicationSettings;
 use crate::features::color_schemes;
+use crate::features::panel;
 use crate::pages::settings::app_entity;
 
 pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
@@ -65,6 +66,10 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                         ApplicationSettings::set_silent_launch,
                                         cx,
                                     )),
+                                field()
+                                    .label("菜单栏面板")
+                                    .description("点菜单栏图标时弹出的面板里显示什么。")
+                                    .child(panel_items_field(cx)),
                             ])
                     })),
             )
@@ -582,6 +587,33 @@ fn switch_field(
         .accessibility_label(title)
         .checked(value(cx))
         .on_click(move |checked, _, cx| set_value(cx, *checked))
+}
+
+/// The switches of the items the panel of the menu bar icon shows.
+///
+/// Every item has a switch of its own, so the user picks what the panel holds.
+fn panel_items_field(cx: &mut App) -> Div {
+    let enabled = panel::enabled_items(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .children(panel::ALL.iter().map(|item| {
+            let item = *item;
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Switch::new(SharedString::from(format!("panel-item-{}", item.key())))
+                        .accessibility_label(item.label())
+                        .checked(enabled.contains(&item))
+                        .on_click(move |checked, _, cx| {
+                            panel::set_item_enabled(cx, item, *checked);
+                        }),
+                )
+                .child(div().text_sm().child(item.label()))
+        }))
 }
 
 /// A switch of the log settings.

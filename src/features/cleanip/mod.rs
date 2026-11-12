@@ -60,6 +60,24 @@ pub struct Report {
 /// The titles of the sections of the report, in the order they come.
 const SECTION_TITLES: [&str; 3] = ["参考维度", "风险检测", "场景适配"];
 
+/// The report of the address the machine goes out by, and how it came by.
+///
+/// It belongs to the program and not to a window: the panel of the menu bar
+/// icon shows the report as well, and that panel is a window of its own.
+#[derive(Clone, Debug, Default)]
+pub struct CleanIpState {
+    /// The report, when it was read.
+    pub report: Option<Report>,
+    /// The file the flag of the report is kept in.
+    pub flag: Option<std::path::PathBuf>,
+    /// Whether the report is being read.
+    pub loading: bool,
+    /// Why the report could not be read.
+    pub error: Option<String>,
+}
+
+impl gpui_kit::Global for CleanIpState {}
+
 /// Reads the report from the SVG of a report.
 ///
 /// The report is a picture with words in it, so the words are read out of it.

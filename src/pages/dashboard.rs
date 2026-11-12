@@ -205,8 +205,9 @@ fn text_card(
 ///
 /// The report is drawn compactly: one line for the address, and one line for
 /// every section of it. The values are coloured by how good they are.
-fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
-    let state = app.cleanip.clone();
+fn report_card(_app: &App, cx: &mut Context<App>) -> impl IntoElement {
+    // The report belongs to the program, so it is read from the global.
+    let state = cx.default_global::<cleanip::CleanIpState>().clone();
     let title = div()
         .flex()
         .items_center()

@@ -15,6 +15,7 @@ pub mod mihomo_config;
 pub mod mihomo_controller;
 pub mod node_groups;
 pub mod node_latency;
+pub mod panel;
 pub mod policy_groups;
 pub mod policy_presets;
 pub mod routing_rules;

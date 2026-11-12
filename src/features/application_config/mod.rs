@@ -116,6 +116,28 @@ impl ApplicationSettings {
         Self::set_value(cx, "node-sort", Value::from(key));
     }
 
+    /// The keys of the items the panel of the menu bar icon shows.
+    ///
+    /// The configuration only holds the keys; what a key means belongs to the
+    /// panel.
+    pub fn panel_items(cx: &App) -> Vec<String> {
+        cx.global::<Self>()
+            .value("panel-items")
+            .as_sequence()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Saves the keys of the items the panel of the menu bar icon shows.
+    pub fn set_panel_items(cx: &mut App, items: &[String]) {
+        Self::set_value(cx, "panel-items", Value::from(items.to_vec()));
+    }
+
     /// The color scheme that is used: the key of one of the schemes the
     /// application offers.
     pub fn theme_value(cx: &App) -> String {

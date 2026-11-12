@@ -4,6 +4,7 @@
 mod app;
 mod features;
 mod pages;
+mod panel;
 mod tray;
 mod ui;
 

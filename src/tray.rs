@@ -27,6 +27,9 @@ const MENU_BAR_ICON: &[u8] = include_bytes!("icon/macos/menubar/CatHeadTemplate.
 /// The id of the menu item that opens the main window.
 const SHOW_WINDOW: &str = "show-window";
 
+/// The id of the menu item that opens the panel.
+const SHOW_PANEL: &str = "show-panel";
+
 /// The id of the menu item that quits the application.
 const QUIT: &str = "quit";
 
@@ -40,6 +43,16 @@ struct TrayTarget {
 }
 
 impl Global for TrayTarget {}
+
+/// Where the icon of the menu bar is, in physical pixels.
+///
+/// The panel of the icon is placed under it, so it asks the icon itself.
+pub fn icon_rect(cx: &mut App) -> Option<tray_icon::Rect> {
+    cx.default_global::<TrayTarget>()
+        .tray
+        .as_ref()
+        .and_then(|tray| tray.rect())
+}
 
 /// Watches for the main window being closed.
 ///
@@ -214,8 +227,10 @@ fn build_menu() -> tray_icon::menu::Menu {
 
     let menu = Menu::new();
     let show = MenuItem::with_id(SHOW_WINDOW, "显示主窗口", true, None);
+    let panel = MenuItem::with_id(SHOW_PANEL, "显示面板", true, None);
     let quit = MenuItem::with_id(QUIT, "退出", true, None);
     let _ = menu.append(&show);
+    let _ = menu.append(&panel);
     let _ = menu.append(&quit);
     menu
 }
@@ -236,6 +251,7 @@ fn watch_events(cx: &mut App) {
                     let id = event.id().as_ref().to_string();
                     cx.update(|cx: &mut App| match id.as_str() {
                         SHOW_WINDOW => open_main_window(cx),
+                        SHOW_PANEL => crate::panel::toggle(cx),
                         QUIT => cx.quit(),
                         _ => {}
                     });
@@ -244,7 +260,9 @@ fn watch_events(cx: &mut App) {
                 while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
                     acted = true;
                     if matches!(event, tray_icon::TrayIconEvent::Click { .. }) {
-                        cx.update(|cx: &mut App| open_main_window(cx));
+                        // Clicking the icon opens the panel with the report of
+                        // the address, the traffic and the memory.
+                        cx.update(|cx: &mut App| crate::panel::toggle(cx));
                     }
                 }
                 if !acted {

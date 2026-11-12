@@ -153,19 +153,6 @@ pub struct ThemePreview {
     pub name: String,
 }
 
-/// The CleanIP report of the address the machine goes out by.
-#[derive(Clone, Debug, Default)]
-pub struct CleanIpState {
-    /// The report, when it was read.
-    pub report: Option<crate::features::cleanip::Report>,
-    /// The file the flag of the report is kept in.
-    pub flag: Option<PathBuf>,
-    /// Whether the report is being read.
-    pub loading: bool,
-    /// Why the report could not be read.
-    pub error: Option<String>,
-}
-
 /// The page's state for the saved configurations of the policy.
 #[derive(Clone, Debug, Default)]
 pub struct PolicyPresetsState {
@@ -236,7 +223,6 @@ pub struct App {
     /// The saved configurations of the policy.
     pub policy_presets: PolicyPresetsState,
     /// The CleanIP report of the address the machine goes out by.
-    pub cleanip: CleanIpState,
     /// The state of the log page.
     pub logs: LogsState,
     /// The theme that is shown while the pointer is over a theme in the picker.
@@ -350,7 +336,6 @@ impl Default for App {
             policy_groups: PolicyGroupsState::default(),
             routing_rules: RoutingRulesState::default(),
             policy_presets: PolicyPresetsState::default(),
-            cleanip: CleanIpState::default(),
             logs: LogsState {
                 program: logging::read_log_file(logging::APP_LOG_NAME),
                 ..LogsState::default()
@@ -1663,8 +1648,11 @@ impl App {
     /// words out of it. The site is asked on a background thread, so the page
     /// stays responsive.
     pub fn refresh_cleanip(&mut self, cx: &mut Context<Self>) {
-        self.cleanip.loading = true;
-        self.cleanip.error = None;
+        {
+            let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
+            state.loading = true;
+            state.error = None;
+        }
         cx.notify();
         let (tx, rx) = channel::<Result<crate::features::cleanip::Report, String>>();
         std::thread::spawn(move || {
@@ -1680,26 +1668,27 @@ impl App {
                 loop {
                     match rx.try_recv() {
                         Ok(result) => {
-                            this.update(&mut cx, |app, cx| {
-                                app.cleanip.loading = false;
+                            this.update(&mut cx, |_app, cx| {
+                                let state =
+                                    cx.default_global::<crate::features::cleanip::CleanIpState>();
+                                state.loading = false;
                                 match result {
                                     Ok(report) => {
                                         // The flag of the place is a picture
                                         // inside the report, so it is kept on
                                         // its own.
-                                        app.cleanip.flag =
-                                            report.flag.as_deref().and_then(|flag| {
-                                                crate::features::cleanip::save_flag(flag).ok()
-                                            });
-                                        app.cleanip.report = Some(report);
-                                        app.cleanip.error = None;
+                                        state.flag = report.flag.as_deref().and_then(|flag| {
+                                            crate::features::cleanip::save_flag(flag).ok()
+                                        });
+                                        state.report = Some(report);
+                                        state.error = None;
                                     }
                                     Err(error) => {
                                         crate::features::logging::warn(
                                             "cleanip",
                                             &format!("读取出口地址报告失败：{error}"),
                                         );
-                                        app.cleanip.error = Some(error)
+                                        state.error = Some(error)
                                     }
                                 }
                                 cx.notify();
