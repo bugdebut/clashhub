@@ -10,18 +10,23 @@
 //! every window again when a new sample of the traffic or of the memory
 //! arrives.
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::{StatsReader, StatsState};
 use crate::features::panel::{self, PanelItem};
+use crate::pages::components::cleanip_report;
 use crate::pages::components::core_charts;
 
 /// The width of the panel.
 const WIDTH: f32 = 320.0;
 /// The height of one item of the panel.
 const ITEM_HEIGHT: f32 = 56.0;
+/// The height of the item of the report: the address is big and the score has
+/// a circle around it, so the item is taller than the others.
+const REPORT_HEIGHT: f32 = 92.0;
 /// The space around the items.
 const PADDING: f32 = 16.0;
 /// The space between the icon of the menu bar and the panel.
@@ -62,10 +67,9 @@ pub fn toggle(cx: &mut App) {
 /// Opens the panel in a window of its own.
 fn open(cx: &mut App) {
     let items = panel::enabled_items(cx);
-    let bounds = panel_bounds(cx, items.len());
+    let bounds = panel_bounds(cx, &items);
     let options = WindowOptions {
-        // The panel floats above the other windows and does not take the
-        // focus: it is read, not used.
+        // The panel floats above the other windows.
         kind: WindowKind::PopUp,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // The panel draws its own frame, so the title bar of the system is
@@ -96,8 +100,16 @@ fn open(cx: &mut App) {
 }
 
 /// Where the panel is opened: under the icon of the menu bar.
-fn panel_bounds(cx: &mut App, items: usize) -> Bounds<Pixels> {
-    let size = Size::new(px(WIDTH), px(PADDING * 2.0 + items as f32 * ITEM_HEIGHT));
+fn panel_bounds(cx: &mut App, items: &[PanelItem]) -> Bounds<Pixels> {
+    let height = PADDING * 2.0
+        + items
+            .iter()
+            .map(|item| match item {
+                PanelItem::Report => REPORT_HEIGHT,
+                _ => ITEM_HEIGHT,
+            })
+            .sum::<f32>();
+    let size = Size::new(px(WIDTH), px(height));
     let display = cx.primary_display().map(|display| display.bounds());
     let Some(display) = display else {
         return Bounds::new(point(px(0.), px(0.)), size);
@@ -193,6 +205,7 @@ impl Render for PanelView {
 
         let items = panel::enabled_items(cx);
         let report = cx.default_global::<CleanIpState>().clone();
+        let flag = report.flag.clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
 
         div()
@@ -202,30 +215,33 @@ impl Render for PanelView {
             .px(px(PADDING))
             .py(px(PADDING))
             .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .children(
                 items
                     .into_iter()
-                    .map(|item| item_view(item, &report, &stats, cx)),
+                    .map(|item| item_view(item, &report, &stats, flag.as_deref(), cx)),
             )
             .into_any_element()
     }
 }
 
-/// One item of the panel: its name and the one line that says it.
+/// One item of the panel: what it says.
 fn item_view(
     item: PanelItem,
     report: &CleanIpState,
     stats: &StatsState,
+    flag: Option<&std::path::Path>,
     cx: &mut Context<PanelView>,
-) -> impl IntoElement {
-    let value = match item {
-        PanelItem::Report => report_line(report),
-        PanelItem::Traffic => core_charts::traffic_text(stats),
-        PanelItem::Memory => core_charts::memory_text(stats),
-    };
+) -> AnyElement {
+    match item {
+        PanelItem::Report => report_view(report, flag, cx),
+        PanelItem::Traffic => line_view(item, core_charts::traffic_text(stats), cx),
+        PanelItem::Memory => line_view(item, core_charts::memory_text(stats), cx),
+    }
+}
+
+/// One line of the panel: the name of the item and the line that says it.
+fn line_view(item: PanelItem, value: String, cx: &mut Context<PanelView>) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -237,36 +253,113 @@ fn item_view(
                 .child(item.label()),
         )
         .child(div().text_sm().child(value))
+        .into_any_element()
 }
 
-/// The report in one line: the address, where it is and the score.
+/// The report of the address: the address itself, the score in a circle, and
+/// where the address is.
 ///
-/// The network the address belongs to is left out: the line has to stay on one
-/// line, and the place says more than the network does.
-fn report_line(state: &CleanIpState) -> String {
+/// The address is the thing the panel is about, so it is big; the score sits in
+/// a circle, so that it can be read at a glance; the place is small, under the
+/// address, with the flag of the country.
+fn report_view(
+    state: &CleanIpState,
+    flag: Option<&std::path::Path>,
+    cx: &mut Context<PanelView>,
+) -> AnyElement {
     let Some(report) = state.report.as_ref() else {
-        return match (state.error.as_deref(), state.loading) {
-            (Some(error), _) => format!("报告没有读出来：{error}"),
-            (None, true) => "正在读取报告…".to_string(),
-            (None, false) => "还没有报告。".to_string(),
-        };
+        return div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(PanelItem::Report.label()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(match (state.error.as_deref(), state.loading) {
+                        (Some(error), _) => format!("报告没有读出来：{error}"),
+                        (None, true) => "正在读取报告…".to_string(),
+                        (None, false) => "还没有报告。".to_string(),
+                    }),
+            )
+            .into_any_element();
     };
-    let mut parts = vec![report.ip.clone()];
-    if !report.location.is_empty() {
-        parts.push(report.location.clone());
-    }
-    let score = match report.score {
-        Some(score) => [report.grade.clone(), Some(score.to_string())]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => report.score_note.clone().unwrap_or_default(),
-    };
-    if !score.is_empty() {
-        parts.push(score);
-    }
-    parts.join(" · ")
+
+    let place = [report.location.clone(), report.network.clone()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(PanelItem::Report.label()),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_semibold()
+                        .truncate()
+                        .child(report.ip.clone()),
+                )
+                .child(cleanip_report::score_circle(report, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .children(flag.map(|path| {
+                            img(path)
+                                .size(px(14.))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element()
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .truncate()
+                                .child(place),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(match report.score {
+                            Some(score) => cleanip_report::score_color(score, cx),
+                            None => cx.theme().muted_foreground,
+                        })
+                        .child(cleanip_report::grade_text(report)),
+                ),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

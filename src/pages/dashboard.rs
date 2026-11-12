@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::cleanip::{self, Report};
 use crate::features::core_stats::StatsReader;
+use crate::pages::components::cleanip_report::score_color;
 use crate::pages::components::core_charts;
 use crate::pages::settings::app_entity;
 
@@ -448,15 +449,5 @@ fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
         // Fine.
         "可试" | "适合" => Some(cx.theme().success),
         _ => None,
-    }
-}
-
-/// The colour of a score: green when it is high, orange in the middle, red when
-/// it is low.
-fn score_color(score: u32, cx: &mut Context<App>) -> Hsla {
-    match score {
-        80..=100 => cx.theme().success,
-        50..=79 => cx.theme().warning,
-        _ => cx.theme().danger,
     }
 }
