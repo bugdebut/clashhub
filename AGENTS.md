@@ -64,6 +64,7 @@ If a request changes both navigation and page content, list both IDs in the plan
 ## Commit conventions
 
 - A commit made by an agent must use the subject `<type>(<scope>): <subject>`, for example `feat(nodes): 节点卡片显示协议与 UDP 能力`.
+- Commits are made as the identity `agent <agent@localhost>`; the repository-local Git configuration sets it (`git config user.name agent && git config user.email agent@localhost`).
 - The type is one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`, `deps`. The scope is the lowercase name of the module the change belongs to.
 - The subject says in one line what changed, in the language of the changed text, without a trailing period.
 - Every agent commit adds a line to the `Unreleased` section of `CHANGELOG.md` and ends with the trailer `Co-Authored-By: Claude Code <noreply@anthropic.com>`.

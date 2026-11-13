@@ -16,6 +16,10 @@
 
 ## Commits
 
+- Commits are made as the agent identity `agent <agent@localhost>`. The
+  repository-local Git configuration sets it, so a commit picks it up
+  automatically; in a fresh clone run
+  `git config user.name agent && git config user.email agent@localhost`.
 - Human commits may use any clear subject and do not need an agent marker.
 - Agent commits must use `<type>(<scope>): <subject>`, update `CHANGELOG.md`
   under `Unreleased`, and carry the commit trailer
