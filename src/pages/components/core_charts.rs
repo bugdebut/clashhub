@@ -108,6 +108,41 @@ pub fn traffic_chart(points: Vec<TrafficPoint>, cx: &mut gpui_kit::App) -> impl 
     )
 }
 
+/// A small plot of the traffic of the core: the upload and the download.
+///
+/// The panel has little room, so the plot has neither axes nor a grid: only
+/// the two lines show, and the rates of the moment are written under them.
+pub fn traffic_sparkline(points: Vec<TrafficPoint>, cx: &gpui_kit::App) -> impl IntoElement {
+    let up_color = upload_color(cx);
+    let down_color = download_color(cx);
+    // The area under the line is not filled, so only the two lines show.
+    let no_fill = cx.theme().chart_2.opacity(0.);
+    // The scale of the chart needs a range: when there is no traffic at all,
+    // every value is the same and the chart would draw nothing. The range
+    // starts at one byte per second, so the line still shows.
+    let peak = points
+        .iter()
+        .map(|point| point.up.max(point.down) as f64)
+        .fold(1.0, f64::max);
+    div().size_full().child(
+        AreaChart::new(points)
+            .id("panel-traffic-chart")
+            .x(|point| time_label(point.time))
+            .y(|point| point.up as f64)
+            .stroke(up_color)
+            .fill(no_fill)
+            .y(|point| point.down as f64)
+            .stroke(down_color)
+            .fill(no_fill)
+            .linear()
+            .y_domain(0., peak)
+            .x_axis(false)
+            .y_axis(false)
+            .grid(false)
+            .interactive(false),
+    )
+}
+
 /// The chart of the memory the core takes.
 pub fn memory_chart(points: Vec<MemoryPoint>, cx: &mut gpui_kit::App) -> impl IntoElement {
     let color = cx.theme().chart_4;

@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::cleanip::{self, Report};
 use crate::features::core_stats::StatsReader;
+use crate::pages::components::cleanip_report;
 use crate::pages::components::cleanip_report::score_color;
 use crate::pages::components::core_charts;
 use crate::pages::settings::app_entity;
@@ -235,7 +236,7 @@ fn report_card(_app: &App, cx: &mut Context<App>) -> impl IntoElement {
                             }
                         }),
                 )
-                .child(site_link(cx)),
+                .child(cleanip_report::site_brand(cx)),
         );
 
     let content = match state.report.clone() {
@@ -255,37 +256,22 @@ fn report_card(_app: &App, cx: &mut Context<App>) -> impl IntoElement {
     text_card(title, content, cx)
 }
 
-/// The link to the site of the report, with the icon of the site.
-fn site_link(cx: &mut Context<App>) -> impl IntoElement {
-    let icon = match cleanip::cached_favicon() {
-        Some(path) => img(path)
-            .size(px(14.0))
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        None => div().size(px(14.0)).into_any_element(),
-    };
-    div()
-        .id(SharedString::from("cleanip-site"))
-        .flex()
-        .items_center()
-        .gap_1()
-        .px_1()
-        .rounded(cx.theme().radius)
-        .cursor_pointer()
-        .hover(|this| this.bg(cx.theme().accent.opacity(0.1)))
-        .on_click(|_, _, cx| {
-            cx.open_with_system(std::path::Path::new(cleanip::SITE_URL));
-        })
-        .child(icon)
-        .child(div().text_xs().child("cleanip.io"))
-}
-
 /// The report itself: the address, the score and what the report says.
+///
+/// The address is big, because it is what the report is about; the grade and
+/// the score sit to the right of it, the score in a circle. Under it is where
+/// the address is, with the flag of the country. What the report says about
+/// the address is under that, every section of it.
 fn report_view(
     report: &Report,
     flag: Option<std::path::PathBuf>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
+    let place = [report.location.clone(), report.network.clone()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     div()
         .flex()
         .flex_col()
@@ -296,68 +282,34 @@ fn report_view(
                 .items_center()
                 .justify_between()
                 .gap_3()
+                .min_w_0()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_semibold()
-                                .truncate()
-                                .child(report.ip.clone()),
-                        )
-                        .children(flag.map(|path| {
-                            img(path)
-                                .size(px(16.0))
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element()
-                        }))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .child(
-                                    [report.location.clone(), report.network.clone()]
-                                        .into_iter()
-                                        .filter(|part| !part.is_empty())
-                                        .collect::<Vec<_>>()
-                                        .join(" · "),
-                                ),
-                        ),
+                        .text_xl()
+                        .font_semibold()
+                        .truncate()
+                        .child(report.ip.clone()),
                 )
+                .child(cleanip_report::score_with_grade(report, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .children(flag.map(|path| {
+                    img(path)
+                        .size(px(16.0))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                }))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(match report.score {
-                                    Some(score) => score_color(score, cx),
-                                    // The site has no score for this address.
-                                    None => cx.theme().muted_foreground,
-                                })
-                                .child(match report.score {
-                                    Some(score) => [report.grade.clone(), Some(score.to_string())]
-                                        .into_iter()
-                                        .flatten()
-                                        .collect::<Vec<_>>()
-                                        .join(" "),
-                                    None => report.score_note.clone().unwrap_or_default(),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("CleanIP 评分"),
-                        ),
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(place),
                 ),
         )
         .when(!report.dimensions.is_empty(), |this| {

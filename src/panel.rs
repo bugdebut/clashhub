@@ -22,11 +22,15 @@ use crate::pages::components::core_charts;
 
 /// The width of the panel.
 const WIDTH: f32 = 320.0;
-/// The height of one item of the panel.
-const ITEM_HEIGHT: f32 = 56.0;
 /// The height of the item of the report: the address is big and the score has
 /// a circle around it, so the item is taller than the others.
-const REPORT_HEIGHT: f32 = 92.0;
+const REPORT_HEIGHT: f32 = 70.0;
+/// The height of the item of the traffic: the plot of it and the rates.
+const TRAFFIC_HEIGHT: f32 = 60.0;
+/// The height of the item of the memory: one line of text.
+const MEMORY_HEIGHT: f32 = 24.0;
+/// The space between the items.
+const GAP_BETWEEN: f32 = 12.0;
 /// The space around the items.
 const PADDING: f32 = 16.0;
 /// The space between the icon of the menu bar and the panel.
@@ -102,13 +106,8 @@ fn open(cx: &mut App) {
 /// Where the panel is opened: under the icon of the menu bar.
 fn panel_bounds(cx: &mut App, items: &[PanelItem]) -> Bounds<Pixels> {
     let height = PADDING * 2.0
-        + items
-            .iter()
-            .map(|item| match item {
-                PanelItem::Report => REPORT_HEIGHT,
-                _ => ITEM_HEIGHT,
-            })
-            .sum::<f32>();
+        + items.iter().map(|item| item_height(*item)).sum::<f32>()
+        + GAP_BETWEEN * items.len().saturating_sub(1) as f32;
     let size = Size::new(px(WIDTH), px(height));
     let display = cx.primary_display().map(|display| display.bounds());
     let Some(display) = display else {
@@ -126,6 +125,15 @@ fn panel_bounds(cx: &mut App, items: &[PanelItem]) -> Bounds<Pixels> {
         return top_right(display, size);
     }
     centered_on(rect, scale, size, display)
+}
+
+/// The height of one item of the panel.
+fn item_height(item: PanelItem) -> f32 {
+    match item {
+        PanelItem::Report => REPORT_HEIGHT,
+        PanelItem::Traffic => TRAFFIC_HEIGHT,
+        PanelItem::Memory => MEMORY_HEIGHT,
+    }
 }
 
 /// The place of the panel: centered on the icon of the menu bar.
@@ -211,7 +219,7 @@ impl Render for PanelView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(GAP_BETWEEN))
             .px(px(PADDING))
             .py(px(PADDING))
             .bg(cx.theme().background)
@@ -235,33 +243,42 @@ fn item_view(
 ) -> AnyElement {
     match item {
         PanelItem::Report => report_view(report, flag, cx),
-        PanelItem::Traffic => line_view(item, core_charts::traffic_text(stats), cx),
-        PanelItem::Memory => line_view(item, core_charts::memory_text(stats), cx),
+        PanelItem::Traffic => traffic_view(stats, cx),
+        PanelItem::Memory => div()
+            .text_sm()
+            .child(core_charts::memory_text(stats))
+            .into_any_element(),
     }
 }
 
-/// One line of the panel: the name of the item and the line that says it.
-fn line_view(item: PanelItem, value: String, cx: &mut Context<PanelView>) -> AnyElement {
+/// The traffic of the core: a small plot of it, and the rates of the moment.
+fn traffic_view(stats: &StatsState, cx: &mut Context<PanelView>) -> AnyElement {
+    let points = core_charts::traffic_points(&stats.traffic);
     div()
         .flex()
         .flex_col()
         .gap_1()
         .child(
             div()
+                .h(px(TRAFFIC_HEIGHT - 20.0))
+                .child(core_charts::traffic_sparkline(points, cx)),
+        )
+        .child(
+            div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(item.label()),
+                .child(core_charts::traffic_text(stats)),
         )
-        .child(div().text_sm().child(value))
         .into_any_element()
 }
 
-/// The report of the address: the address itself, the score in a circle, and
-/// where the address is.
+/// The report of the address: the address itself, the grade and the score in a
+/// circle, and where the address is.
 ///
-/// The address is the thing the panel is about, so it is big; the score sits in
-/// a circle, so that it can be read at a glance; the place is small, under the
-/// address, with the flag of the country.
+/// The address is the thing the panel is about, so it is big; the grade and the
+/// score sit to the right of it, the score in a circle, so that it can be read
+/// at a glance; the place is small, under the address, with the flag of the
+/// country and the brand of the site.
 fn report_view(
     state: &CleanIpState,
     flag: Option<&std::path::Path>,
@@ -269,24 +286,12 @@ fn report_view(
 ) -> AnyElement {
     let Some(report) = state.report.as_ref() else {
         return div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(PanelItem::Report.label()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(match (state.error.as_deref(), state.loading) {
-                        (Some(error), _) => format!("报告没有读出来：{error}"),
-                        (None, true) => "正在读取报告…".to_string(),
-                        (None, false) => "还没有报告。".to_string(),
-                    }),
-            )
+            .text_sm()
+            .child(match (state.error.as_deref(), state.loading) {
+                (Some(error), _) => format!("报告没有读出来：{error}"),
+                (None, true) => "正在读取报告…".to_string(),
+                (None, false) => "还没有报告。".to_string(),
+            })
             .into_any_element();
     };
 
@@ -302,12 +307,6 @@ fn report_view(
         .gap_2()
         .child(
             div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(PanelItem::Report.label()),
-        )
-        .child(
-            div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -320,7 +319,7 @@ fn report_view(
                         .truncate()
                         .child(report.ip.clone()),
                 )
-                .child(cleanip_report::score_circle(report, cx)),
+                .child(cleanip_report::score_with_grade(report, cx)),
         )
         .child(
             div()
@@ -349,15 +348,7 @@ fn report_view(
                                 .child(place),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(match report.score {
-                            Some(score) => cleanip_report::score_color(score, cx),
-                            None => cx.theme().muted_foreground,
-                        })
-                        .child(cleanip_report::grade_text(report)),
-                ),
+                .child(cleanip_report::site_brand(cx)),
         )
         .into_any_element()
 }

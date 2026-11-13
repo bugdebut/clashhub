@@ -2,15 +2,15 @@
 //!
 //! The overview page and the panel of the menu bar icon both show the report:
 //! the address the machine goes out by, where it is and the score the site
-//! gives it. The colour of the score and the circle that draws it live here,
-//! so that both places look the same.
+//! gives it. The colour of the score, the circle that draws it and the brand
+//! of the site live here, so that both places look the same.
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size as ComponentSize};
 use gpui_kit::*;
 
-use crate::features::cleanip::Report;
+use crate::features::cleanip::{self, Report};
 
 /// The colour of a score: green when it is high, orange in the middle, red when
 /// it is low.
@@ -48,6 +48,29 @@ pub fn score_circle(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
         )
 }
 
+/// The score of the report with the grade beside it.
+///
+/// The grade is the letter the site gives the score; it stands to the left of
+/// the circle, in the colour of the score.
+pub fn score_with_grade(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
+    let color = match report.score {
+        Some(score) => score_color(score, cx),
+        None => cx.theme().muted_foreground,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_xl()
+                .font_semibold()
+                .text_color(color)
+                .child(grade_text(report)),
+        )
+        .child(score_circle(report, cx))
+}
+
 /// The grade the site gives the score.
 ///
 /// The site has no grade for an address it has not scored; then it says why
@@ -57,6 +80,33 @@ pub fn grade_text(report: &Report) -> String {
         Some(grade) => grade.clone(),
         None => report.score_note.clone().unwrap_or_default(),
     }
+}
+
+/// The brand of the site of the report: its icon and its name.
+///
+/// Clicking it opens the site of the report.
+pub fn site_brand(cx: &mut gpui_kit::App) -> impl IntoElement {
+    let icon = match cleanip::cached_favicon() {
+        Some(path) => img(path)
+            .size(px(14.0))
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        None => div().size(px(14.0)).into_any_element(),
+    };
+    div()
+        .id(SharedString::from("cleanip-site"))
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .hover(|this| this.bg(cx.theme().accent.opacity(0.1)))
+        .on_click(|_, _, cx| {
+            cx.open_with_system(std::path::Path::new(cleanip::SITE_URL));
+        })
+        .child(icon)
+        .child(div().text_xs().child("cleanip.io"))
 }
 
 #[cfg(test)]
