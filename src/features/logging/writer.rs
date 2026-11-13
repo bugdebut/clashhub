@@ -165,6 +165,7 @@ impl LogWriter {
                 hour: 0,
                 minute: 0,
                 second: 0,
+                millis: 0,
             },
             RotationReason::Size => now,
         };
@@ -270,6 +271,7 @@ mod tests {
             hour,
             minute: 0,
             second: 0,
+            millis: 0,
         }
     }
 

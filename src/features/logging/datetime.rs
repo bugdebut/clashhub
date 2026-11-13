@@ -21,6 +21,8 @@ pub struct DateTime {
     pub minute: u32,
     /// The second, from 0 to 59.
     pub second: u32,
+    /// The thousandth of a second, from 0 to 999.
+    pub millis: u16,
 }
 
 impl DateTime {
@@ -46,15 +48,25 @@ impl DateTime {
             self.year, self.month, self.day, self.hour, self.minute, self.second
         )
     }
+
+    /// The moment as `YYYY-MM-DD HH:MM:SS.mmm`, the way a log line shows it.
+    ///
+    /// The thousandth tells the lines of one second apart, so they can be put
+    /// in the right order.
+    pub fn timestamp_with_millis(&self) -> String {
+        format!("{}.{:03}", self.timestamp(), self.millis)
+    }
 }
 
 /// The current local time.
 pub fn now() -> DateTime {
-    let seconds = SystemTime::now()
+    let (seconds, millis) = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
+        .map(|elapsed| (elapsed.as_secs() as i64, elapsed.subsec_millis() as u16))
         .unwrap_or_default();
-    from_unix_seconds(seconds)
+    let mut moment = from_unix_seconds(seconds);
+    moment.millis = millis;
+    moment
 }
 
 /// The local time of a Unix timestamp.
@@ -80,6 +92,7 @@ pub fn from_unix_seconds(seconds: i64) -> DateTime {
             hour: parts.tm_hour as u32,
             minute: parts.tm_min as u32,
             second: parts.tm_sec as u32,
+            millis: 0,
         }
     }
     #[cfg(not(unix))]
@@ -102,6 +115,7 @@ fn from_unix_seconds_utc(seconds: i64) -> DateTime {
         hour: (rest / 3_600) as u32,
         minute: ((rest % 3_600) / 60) as u32,
         second: (rest % 60) as u32,
+        millis: 0,
     }
 }
 
@@ -175,10 +189,12 @@ mod tests {
             hour: 3,
             minute: 4,
             second: 5,
+            millis: 678,
         };
         assert_eq!(moment.date_text(), "2026-01-02");
         assert_eq!(moment.time_text(), "03-04-05");
         assert_eq!(moment.timestamp(), "2026-01-02 03:04:05");
+        assert_eq!(moment.timestamp_with_millis(), "2026-01-02 03:04:05.678");
         assert_eq!(moment.day(), (2026, 1, 2));
     }
 }

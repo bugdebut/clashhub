@@ -189,6 +189,34 @@ pub fn log_directory() -> Result<PathBuf, String> {
     core_manager::log_dir().map_err(|error| error.to_string())
 }
 
+/// The logger of the program.
+///
+/// The program writes its log with the standard `log` facade; this is the
+/// logger behind it. The lines go into the program's log file, so the page and
+/// the tools that read the file keep working. The shape of a line is written
+/// here and nowhere else, so the page can rely on it.
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, _metadata: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let now = datetime::now();
+        let line = format!(
+            "{} {:<5} [{}] {}",
+            now.timestamp_with_millis(),
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        write_to(&APP_WRITER, &line);
+    }
+
+    fn flush(&self) {}
+}
+
 /// Sets the log up: the files are opened and the program starts writing.
 pub fn init(cx: &mut App) {
     let policy = policy_from_settings(cx);
@@ -211,6 +239,12 @@ pub fn init(cx: &mut App) {
         }
         Err(error) => eprintln!("{error}"),
     }
+    // The standard logger is put in place, so the program writes its log
+    // through it.
+    if log::set_boxed_logger(Box::new(Logger)).is_err() {
+        eprintln!("日志的 logger 装不上去，程序不写日志。");
+    }
+    log::set_max_level(log::LevelFilter::Info);
     info(
         "app",
         &format!("程序启动（版本 {}）", env!("CARGO_PKG_VERSION")),
@@ -221,18 +255,21 @@ pub fn init(cx: &mut App) {
 }
 
 /// Writes what the program does into the program's log.
-pub fn info(scope: &str, message: &str) {
-    write("INFO", scope, message);
+///
+/// The scope is the part of the program the line is about; it is the target of
+/// the line in the log.
+pub fn info(scope: &'static str, message: &str) {
+    log::info!(target: scope, "{message}");
 }
 
 /// Writes what may go wrong into the program's log.
-pub fn warn(scope: &str, message: &str) {
-    write("WARN", scope, message);
+pub fn warn(scope: &'static str, message: &str) {
+    log::warn!(target: scope, "{message}");
 }
 
 /// Writes what went wrong into the program's log.
-pub fn error(scope: &str, message: &str) {
-    write("ERROR", scope, message);
+pub fn error(scope: &'static str, message: &str) {
+    log::error!(target: scope, "{message}");
 }
 
 /// The rotation rules that are set now.
@@ -264,13 +301,6 @@ pub fn apply_policy(cx: &App) {
             writer.set_policy(policy);
         }
     }
-}
-
-/// Writes a line into the program's log.
-fn write(level: &str, scope: &str, message: &str) {
-    let now = datetime::now();
-    let line = format!("{} {:<5} [{}] {}", now.timestamp(), level, scope, message);
-    write_to(&APP_WRITER, &line);
 }
 
 /// Writes a line into the core's log.

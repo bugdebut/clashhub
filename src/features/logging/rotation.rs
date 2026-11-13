@@ -129,6 +129,7 @@ mod tests {
             hour: 12,
             minute: 0,
             second: 0,
+            millis: 0,
         }
     }
 

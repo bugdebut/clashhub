@@ -240,8 +240,7 @@ pub fn builtin_card(
 ///
 /// Clicking it tests the node it belongs to again: the core is asked for the
 /// delay of that one node, not of the whole subscription. While the test runs
-/// a small spinner says so. Hovering shows which core answered, or why the
-/// test failed.
+/// a small spinner says so. There is no tip on hover: the number says it all.
 fn delay_element(scope: &str, key: &str, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
     let element = if delay.testing {
         // The spinner takes the place of the delay, so the card does not
@@ -273,20 +272,7 @@ fn delay_element(scope: &str, key: &str, delay: &Delay, cx: &mut Context<App>) -
             });
         }
     });
-    let Some(detail) = latency_detail(&delay.latency) else {
-        return clickable.into_any_element();
-    };
-    HoverCard::new(SharedString::from(format!("{scope}-node-latency-{key}")))
-        .trigger(clickable)
-        .content(move |_, _, cx| {
-            div()
-                .p_2()
-                .max_w(px(360.0))
-                .text_sm()
-                .text_color(cx.theme().foreground)
-                .child(detail.clone())
-        })
-        .into_any_element()
+    clickable.into_any_element()
 }
 
 /// The delay as text and the colour it is shown in.
@@ -325,14 +311,5 @@ pub fn card_columns(window: &Window) -> u16 {
         2
     } else {
         1
-    }
-}
-
-/// The text shown on hover: which core answered, or why the test failed.
-fn latency_detail(latency: &Latency) -> Option<String> {
-    match latency {
-        Latency::Measured { via, .. } => Some(via.clone()),
-        Latency::Failed(reason) => Some(reason.clone()),
-        Latency::Pending => None,
     }
 }

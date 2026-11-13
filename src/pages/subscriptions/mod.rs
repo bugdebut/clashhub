@@ -420,24 +420,30 @@ fn subscription_card(
         (!subscription.auto_update).then(|| auto_update_off_icon(&subscription.id, cx));
     // A subscription that comes from a file on this computer says so.
     let local = is_local(&subscription.url).then(|| {
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child("本地")
+        badge_icon(
+            format!("local-{}", subscription.id),
+            IconName::FileText,
+            "本地订阅",
+            cx.theme().muted_foreground,
+        )
     });
     // A subscription whose traffic is used up or whose time is over does not
     // bring its nodes along, so it says why.
     let exhausted = subscription.usage.exhausted().then(|| {
-        div()
-            .text_xs()
-            .text_color(cx.theme().warning)
-            .child("已用完")
+        badge_icon(
+            format!("exhausted-{}", subscription.id),
+            IconName::CircleAlert,
+            "已用完",
+            cx.theme().warning,
+        )
     });
     let expired = subscription.usage.expired(now).then(|| {
-        div()
-            .text_xs()
-            .text_color(cx.theme().warning)
-            .child("已过期")
+        badge_icon(
+            format!("expired-{}", subscription.id),
+            IconName::TriangleAlert,
+            "已过期",
+            cx.theme().warning,
+        )
     });
 
     div()
@@ -535,17 +541,35 @@ fn subscription_card(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} 个节点", subscription.node_count))
-                        .child(format!(
-                            "更新于 {}",
-                            format_relative_time(subscription.updated_at, now)
-                        ))
-                        .child(match subscription.usage.expire {
-                            Some(expire) => format!("到期 {}", format_unix_date(expire)),
-                            None => "无到期信息".to_string(),
-                        }),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Icon::new(IconName::Network).with_size(Size::Small))
+                                .child(format!("{} 个节点", subscription.node_count)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Icon::new(IconName::RefreshCw).with_size(Size::Small))
+                                .child(format_relative_time(subscription.updated_at, now)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Icon::new(IconName::Calendar).with_size(Size::Small))
+                                .child(match subscription.usage.expire {
+                                    Some(expire) => format_unix_date(expire),
+                                    None => "无到期信息".to_string(),
+                                }),
+                        ),
                 )
                 .child(expiry_badge(subscription, now, cx)),
         )
@@ -579,6 +603,17 @@ fn subscription_card(
                     .value(usage.percent()),
                 ),
         )
+}
+
+/// A small icon that says a state of the subscription, with a tip.
+///
+/// The icon says it faster than a word, and the tip says what it means.
+fn badge_icon(id: String, icon: IconName, tip: &'static str, color: Hsla) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("subscription-{id}")))
+        .flex_shrink_0()
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(Icon::new(icon).with_size(Size::Small).text_color(color))
 }
 
 fn enabled_dot(enabled: bool, cx: &mut Context<App>) -> Div {

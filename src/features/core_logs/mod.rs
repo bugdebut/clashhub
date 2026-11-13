@@ -51,7 +51,10 @@ impl CoreLogLine {
     /// two ways, so this is how a line of the file is recognised in the
     /// stream.
     pub fn same_as(&self, other: &CoreLogLine) -> bool {
-        self.time == other.time && self.level == other.level && self.message == other.message
+        clock_of(self.time.as_deref().unwrap_or_default())
+            == clock_of(other.time.as_deref().unwrap_or_default())
+            && self.level == other.level
+            && self.message == other.message
     }
 }
 
@@ -66,7 +69,7 @@ pub fn parse_file_line(line: &str) -> Option<CoreLogLine> {
     let level = value_of(line, "level")?;
     let message = value_of(line, "msg")?;
     Some(CoreLogLine {
-        time: clock_of(&time),
+        time: stamp_of(&time),
         level,
         message,
     })
@@ -116,12 +119,33 @@ fn find_key(line: &str, key: &str) -> Option<usize> {
     None
 }
 
-/// The time of day of a timestamp.
+/// The date and the time of a line, as `YYYY-MM-DD HH:MM:SS`.
 ///
-/// The core writes the whole time in its log file but only the time of day in
-/// the stream, so the file is shortened to the same.
+/// The core writes the whole time in its log file, but only the time of day in
+/// the stream. A line of the stream is from now, so it gets the date of today.
+/// Both kinds of lines therefore say the same thing, and the order of the
+/// strings is the order of the times.
+fn stamp_of(time: &str) -> Option<String> {
+    let clock = clock_of(time)?;
+    let date = match time.split_once('T') {
+        // The core wrote the whole time: its own day is used.
+        Some((date, _)) => date.to_string(),
+        // Only the time of day: the line is from now.
+        None => crate::features::logging::datetime::now().date_text(),
+    };
+    Some(format!("{date} {clock}"))
+}
+
+/// The time of day of a timestamp: `13:40:54`.
+///
+/// The timestamp is either the whole time of the core
+/// (`2026-11-09T13:40:54.893579000+08:00`) or only the time of day
+/// (`13:40:54`).
 fn clock_of(timestamp: &str) -> Option<String> {
-    let time = timestamp.split('T').nth(1)?;
+    let time = match timestamp.split_once('T') {
+        Some((_, time)) => time,
+        None => timestamp,
+    };
     if time.len() < 8 {
         return None;
     }
@@ -166,7 +190,7 @@ pub fn parse_line(text: &str) -> CoreLogLine {
     if let Ok(structured) = serde_json::from_str::<StructuredLine>(text) {
         if let Some(message) = structured.message {
             return CoreLogLine {
-                time: structured.time,
+                time: structured.time.as_deref().and_then(stamp_of),
                 level: structured.level.unwrap_or_else(|| "info".to_string()),
                 message,
             };
@@ -387,9 +411,39 @@ mod tests {
         let line = parse_line(
             r#"{"time":"00:51:24","level":"info","message":"Start initial configuration","fields":[]}"#,
         );
-        assert_eq!(line.time.as_deref(), Some("00:51:24"));
+        // The core only says the time of day in the stream; the line is from
+        // now, so it gets the date of today.
+        let today = crate::features::logging::datetime::now().date_text();
+        assert_eq!(
+            line.time.as_deref(),
+            Some(format!("{today} 00:51:24").as_str())
+        );
         assert_eq!(line.level, "info");
         assert_eq!(line.message, "Start initial configuration");
+    }
+
+    #[test]
+    fn a_line_of_the_log_file_keeps_the_day_the_core_wrote() {
+        let line = parse_file_line(
+            r#"time="2026-11-09T13:40:54.893579000+08:00" level=info msg="Start initial provider""#,
+        )
+        .expect("the line is read");
+        assert_eq!(line.time.as_deref(), Some("2026-11-09 13:40:54"));
+    }
+
+    #[test]
+    fn a_line_of_the_file_and_a_line_of_the_stream_are_the_same_line() {
+        let file = CoreLogLine {
+            time: Some("2026-11-09 13:40:54".to_string()),
+            level: "info".to_string(),
+            message: "Start initial provider".to_string(),
+        };
+        let stream = CoreLogLine {
+            time: Some("2026-11-14 13:40:54".to_string()),
+            level: "info".to_string(),
+            message: "Start initial provider".to_string(),
+        };
+        assert!(file.same_as(&stream));
     }
 
     #[test]
@@ -458,7 +512,8 @@ mod tests {
             "Start initial provider",
         ))
         .unwrap();
-        assert_eq!(line.time.as_deref(), Some("13:40:54"));
+        // The day the core wrote is kept, so the lines sort by the time.
+        assert_eq!(line.time.as_deref(), Some("2026-11-09 13:40:54"));
         assert_eq!(line.level, "info");
         assert_eq!(line.message, "Start initial provider");
     }

@@ -5,6 +5,9 @@
 # a terminal window: the icon comes from the `Info.plist` of the bundle, and
 # `open` hands the application to LaunchServices instead of a shell.
 #
+# The script checks what it needs before it builds, and says what to install
+# when something is missing.
+#
 # Usage:
 #   scripts/build-macos-app.sh              # release build
 #   scripts/build-macos-app.sh --debug      # debug build
@@ -24,10 +27,23 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 
-if [[ ! "$(uname -s)" == "Darwin" ]]; then
-    echo "这个脚本只能在 macOS 上运行。" >&2
+# Says what is missing and how to get it, then stops.
+missing() {
+    echo "==> 缺少 $1" >&2
+    echo "    $2" >&2
     exit 1
+}
+
+if [[ ! "$(uname -s)" == "Darwin" ]]; then
+    missing "macOS" "这个脚本只能在 macOS 上运行；Windows 用 scripts/build-windows.ps1，Linux 用 scripts/build-linux.sh。"
 fi
+
+command -v cargo >/dev/null 2>&1 ||
+    missing "cargo" "装 Rust：https://rustup.rs （装完用 rustup default stable 选工具链）"
+command -v rustup >/dev/null 2>&1 ||
+    missing "rustup" "装 Rust：https://rustup.rs"
+xcode-select -p >/dev/null 2>&1 ||
+    missing "Xcode 的命令行工具" "xcode-select --install"
 
 echo "==> 编译 ($PROFILE)"
 if [[ "$PROFILE" == "release" ]]; then
@@ -79,9 +95,11 @@ PLIST
 # it is signed with an ad-hoc signature here. A real distribution needs a
 # developer certificate.
 echo "==> 临时签名"
-codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || {
-    echo "签名失败，程序仍可在本机运行。" >&2
-}
+if ! command -v codesign >/dev/null 2>&1; then
+    echo "    没有 codesign（Xcode 的命令行工具没装全），跳过签名；程序仍可在本机运行。"
+elif ! codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1; then
+    echo "    签名失败，程序仍可在本机运行。"
+fi
 
 echo "==> 完成"
 echo "    $APP"

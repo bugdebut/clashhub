@@ -32,7 +32,9 @@ const TABS: [&str; 2] = ["程序日志", "内核日志"];
 /// The columns of the table of a log: the key, the name and the width the
 /// column starts at.
 const COLUMNS: [(&str, &str, f32); 4] = [
-    ("time", "时间", 170.),
+    // The time is a date and a time of day, so the column is wide enough for
+    // both.
+    ("time", "时间", 190.),
     ("level", "级别", 90.),
     ("scope", "来源", 130.),
     ("message", "内容", 600.),

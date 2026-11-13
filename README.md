@@ -31,6 +31,8 @@ If the tray icon cannot be created, the application keeps the old behaviour and 
 
 `cargo run` and the bare executable always run inside a terminal, so they come with a terminal window. The application bundle is the way to run the application without one.
 
+Every platform has a script under `scripts/`. The scripts check what they need before they build and say what to install when something is missing.
+
 macOS:
 
 ```bash
@@ -39,9 +41,24 @@ scripts/build-macos-app.sh --debug    # debug build
 open dist/Yanet-Clash.app
 ```
 
-The script writes `dist/Yanet-Clash.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears.
+The script writes `dist/Yanet-Clash.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears. It needs `cargo` (Rust via <https://rustup.rs>) and the command line tools of Xcode (`xcode-select --install`).
 
-Windows: the executable is built with `windows_subsystem = "windows"`, so it never opens a console window, and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+```
+
+The script writes `dist/Yanet-Clash-<version>-windows-x86_64.zip` with the executable in it. The executable never opens a console window (the program is built with `windows_subsystem = "windows"`), and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+
+Linux:
+
+```bash
+scripts/build-linux.sh               # release build
+sudo scripts/install-linux.sh        # install it (to /usr/local/bin and /usr/share)
+```
+
+The build script writes `dist/yanet-clash-<version>-linux-x86_64.tar.gz` with the executable, the icon for the icon theme and the menu entry for the applications menu. The install script puts them in the usual places; it needs `tar` for the build and root for the install.
 
 The Dock icon of the bare executable (without the bundle) is set at runtime through `-[NSApplication setApplicationIconImage:]`, so `cargo run` shows the CatHead icon as well.
 
