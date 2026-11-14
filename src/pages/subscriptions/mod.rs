@@ -7,6 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
@@ -432,7 +433,7 @@ fn subscription_card(
     let exhausted = subscription.usage.exhausted().then(|| {
         badge_icon(
             format!("exhausted-{}", subscription.id),
-            IconName::CircleAlert,
+            IconName::Ban,
             "已用完",
             cx.theme().warning,
         )
@@ -444,6 +445,30 @@ fn subscription_card(
             "已过期",
             cx.theme().warning,
         )
+    });
+    // The error of the last update is marked on the card; hovering says what
+    // the error was.
+    let error = subscription.last_error.clone().map(|error| {
+        HoverCard::new(SharedString::from(format!(
+            "subscription-error-{}",
+            subscription.id
+        )))
+        .trigger(
+            div().flex_shrink_0().child(
+                Icon::new(IconName::CircleAlert)
+                    .with_size(Size::Small)
+                    .text_color(cx.theme().danger),
+            ),
+        )
+        .content(move |_, _, cx| {
+            div()
+                .p_2()
+                .max_w(px(360.))
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(error.clone())
+        })
+        .into_any_element()
     });
 
     div()
@@ -526,6 +551,7 @@ fn subscription_card(
                 .children(local)
                 .children(exhausted)
                 .children(expired)
+                .children(error)
                 .when(busy, |this| {
                     this.child(Spinner::new().with_size(Size::Small))
                 }),
