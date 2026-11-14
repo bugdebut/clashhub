@@ -1,0 +1,79 @@
+//! The tests of the program.
+//!
+//! The page has several tabs. The first one is the exit check: it asks a list
+//! of sites which address they see, so the user sees whether the rules of the
+//! core send the traffic out through one address or through several.
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+
+use crate::app::App;
+use crate::pages::settings::app_entity;
+
+mod exit_check;
+
+/// The tabs of the page.
+const TABS: [&str; 1] = ["出口检测"];
+
+/// Page ID: page.tests
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(page_header(cx))
+        .child(tab_bar(app, cx))
+        .child(content(window, cx))
+}
+
+/// The head of the page: what the page is for.
+fn page_header(cx: &mut Context<App>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().text_lg().font_semibold().child("测试"))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("看看这台机器出去的时候是什么样子的。"),
+        )
+}
+
+/// The tabs that switch between the tests.
+fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
+    div()
+        .px_4()
+        .pt_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            TabBar::new("tests-tabs")
+                .underline()
+                .selected_index(app.tests.tab)
+                .children(TABS.iter().map(|label| Tab::new().label(*label)))
+                .on_click(move |index, window, cx| {
+                    let tab = *index;
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.select_test_tab(tab, cx));
+                    }
+                }),
+        )
+}
+
+/// The test that is shown.
+fn content(window: &mut Window, cx: &mut Context<App>) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        // The first tab is the exit check; the other tabs come later.
+        .child(exit_check::render(window, cx))
+}

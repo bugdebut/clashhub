@@ -21,6 +21,7 @@ application:
   log-rotation-max-files: 10 # 最多保留的日志文件数量（含当前文件），1–100
 
 # 全局配置：https://wiki.metacubex.one/config/general/
+mixed-port: 7890 # 内核的本机代理端口（HTTP 和 SOCKS 都在这个端口上）；出口检测用它来问各个站点看到的是哪个出口地址
 allow-lan: false
 bind-address: "127.0.0.1"
 lan-allowed-ips:

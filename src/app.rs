@@ -25,6 +25,7 @@ use crate::{
         DownloadProgress, InitializationState,
     },
     features::core_stats,
+    features::exit_check,
     features::logging,
     features::mihomo_config::MihomoSettings,
     features::mihomo_controller::{self, CoreProvider, DelayError},
@@ -198,6 +199,13 @@ pub const PROGRAM_LOG_TAB: usize = 0;
 /// The tab of the log page that shows the live log of the core.
 pub const CORE_LOG_TAB: usize = 1;
 
+/// The state of the tests page.
+#[derive(Clone, Debug, Default)]
+pub struct TestsState {
+    /// Which tab is shown: 0 is the exit check.
+    pub tab: usize,
+}
+
 /// The state of the log page.
 #[derive(Clone, Debug, Default)]
 pub struct LogsState {
@@ -225,6 +233,8 @@ pub struct App {
     /// The CleanIP report of the address the machine goes out by.
     /// The state of the log page.
     pub logs: LogsState,
+    /// The state of the tests page.
+    pub tests: TestsState,
     /// The theme that is shown while the pointer is over a theme in the picker.
     pub theme_preview: Option<ThemePreview>,
     pub core_run: CoreRunState,
@@ -250,6 +260,8 @@ pub struct App {
     _policy_selections_task: Option<Task<()>>,
     /// The read of the CleanIP report.
     _cleanip_task: Option<Task<()>>,
+    /// The task that waits for the exit check to finish.
+    _exit_check_task: Option<Task<()>>,
     /// The check of a change to the groups, run before it is saved.
     _group_check_task: Option<Task<()>>,
     /// Whether the core is checking a change to the groups.
@@ -345,6 +357,7 @@ impl Default for App {
                 program: logging::read_log_file(logging::APP_LOG_NAME),
                 ..LogsState::default()
             },
+            tests: TestsState::default(),
             theme_preview: None,
             core_run,
             pending_core_start: false,
@@ -362,6 +375,7 @@ impl Default for App {
             _node_refresh_task: None,
             _policy_selections_task: None,
             _cleanip_task: None,
+            _exit_check_task: None,
             _group_check_task: None,
             group_check_running: false,
             highlight_report: false,
@@ -701,6 +715,80 @@ impl App {
             self.refresh_program_log();
         }
         cx.notify();
+    }
+
+    /// Switches to another tab of the tests page.
+    pub fn select_test_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.tests.tab = tab;
+        cx.notify();
+    }
+
+    /// Asks the sites which address they see.
+    ///
+    /// The requests go through the proxy port of the core, so what is measured
+    /// is what the rules of the core do. Without a proxy port the requests go
+    /// out directly, and the page says so.
+    pub fn start_exit_check(&mut self, cx: &mut Context<Self>) {
+        {
+            let state = cx.default_global::<exit_check::ExitCheckState>();
+            if state.running {
+                return;
+            }
+            state.running = true;
+            state.error = None;
+        }
+        cx.notify();
+        // The proxy port is read from the runtime configuration: that is the
+        // configuration the core was started with.
+        let proxy = core_manager::app_data_dir()
+            .ok()
+            .map(|directory| directory.join("runtime.yaml"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| exit_check::proxy_from_runtime(&text));
+        let through_core = proxy.is_some();
+        let (tx, rx) = channel::<exit_check::Report>();
+        std::thread::spawn(move || {
+            let report = exit_check::run(proxy.as_deref());
+            let _ = tx.send(report);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(report) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<exit_check::ExitCheckState>();
+                                state.running = false;
+                                state.report = Some(report);
+                                state.through_core = through_core;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        // The thread is gone without an answer, so the check
+                        // did not finish; the page says so.
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<exit_check::ExitCheckState>();
+                                state.running = false;
+                                state.error = Some("检测没有跑完。".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._exit_check_task = Some(task);
     }
 
     /// Starts reading the log of the core.

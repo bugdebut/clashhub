@@ -9,6 +9,7 @@ pub mod core_logs;
 pub mod core_manager;
 pub mod core_stats;
 pub mod core_ws;
+pub mod exit_check;
 pub mod icons;
 pub mod logging;
 pub mod mihomo_config;
