@@ -7,10 +7,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::grid_layout::{grid_layout, GridArea, GridItem, GridLayoutState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size as ComponentSize};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -343,24 +342,32 @@ fn report_view(
 /// The values are coloured by how good they are, so the section can be read
 /// at a glance.
 fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) -> impl IntoElement {
-    // The items are a description list: the name of the item on the left, what
-    // was found on the right. The name has a fixed width, so the values line up
-    // in a column; two of them share a row, so the section stays compact.
-    let mut list = DescriptionList::new()
-        .with_size(ComponentSize::Small)
-        .columns(2)
-        .bordered(false)
-        .label_width(px(64.));
+    // Every item is a small block: the name of the item above, what was found
+    // below. The blocks stand next to each other as long as there is room, and
+    // the one that does not fit goes to the next line. The block has a fixed
+    // width, so the findings line up in a column.
+    let mut blocks = div().flex().flex_wrap().gap_x_4().gap_y_2();
     for (label, value) in items {
         let color = value_color(value, cx).unwrap_or(cx.theme().foreground);
-        list = list.item(
-            label.clone(),
+        blocks = blocks.child(
             div()
-                .text_sm()
-                .text_color(color)
-                .child(value.clone())
-                .into_any_element(),
-            1,
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .w(px(ITEM_WIDTH))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(color)
+                        .child(value.clone()),
+                ),
         );
     }
     div()
@@ -374,8 +381,14 @@ fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) ->
                 .text_color(cx.theme().muted_foreground)
                 .child(title.to_string()),
         )
-        .child(list)
+        .child(blocks)
 }
+
+/// The width of one item of a section of the report.
+///
+/// The name of the item is above the finding, so the block only has to be as
+/// wide as the longest name.
+const ITEM_WIDTH: f32 = 72.0;
 
 /// The colour of a value of the report.
 fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
