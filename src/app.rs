@@ -254,6 +254,11 @@ pub struct App {
     _group_check_task: Option<Task<()>>,
     /// Whether the core is checking a change to the groups.
     pub group_check_running: bool,
+    /// Whether the card of the report is pointed at.
+    ///
+    /// The panel of the menu bar icon opens the overview and points at the card
+    /// of the report, so the user sees which card the report is in.
+    pub highlight_report: bool,
 }
 
 /// Maps the core's reply to the node page's state. Pure, so it can be tested.
@@ -359,6 +364,7 @@ impl Default for App {
             _cleanip_task: None,
             _group_check_task: None,
             group_check_running: false,
+            highlight_report: false,
         };
         // The nodes of the subscriptions that were added before the database
         // held them are written now.
@@ -1707,6 +1713,30 @@ impl App {
             }
         });
         self._cleanip_task = Some(task);
+    }
+
+    /// Opens the overview and points at the card of the report.
+    ///
+    /// The panel of the menu bar icon calls this: clicking the report there
+    /// opens the main window on the overview, and the card of the report is
+    /// marked, so the user sees where the report is.
+    pub fn show_report(&mut self, cx: &mut Context<Self>) {
+        self.highlight_report = true;
+        self.enter_page(Page::Dashboard, cx);
+        // The mark fades after a while, so the card is not marked for good.
+        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2500))
+                    .await;
+                let _ = this.update(&mut cx, |app, cx| {
+                    app.highlight_report = false;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Navigates to `page` and refreshes any state that page depends on.

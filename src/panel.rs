@@ -302,9 +302,18 @@ fn report_view(
         .join(" · ");
 
     div()
+        .id(SharedString::from("panel-report"))
         .flex()
         .flex_col()
         .gap_2()
+        // Clicking the report opens the main window on the overview, where the
+        // card of the report is marked.
+        .cursor_pointer()
+        .on_click(|_, _, cx| {
+            // The main window opens on the overview, and the card of the report
+            // there is marked.
+            crate::tray::show_report(cx);
+        })
         .child(
             div()
                 .flex()

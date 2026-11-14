@@ -181,10 +181,12 @@ fn chart_card(
 /// A card of the grid that holds text.
 ///
 /// The card fills the cell of the grid, and the text scrolls in it when it is
-/// longer than the cell.
+/// longer than the cell. A marked card is drawn with the colour of the theme,
+/// so the user sees which card is meant.
 fn text_card(
     title: impl IntoElement,
     text: impl IntoElement,
+    marked: bool,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     div()
@@ -196,6 +198,18 @@ fn text_card(
         .rounded(cx.theme().radius_lg)
         .border_1()
         .border_color(cx.theme().border)
+        .when(marked, |this| {
+            // The primary colour of the theme is a brand colour, so the mark
+            // shows whatever the theme is.
+            this.border_color(cx.theme().primary)
+                .shadow(vec![BoxShadow::new(
+                    px(0.),
+                    px(0.),
+                    cx.theme().primary.opacity(0.7),
+                )
+                .blur_radius(px(12.))
+                .spread_radius(px(1.))])
+        })
         .bg(cx.theme().background)
         .p_4()
         .child(title)
@@ -207,7 +221,7 @@ fn text_card(
 ///
 /// The report is drawn compactly: one line for the address, and one line for
 /// every section of it. The values are coloured by how good they are.
-fn report_card(_app: &App, cx: &mut Context<App>) -> impl IntoElement {
+fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
     // The report belongs to the program, so it is read from the global.
     let state = cx.default_global::<cleanip::CleanIpState>().clone();
     let title = div()
@@ -253,7 +267,7 @@ fn report_card(_app: &App, cx: &mut Context<App>) -> impl IntoElement {
     };
 
     // The report is longer than the cell, so it scrolls in it.
-    text_card(title, content, cx)
+    text_card(title, content, app.highlight_report, cx)
 }
 
 /// The report itself: the address, the score and what the report says.

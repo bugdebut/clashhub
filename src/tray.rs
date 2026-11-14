@@ -321,6 +321,31 @@ fn is_a_click(button_state: tray_icon::MouseButtonState) -> bool {
     button_state == tray_icon::MouseButtonState::Up
 }
 
+/// Opens the main window on the overview and points at the card of the report.
+///
+/// The panel of the menu bar icon calls this: clicking the report there opens
+/// the main window, and the card of the report on the overview is marked, so
+/// the user sees where the report is.
+pub fn show_report(cx: &mut App) {
+    // The window is opened first, so the application can be reached through it.
+    open_main_window(cx);
+    let Some(app) = app_entity(cx) else {
+        return;
+    };
+    app.update(cx, |app, cx| app.show_report(cx));
+}
+
+/// The entity of the application, taken from the main window.
+///
+/// The panel is a window of its own, so it cannot ask its own window for the
+/// application; the main window is the one that holds it.
+fn app_entity(cx: &mut App) -> Option<Entity<crate::app::App>> {
+    let handle = cx.default_global::<TrayTarget>().window?;
+    let handle = handle.downcast::<gpui_kit::base::Root>()?;
+    let root = handle.read(cx).ok()?;
+    root.view().clone().downcast::<crate::app::App>().ok()
+}
+
 /// Opens the main window, or brings it to the front.
 pub fn open_main_window(cx: &mut App) {
     if let Some(handle) = cx.default_global::<TrayTarget>().window {
