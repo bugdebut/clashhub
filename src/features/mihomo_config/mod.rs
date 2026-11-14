@@ -53,7 +53,13 @@ pub enum ConfigFieldKind {
     Input,
     Textarea,
     Dropdown(Vec<(String, String)>),
-    NumberInput { min: f64 },
+    NumberInput {
+        min: f64,
+    },
+    /// One network interface of the computer, or the automatic choice.
+    Interface,
+    /// A list of network interfaces of the computer.
+    InterfaceList,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -507,17 +513,20 @@ fn make_field(path: &str, title: &str, value: &Value) -> ConfigField {
     ConfigField {
         path: path.to_string(),
         title: title.to_string(),
-        description: if value.is_sequence() {
-            Some("每行一个值，空行会被忽略".to_string())
-        } else if path == "tls.ech-key" {
-            Some("支持多行文本".to_string())
-        } else if path == "interface-name" {
-            Some(
-                "出口网卡；留空由内核按系统路由自动选择。写成本机没有 IP 地址的网卡会让内核连不上任何节点，节点测速会返回 503"
+        description: match path {
+            "interface-name" => Some(
+                "出口网卡；选「自动选择」由内核按系统路由自动挑。写成本机没有 IP 地址的网卡会让内核连不上任何节点，节点测速会返回 503"
                     .to_string(),
-            )
-        } else {
-            None
+            ),
+            "tun.include-interface" => {
+                Some("TUN 只走这些网卡；一个都不选就是不做这个过滤".to_string())
+            }
+            "tun.exclude-interface" => {
+                Some("TUN 不走这些网卡；一个都不选就是不做这个过滤".to_string())
+            }
+            _ if value.is_sequence() => Some("每行一个值，空行会被忽略".to_string()),
+            _ if path == "tls.ech-key" => Some("支持多行文本".to_string()),
+            _ => None,
         },
         kind: field_kind(path, value),
         default: value.clone(),
@@ -534,6 +543,8 @@ fn field_kind(path: &str, value: &Value) -> ConfigFieldKind {
         )
     };
     match path {
+        "interface-name" => ConfigFieldKind::Interface,
+        "tun.include-interface" | "tun.exclude-interface" => ConfigFieldKind::InterfaceList,
         "mode" => dropdown(&[
             ("rule", "规则匹配"),
             ("global", "全局代理"),
@@ -811,6 +822,36 @@ mod tests {
         assert!(
             settings.runtime_value().get("interface-name").is_none(),
             "an empty interface name is left out of the runtime configuration"
+        );
+    }
+
+    #[test]
+    fn the_interface_fields_are_picked_from_a_list() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let kinds = settings
+            .groups
+            .iter()
+            .flat_map(|group| &group.fields)
+            .filter(|field| {
+                field.path == "interface-name"
+                    || field.path == "tun.include-interface"
+                    || field.path == "tun.exclude-interface"
+            })
+            .map(|field| (field.path.clone(), field.kind.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            vec![
+                ("interface-name".to_string(), ConfigFieldKind::Interface),
+                (
+                    "tun.include-interface".to_string(),
+                    ConfigFieldKind::InterfaceList
+                ),
+                (
+                    "tun.exclude-interface".to_string(),
+                    ConfigFieldKind::InterfaceList
+                ),
+            ]
         );
     }
 

@@ -41,6 +41,8 @@ fn main() {
     application().with_assets(AppAssets).run(|cx| {
         init(cx);
         features::application_config::init(cx);
+        // The interfaces of the computer, for the settings of the core.
+        features::network_interfaces::init(cx);
         features::mihomo_config::init(cx);
         features::icons::init(cx);
         // The log of the program and of the core.

@@ -13,6 +13,7 @@ pub mod icons;
 pub mod logging;
 pub mod mihomo_config;
 pub mod mihomo_controller;
+pub mod network_interfaces;
 pub mod node_groups;
 pub mod node_latency;
 pub mod panel;
