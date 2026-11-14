@@ -7,9 +7,10 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::grid_layout::{grid_layout, GridArea, GridItem, GridLayoutState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -342,48 +343,38 @@ fn report_view(
 /// The values are coloured by how good they are, so the section can be read
 /// at a glance.
 fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) -> impl IntoElement {
-    let mut row = div().flex().flex_wrap().items_center().gap_x_2();
-    for (index, (label, value)) in items.iter().enumerate() {
-        row = row.child(
+    // The items are a description list: the name of the item on the left, what
+    // was found on the right. The name has a fixed width, so the values line up
+    // in a column; two of them share a row, so the section stays compact.
+    let mut list = DescriptionList::new()
+        .with_size(ComponentSize::Small)
+        .columns(2)
+        .bordered(false)
+        .label_width(px(64.));
+    for (label, value) in items {
+        let color = value_color(value, cx).unwrap_or(cx.theme().foreground);
+        list = list.item(
+            label.clone(),
             div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(value_color(value, cx).unwrap_or(cx.theme().foreground))
-                        .child(value.clone()),
-                ),
+                .text_sm()
+                .text_color(color)
+                .child(value.clone())
+                .into_any_element(),
+            1,
         );
-        if index + 1 < items.len() {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("·"),
-            );
-        }
     }
     div()
         .flex()
-        .items_center()
-        .gap_2()
+        .flex_col()
+        .gap_1()
         .child(
             div()
                 .text_xs()
                 .font_semibold()
                 .text_color(cx.theme().muted_foreground)
-                .flex_shrink_0()
                 .child(title.to_string()),
         )
-        .child(row)
+        .child(list)
 }
 
 /// The colour of a value of the report.
