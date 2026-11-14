@@ -24,4 +24,5 @@ pub mod policy_presets;
 pub mod routing_rules;
 pub mod runtime_config;
 pub mod subscription_manager;
+pub mod unlock_check;
 pub mod web_image;

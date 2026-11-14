@@ -41,12 +41,26 @@ use crate::{
         model::{Subscription, SubscriptionListState, SubscriptionSettingsPatch},
         store::SubscriptionStore,
     },
+    features::unlock_check,
     pages::{
         settings::{CoreUpdateState, ReleaseLoadState, SettingsState},
         Page,
     },
     ui::shell,
 };
+
+/// The proxy of the core, read from the runtime configuration.
+///
+/// The address is `http://127.0.0.1:<port>` of the mixed port of the core (or
+/// of its HTTP port). Without one the requests go out directly.
+fn core_proxy(runtime: &str) -> Option<String> {
+    let document: serde_yaml::Value = serde_yaml::from_str(runtime).ok()?;
+    let port = ["mixed-port", "port"]
+        .iter()
+        .find_map(|key| document.get(*key).and_then(|value| value.as_u64()))
+        .filter(|port| *port > 0)?;
+    Some(format!("http://127.0.0.1:{port}"))
+}
 
 /// How often the automatic update looks for subscriptions that are due.
 ///
@@ -262,6 +276,8 @@ pub struct App {
     _cleanip_task: Option<Task<()>>,
     /// The task that waits for the exit check to finish.
     _exit_check_task: Option<Task<()>>,
+    /// The task that waits for the unlock check to finish.
+    _unlock_check_task: Option<Task<()>>,
     /// The check of a change to the groups, run before it is saved.
     _group_check_task: Option<Task<()>>,
     /// Whether the core is checking a change to the groups.
@@ -376,6 +392,7 @@ impl Default for App {
             _policy_selections_task: None,
             _cleanip_task: None,
             _exit_check_task: None,
+            _unlock_check_task: None,
             _group_check_task: None,
             group_check_running: false,
             highlight_report: false,
@@ -723,6 +740,99 @@ impl App {
         cx.notify();
     }
 
+    /// Asks the services whether they are available here.
+    ///
+    /// The requests go through the proxy port of the core, so what is measured
+    /// is what the rules of the core do. Without a proxy port the requests go
+    /// out directly, and the page says so.
+    ///
+    /// Every verdict is put in the state as it comes in, so the table shows the
+    /// results while the check is still running.
+    pub fn start_unlock_check(
+        &mut self,
+        targets: Vec<&'static unlock_check::Service>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        {
+            let state = cx.default_global::<unlock_check::UnlockCheckState>();
+            if state.running {
+                return;
+            }
+            state.running = true;
+            state.error = None;
+        }
+        cx.notify();
+        // The proxy port is read from the runtime configuration: that is the
+        // configuration the core was started with.
+        let proxy = core_manager::app_data_dir()
+            .ok()
+            .map(|directory| directory.join("runtime.yaml"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| core_proxy(&text));
+        {
+            let state = cx.default_global::<unlock_check::UnlockCheckState>();
+            state.through_core = proxy.is_some();
+        }
+        let (tx, rx) = channel::<unlock_check::Message>();
+        std::thread::spawn(move || {
+            unlock_check::run(targets, proxy.as_deref(), tx);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        // Every answer goes into the state right away, so the
+                        // table fills up while the check is running.
+                        Ok(unlock_check::Message::Verdict(verdict)) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<unlock_check::UnlockCheckState>();
+                                let verdicts = &mut state.verdicts;
+                                match verdicts.iter_mut().find(|old| old.id == verdict.id) {
+                                    Some(old) => *old = verdict,
+                                    None => verdicts.push(verdict),
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        // Every service was asked; the check is over.
+                        Ok(unlock_check::Message::Done) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<unlock_check::UnlockCheckState>();
+                                state.running = false;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        // The thread is gone without an answer, so the check
+                        // did not finish; the page says so.
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<unlock_check::UnlockCheckState>();
+                                state.running = false;
+                                state.error = Some("检测没有跑完。".to_string());
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._unlock_check_task = Some(task);
+    }
+
     /// Asks the given sites which address they see.
     ///
     /// The requests go through the proxy port of the core, so what is measured
@@ -750,7 +860,7 @@ impl App {
             .ok()
             .map(|directory| directory.join("runtime.yaml"))
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| exit_check::proxy_from_runtime(&text));
+            .and_then(|text| core_proxy(&text));
         {
             let state = cx.default_global::<exit_check::ExitCheckState>();
             state.through_core = proxy.is_some();

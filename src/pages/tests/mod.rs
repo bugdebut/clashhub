@@ -13,9 +13,16 @@ use crate::app::App;
 use crate::pages::settings::app_entity;
 
 mod exit_check;
+mod unlock_check;
 
 /// The tabs of the page.
-const TABS: [&str; 1] = ["出口检测"];
+const TABS: [&str; 2] = ["出口检测", "解锁检测"];
+
+/// The tab of the exit check.
+pub const EXIT_CHECK_TAB: usize = 0;
+
+/// The tab of the unlock check.
+pub const UNLOCK_CHECK_TAB: usize = 1;
 
 /// Page ID: page.tests
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -25,7 +32,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex_col()
         .child(page_header(cx))
         .child(tab_bar(app, cx))
-        .child(content(window, cx))
+        .child(content(app, window, cx))
 }
 
 /// The head of the page: what the page is for.
@@ -68,12 +75,16 @@ fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
 }
 
 /// The test that is shown.
-fn content(window: &mut Window, cx: &mut Context<App>) -> Div {
+fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     div()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        // The first tab is the exit check; the other tabs come later.
-        .child(exit_check::render(window, cx))
+        .child(match app.tests.tab {
+            UNLOCK_CHECK_TAB => unlock_check::render(window, cx).into_any_element(),
+            // The first tab is the exit check.
+            EXIT_CHECK_TAB => exit_check::render(window, cx).into_any_element(),
+            _ => exit_check::render(window, cx).into_any_element(),
+        })
 }

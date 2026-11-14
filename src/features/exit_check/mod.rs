@@ -679,25 +679,9 @@ fn reason_of(error: &reqwest::Error) -> String {
     }
 }
 
-/// The proxy of the core, read from the runtime configuration.
-///
-/// The mixed port is used first ✓, because it speaks HTTP as well ✓; the HTTP
-/// port is the second choice ✓. Without either of them the requests go out
-/// directly ✓.
-pub fn proxy_from_runtime(text: &str) -> Option<String> {
-    let document: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
-    let port = ["mixed-port", "port"]
-        .iter()
-        .find_map(|key| document.get(*key).and_then(|value| value.as_u64()))
-        .filter(|port| *port > 0)?;
-    Some(format!("http://127.0.0.1:{port}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        categories, colo_country, parse_trace, proxy_from_runtime, Report, Status, Trace, TARGETS,
-    };
+    use super::{categories, colo_country, parse_trace, Report, Status, Trace, TARGETS};
 
     #[test]
     fn the_address_is_read_out_of_the_answer() {
@@ -862,25 +846,5 @@ mod tests {
         }
         assert_eq!(report.exits().len(), 2);
         assert!(report.is_split());
-    }
-
-    #[test]
-    fn the_proxy_of_the_core_is_read_out_of_the_runtime_configuration() {
-        assert_eq!(
-            proxy_from_runtime("mixed-port: 7890\n"),
-            Some("http://127.0.0.1:7890".to_string())
-        );
-        assert_eq!(
-            proxy_from_runtime("port: 7892\n"),
-            Some("http://127.0.0.1:7892".to_string())
-        );
-        // The mixed port comes first.
-        assert_eq!(
-            proxy_from_runtime("mixed-port: 7890\nport: 7892\n"),
-            Some("http://127.0.0.1:7890".to_string())
-        );
-        // Without a port the requests go out directly.
-        assert_eq!(proxy_from_runtime("mode: rule\n"), None);
-        assert_eq!(proxy_from_runtime("mixed-port: 0\n"), None);
     }
 }
