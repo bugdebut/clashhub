@@ -84,8 +84,8 @@ pub struct TableShell {
     sort: Option<(&'static str, ColumnSort)>,
     /// The text the rows are filtered by.
     keyword: String,
-    /// The group the rows are filtered by, if the table has one.
-    group: Option<String>,
+    /// The groups the rows are filtered by.
+    groups: Vec<String>,
 }
 
 impl TableShell {
@@ -99,7 +99,7 @@ impl TableShell {
             widths,
             sort: None,
             keyword: String::new(),
-            group: None,
+            groups: Vec::new(),
         }
     }
 
@@ -208,14 +208,22 @@ impl TableShell {
         self.keyword = keyword.into();
     }
 
-    /// The group the rows are filtered by.
-    pub fn group(&self) -> Option<&str> {
-        self.group.as_deref()
+    /// The groups the rows are filtered by.
+    ///
+    /// A row is kept when its group is one of them; no group at all keeps
+    /// every row.
+    pub fn groups(&self) -> &[String] {
+        &self.groups
     }
 
-    /// Filters the rows by the given group.
-    pub fn set_group(&mut self, group: Option<String>) {
-        self.group = group;
+    /// Filters the rows by the given groups.
+    pub fn set_groups(&mut self, groups: Vec<String>) {
+        self.groups = groups;
+    }
+
+    /// Whether the group of a row is one of the groups of the filter.
+    pub fn in_groups(&self, group: &str) -> bool {
+        self.groups.is_empty() || self.groups.iter().any(|selected| selected == group)
     }
 
     /// Whether the text holds the keyword of the filter.
@@ -370,10 +378,10 @@ impl<D: ShellDelegate> TableControls<D> {
                     .on_click(move |_, _, cx| {
                         table.update(cx, |table, cx| {
                             let delegate = table.delegate_mut();
-                            delegate.shell_mut().set_group(if value.is_empty() {
-                                None
+                            delegate.shell_mut().set_groups(if value.is_empty() {
+                                Vec::new()
                             } else {
-                                Some(value.clone())
+                                vec![value.clone()]
                             });
                             delegate.rebuild_rows();
                             cx.notify();
@@ -395,8 +403,9 @@ impl<D: ShellDelegate> Render for TableControls<D> {
             .read(cx)
             .delegate()
             .shell()
-            .group()
-            .map(str::to_string);
+            .groups()
+            .first()
+            .cloned();
         let input = self.input.clone();
         let groups = self.group_buttons(current.as_deref(), cx.entity_id());
 

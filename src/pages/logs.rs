@@ -473,10 +473,7 @@ impl LogDelegate {
         {
             return false;
         }
-        match self.shell.group() {
-            Some(group) => level_group(&row.level) == group,
-            None => true,
-        }
+        self.shell.in_groups(level_group(&row.level))
     }
 }
 
@@ -747,11 +744,11 @@ mod tests {
             row("2026-11-10 00:00:03", "error", "third"),
         ]);
         // The newest line is first, so the errors come in that order.
-        delegate.shell_mut().set_group(Some("error".to_string()));
+        delegate.shell_mut().set_groups(vec!["error".to_string()]);
         delegate.rebuild_rows();
         assert_eq!(delegate.visible, vec![2, 1]);
 
-        delegate.shell_mut().set_group(None);
+        delegate.shell_mut().set_groups(Vec::new());
         delegate.rebuild_rows();
         assert_eq!(delegate.visible.len(), 3);
     }
@@ -769,7 +766,7 @@ mod tests {
         assert_eq!(delegate.visible, vec![1, 2, 0]);
 
         // The filter and the sort do not undo each other.
-        delegate.shell_mut().set_group(Some("info".to_string()));
+        delegate.shell_mut().set_groups(vec!["info".to_string()]);
         delegate.shell_mut().set_keyword("b");
         delegate.rebuild_rows();
         assert_eq!(delegate.visible, vec![2]);

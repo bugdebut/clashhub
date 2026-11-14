@@ -723,12 +723,18 @@ impl App {
         cx.notify();
     }
 
-    /// Asks the sites which address they see.
+    /// Asks the given sites which address they see.
     ///
     /// The requests go through the proxy port of the core, so what is measured
     /// is what the rules of the core do. Without a proxy port the requests go
     /// out directly, and the page says so.
-    pub fn start_exit_check(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// Every answer is put in the state as it comes in, so the table shows the
+    /// results while the check is still running.
+    pub fn start_exit_check(&mut self, targets: Vec<exit_check::Target>, cx: &mut Context<Self>) {
+        if targets.is_empty() {
+            return;
+        }
         {
             let state = cx.default_global::<exit_check::ExitCheckState>();
             if state.running {
@@ -745,23 +751,38 @@ impl App {
             .map(|directory| directory.join("runtime.yaml"))
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| exit_check::proxy_from_runtime(&text));
-        let through_core = proxy.is_some();
-        let (tx, rx) = channel::<exit_check::Report>();
+        {
+            let state = cx.default_global::<exit_check::ExitCheckState>();
+            state.through_core = proxy.is_some();
+        }
+        let (tx, rx) = channel::<exit_check::Message>();
         std::thread::spawn(move || {
-            let report = exit_check::run(proxy.as_deref());
-            let _ = tx.send(report);
+            // The end of the check is said too, so the program knows that the
+            // check is over and not that it died.
+            let done = tx.clone();
+            exit_check::run(&targets, proxy.as_deref(), tx);
+            let _ = done.send(exit_check::Message::Done);
         });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
                 loop {
                     match rx.try_recv() {
-                        Ok(report) => {
+                        // Every answer goes into the state right away, so the
+                        // table fills up while the check is running.
+                        Ok(exit_check::Message::Probe(probe)) => {
+                            this.update(&mut cx, |_app, cx| {
+                                let state = cx.default_global::<exit_check::ExitCheckState>();
+                                state.report.put(probe);
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        // Every site was asked; the check is over.
+                        Ok(exit_check::Message::Done) => {
                             this.update(&mut cx, |_app, cx| {
                                 let state = cx.default_global::<exit_check::ExitCheckState>();
                                 state.running = false;
-                                state.report = Some(report);
-                                state.through_core = through_core;
                                 cx.notify();
                             })
                             .ok();
