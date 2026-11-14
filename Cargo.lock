@@ -5438,6 +5438,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs-grid-icons"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3065233c329995e56b4ae04ce2650544a9c1ca86b846699d96b81b025670771e"
+
+[[package]]
 name = "rusqlite"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8319,6 +8325,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "reqwest",
+ "rs-grid-icons",
  "rusqlite",
  "serde",
  "serde_json",

@@ -18,6 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 base64 = "0.22"
+rs-grid-icons = "0.1" # 国旗的 SVG（254 面），画成图片用；emoji 的国旗在有的系统上画不出来
 rusqlite = { version = "0.32", features = ["bundled"] }
 # The icon of the application and of the tray.
 image = { version = "0.25", default-features = false, features = ["png"] }

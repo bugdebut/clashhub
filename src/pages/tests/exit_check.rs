@@ -27,6 +27,7 @@ use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::exit_check::{self, Probe, Status, Target};
+use crate::features::flags;
 use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
 use crate::pages::settings::app_entity;
 
@@ -768,12 +769,18 @@ fn place_view(
 ) -> AnyElement {
     // The flag is the flag of the country: the text itself when it is a
     // country code, the country of the data centre otherwise.
-    let flag = exit_check::flag_of(country.unwrap_or(text)).unwrap_or_default();
+    let flag = flags::flag(country.unwrap_or(text), cx);
     div()
         .flex()
         .items_center()
         .gap_1()
-        .child(div().text_lg().child(flag))
+        .child(match flag {
+            Some(image) => img(ImageSource::Render(image))
+                .size(px(flags::WIDTH))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().size(px(flags::WIDTH)).into_any_element(),
+        })
         .child(div().text_sm().child(text.to_string()))
         .when_some(country, |this, country| {
             this.child(

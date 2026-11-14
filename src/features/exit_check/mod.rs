@@ -409,37 +409,6 @@ pub fn colo_country(colo: &str) -> Option<&'static str> {
         .map(|(_, country)| *country)
 }
 
-/// The flags the system cannot draw.
-///
-/// macOS has no picture for the flag of Taiwan and draws a placeholder in its
-/// place, so the name of the country is written instead of a broken picture.
-const MISSING_FLAGS: &[&str] = &["TW"];
-
-/// The flag of a country, from its two-letter code.
-///
-/// The flag is written with the two letters of the country as the two halves
-/// of a regional indicator symbol.
-pub fn flag_of(country: &str) -> Option<String> {
-    if MISSING_FLAGS.contains(&country) {
-        return None;
-    }
-    let mut letters = country.chars();
-    let first = letters.next()?;
-    let second = letters.next()?;
-    if letters.next().is_some() {
-        return None;
-    }
-    if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
-        return None;
-    }
-    let mut flag = String::new();
-    for letter in [first, second] {
-        let code = 0x1F1E6 + (letter.to_ascii_uppercase() as u32 - 'A' as u32);
-        flag.push(char::from_u32(code)?);
-    }
-    Some(flag)
-}
-
 /// What a site answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
@@ -727,8 +696,7 @@ pub fn proxy_from_runtime(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        categories, colo_country, flag_of, parse_trace, proxy_from_runtime, Report, Status, Trace,
-        TARGETS,
+        categories, colo_country, parse_trace, proxy_from_runtime, Report, Status, Trace, TARGETS,
     };
 
     #[test]
@@ -763,24 +731,6 @@ mod tests {
             parse_trace("ip = 203.0.113.7\n").ip,
             Some("203.0.113.7".to_string())
         );
-    }
-
-    #[test]
-    fn the_flag_the_system_cannot_draw_is_not_written() {
-        // macOS draws a placeholder in the place of the flag of Taiwan.
-        assert_eq!(flag_of("TW"), None);
-    }
-
-    #[test]
-    fn the_flag_is_written_with_the_letters_of_the_country() {
-        assert_eq!(flag_of("HK"), Some("🇭🇰".to_string()));
-        assert_eq!(flag_of("JP"), Some("🇯🇵".to_string()));
-        assert_eq!(flag_of("us"), Some("🇺🇸".to_string()));
-        // A code that is not two letters has no flag.
-        assert_eq!(flag_of("H"), None);
-        assert_eq!(flag_of("HKG"), None);
-        assert_eq!(flag_of("12"), None);
-        assert_eq!(flag_of(""), None);
     }
 
     #[test]

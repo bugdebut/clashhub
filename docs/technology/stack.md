@@ -24,7 +24,8 @@
 | flate2 | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo `.gz` 包 | `src/features/core_manager/` | https://docs.rs/flate2/ |
 | zip | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo Windows `.zip` 包 | `src/features/core_manager/` | https://docs.rs/zip/ |
 | rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
-| base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置 | 仅 `src/features/subscription_manager/` | https://docs.rs/base64/ |
+| base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置与国旗的 data URI | `src/features/subscription_manager/`、`src/features/flags/` | https://docs.rs/base64/ |
+| rs-grid-icons | 已采用 | `0.1`；精确版本见 lockfile，升级前复核上游来源 | 内嵌 254 面国旗的 SVG（源自 lipis/flag-icons v7.5.0，MIT）；emoji 的国旗在有的系统上画不出来（macOS 没有台湾的旗帜） | 仅 `src/features/flags/`；其余模块不得直接引用 | https://docs.rs/rs-grid-icons/、https://github.com/lipis/flag-icons |
 | gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.9.1`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
 | tree-sitter 与 tree-sitter-yaml | 已采用（经 gpui-component 特性引入） | `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`（gpui-component 的 tree-sitter 特性依赖）；以 lockfile 为准 | 增量语法解析，驱动 YAML 高亮与折叠区间 | 仅经 gpui-component 间接使用，项目代码不直接调用 tree-sitter API | https://tree-sitter.github.io/tree-sitter/ |
 | objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData`；问菜单栏所在屏幕的缩放（`-[NSScreen backingScaleFactor]`，托盘图标的位置是物理像素，要换算成点） | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
