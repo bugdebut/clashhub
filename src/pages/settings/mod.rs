@@ -6,6 +6,7 @@ use crate::app::App;
 pub mod application_settings;
 pub mod core;
 pub mod global_settings;
+pub mod interface_picker;
 mod release_modal;
 mod state;
 

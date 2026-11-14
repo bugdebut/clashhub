@@ -19,15 +19,22 @@ pub const SUPPORTED: bool = cfg!(unix);
 pub struct NetworkInterface {
     /// The name of the interface, as the system calls it (`en0`).
     pub name: String,
-    /// Whether the interface has an IPv4 address.
-    pub has_ipv4: bool,
-    /// Whether the interface has an IPv6 address.
-    pub has_ipv6: bool,
+    /// The IPv4 addresses of the interface.
+    pub ipv4: Vec<String>,
+    /// The IPv6 addresses of the interface.
+    pub ipv6: Vec<String>,
     /// Whether the interface is the loopback of the computer.
-    ///
-    /// The core cannot go out through the loopback: it answers every node
-    /// with 503.
     pub is_loopback: bool,
+}
+
+impl NetworkInterface {
+    /// Whether the core can go out through the interface.
+    ///
+    /// The core needs an IPv4 address: an interface without one answers every
+    /// node with 503. The loopback never leaves the computer either.
+    pub fn can_be_used(&self) -> bool {
+        !self.ipv4.is_empty() && !self.is_loopback
+    }
 }
 
 /// The interfaces of the computer, as they were read the last time.
@@ -56,8 +63,8 @@ pub fn init(cx: &mut App) {
 ///
 /// The system gives one entry per address of an interface; the entries of one
 /// interface are put together, so the interface appears once. The interfaces
-/// with an address come first, because those are the ones the core can go
-/// out through.
+/// with an address come first, because those are the ones the core can go out
+/// through.
 #[cfg(unix)]
 pub fn list() -> Vec<NetworkInterface> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -75,29 +82,20 @@ pub fn list() -> Vec<NetworkInterface> {
             let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
                 .to_string_lossy()
                 .to_string();
-            // SAFETY: the address is a socket address, or nothing.
-            let (has_ipv4, has_ipv6) = if entry.ifa_addr.is_null() {
-                (false, false)
-            } else {
-                let family = unsafe { &*entry.ifa_addr }.sa_family as u16;
-                (
-                    family == libc::AF_INET as u16,
-                    family == libc::AF_INET6 as u16,
-                )
-            };
+            let (ipv4, ipv6) = addresses_of(entry.ifa_addr);
             match interfaces
                 .iter_mut()
                 .find(|interface| interface.name == name)
             {
                 Some(interface) => {
-                    interface.has_ipv4 |= has_ipv4;
-                    interface.has_ipv6 |= has_ipv6;
+                    interface.ipv4.extend(ipv4);
+                    interface.ipv6.extend(ipv6);
                 }
                 None => interfaces.push(NetworkInterface {
                     is_loopback: is_loopback_name(&name),
                     name,
-                    has_ipv4,
-                    has_ipv6,
+                    ipv4,
+                    ipv6,
                 }),
             }
         }
@@ -108,11 +106,45 @@ pub fn list() -> Vec<NetworkInterface> {
     // The interfaces with an address come first; the rest is by name.
     interfaces.sort_by(|left, right| {
         right
-            .has_ipv4
-            .cmp(&left.has_ipv4)
+            .can_be_used()
+            .cmp(&left.can_be_used())
             .then_with(|| left.name.cmp(&right.name))
     });
     interfaces
+}
+
+/// The addresses of a socket address: the IPv4 one and the IPv6 one.
+#[cfg(unix)]
+fn addresses_of(address: *const libc::sockaddr) -> (Vec<String>, Vec<String>) {
+    if address.is_null() {
+        return (Vec::new(), Vec::new());
+    }
+    // SAFETY: the address is a socket address of the family that is read.
+    let family = unsafe { &*address }.sa_family as u16;
+    if family == libc::AF_INET as u16 {
+        (ipv4_text(address).into_iter().collect(), Vec::new())
+    } else if family == libc::AF_INET6 as u16 {
+        (Vec::new(), ipv6_text(address).into_iter().collect())
+    } else {
+        (Vec::new(), Vec::new())
+    }
+}
+
+/// The IPv4 address of a socket address, as text.
+#[cfg(unix)]
+fn ipv4_text(address: *const libc::sockaddr) -> Option<String> {
+    // SAFETY: the address is an IPv4 socket address.
+    let socket = unsafe { &*(address as *const libc::sockaddr_in) };
+    // The address is kept in the order of the network.
+    Some(std::net::Ipv4Addr::from(socket.sin_addr.s_addr.to_ne_bytes()).to_string())
+}
+
+/// The IPv6 address of a socket address, as text.
+#[cfg(unix)]
+fn ipv6_text(address: *const libc::sockaddr) -> Option<String> {
+    // SAFETY: the address is an IPv6 socket address.
+    let socket = unsafe { &*(address as *const libc::sockaddr_in6) };
+    Some(std::net::Ipv6Addr::from(socket.sin6_addr.s6_addr).to_string())
 }
 
 /// Whether the name is the name of the loopback of the computer.
@@ -173,17 +205,17 @@ mod tests {
     }
 
     #[test]
-    fn the_interfaces_with_an_address_come_first() {
+    fn the_interfaces_that_can_be_used_come_first() {
         let interfaces = list();
         let last_without = interfaces
             .iter()
-            .rposition(|interface| !interface.has_ipv4)
+            .rposition(|interface| !interface.can_be_used())
             .map(|at| at + 1)
             .unwrap_or(0);
         for interface in interfaces.iter().skip(last_without) {
             assert!(
-                interface.has_ipv4,
-                "{} has no address and comes before one that has",
+                interface.can_be_used(),
+                "{} cannot be used and comes before one that can",
                 interface.name
             );
         }
@@ -196,5 +228,16 @@ mod tests {
         assert!(!is_loopback_name("en0"));
         assert!(!is_loopback_name("low"));
         assert!(!is_loopback_name("lotus"));
+    }
+
+    #[test]
+    fn the_loopback_is_not_offered_to_the_core() {
+        // The loopback never leaves the computer, so the core cannot go out
+        // through it.
+        for interface in list() {
+            if interface.is_loopback {
+                assert!(!interface.can_be_used(), "the loopback can be used");
+            }
+        }
     }
 }

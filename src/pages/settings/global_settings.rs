@@ -16,10 +16,9 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use crate::features::mihomo_config::{
     ConfigCategory, ConfigField, ConfigFieldKind, MihomoSettings,
 };
-use crate::features::network_interfaces::{self, NetworkInterface, NetworkInterfaces};
+use crate::features::network_interfaces;
 
-/// The choice that lets the core pick the interface itself.
-const AUTO: &str = "自动选择";
+use super::interface_picker;
 
 /// Page ID: page.mihomo
 pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
@@ -145,10 +144,10 @@ fn form_field(
         // The interfaces of the computer can only be picked where they can be
         // read; elsewhere the name is written by hand.
         ConfigFieldKind::Interface if network_interfaces::SUPPORTED => {
-            interface_field(path, title.clone(), false, cx).into_any_element()
+            interface_picker::interface_field(path, false, window, cx).into_any_element()
         }
         ConfigFieldKind::InterfaceList if network_interfaces::SUPPORTED => {
-            interface_field(path, title.clone(), true, cx).into_any_element()
+            interface_picker::interface_field(path, true, window, cx).into_any_element()
         }
         ConfigFieldKind::Interface => {
             text_field(path, title.clone(), window, cx).into_any_element()
@@ -308,124 +307,6 @@ fn dropdown_field(
             }
             menu
         })
-}
-
-/// The field that picks a network interface of the computer.
-///
-/// The dropdown holds the automatic choice and every interface the computer
-/// has; the list can be read again (the user plugged in a cable, a VPN came up).
-fn interface_field(path: String, title: String, list: bool, cx: &App) -> impl IntoElement {
-    let value = if list {
-        MihomoSettings::list_value(cx, &path)
-    } else {
-        MihomoSettings::text_value(cx, &path)
-    };
-    let chosen: Vec<String> = value
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect();
-    // The chosen interfaces are shown by name; nothing chosen means the core
-    // picks the interface itself.
-    let label = if chosen.is_empty() {
-        AUTO.to_string()
-    } else {
-        chosen.join("、")
-    };
-    let interfaces = cx.global::<NetworkInterfaces>().items.clone();
-    // The path is used by the menu and by the name of the refresh button, so
-    // the menu gets a copy of it.
-    let menu_path = path.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            Button::new(SharedString::from(format!("mihomo-interface-{path}")))
-                .label(label)
-                .accessibility_label(title)
-                .dropdown_caret(true)
-                .flex_1()
-                .dropdown_menu(move |mut menu, _, _| {
-                    // The automatic choice: the core picks the interface itself.
-                    menu = menu.item(
-                        PopupMenuItem::new(AUTO)
-                            .checked(chosen.is_empty())
-                            .on_click({
-                                let path = menu_path.clone();
-                                move |_, _, cx| {
-                                    if list {
-                                        MihomoSettings::set_list(cx, &path, String::new());
-                                    } else {
-                                        MihomoSettings::set_text(cx, &path, String::new());
-                                    }
-                                }
-                            }),
-                    );
-                    for interface in &interfaces {
-                        let name = interface.name.clone();
-                        let hint = interface_hint(interface);
-                        let checked = chosen.contains(&name);
-                        menu = menu.item(
-                            PopupMenuItem::new(format!("{name}{hint}"))
-                                .checked(checked)
-                                .on_click({
-                                    let path = menu_path.clone();
-                                    let name = name.clone();
-                                    move |_, _, cx| {
-                                        if list {
-                                            // The list holds several
-                                            // interfaces: picking one adds
-                                            // it or takes it away.
-                                            let mut values: Vec<String> =
-                                                MihomoSettings::list_value(cx, &path)
-                                                    .lines()
-                                                    .map(|line| line.trim().to_string())
-                                                    .filter(|line| !line.is_empty())
-                                                    .collect();
-                                            match values.iter().position(|value| *value == name) {
-                                                Some(at) => {
-                                                    values.remove(at);
-                                                }
-                                                None => values.push(name.clone()),
-                                            }
-                                            MihomoSettings::set_list(cx, &path, values.join("\n"));
-                                        } else {
-                                            MihomoSettings::set_text(cx, &path, name.clone());
-                                        }
-                                    }
-                                }),
-                        );
-                    }
-                    menu
-                }),
-        )
-        // The interfaces of the computer are read again.
-        .child(
-            Button::new(SharedString::from(format!(
-                "mihomo-interface-refresh-{path}"
-            )))
-            .icon(Icon::new(IconName::RefreshCw))
-            .ghost()
-            .tooltip("重新读取网卡")
-            .on_click(|_, _, cx| NetworkInterfaces::refresh(cx)),
-        )
-}
-
-/// What is written after the name of an interface in the dropdown.
-///
-/// The core cannot go out through an interface without an IPv4 address, and it
-/// cannot go out through the loopback at all, so both are said here.
-fn interface_hint(interface: &NetworkInterface) -> String {
-    if interface.is_loopback {
-        "（回环网卡）".to_string()
-    } else if interface.has_ipv4 {
-        String::new()
-    } else if interface.has_ipv6 {
-        "（只有 IPv6 地址）".to_string()
-    } else {
-        "（没有 IP 地址）".to_string()
-    }
 }
 
 struct NumberState {
