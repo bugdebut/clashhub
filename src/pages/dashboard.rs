@@ -353,6 +353,7 @@ fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) ->
             div()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap_0p5()
                 .w(px(ITEM_WIDTH))
                 .child(
@@ -376,9 +377,9 @@ fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) ->
         .gap_1()
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .font_semibold()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().foreground)
                 .child(title.to_string()),
         )
         .child(blocks)
