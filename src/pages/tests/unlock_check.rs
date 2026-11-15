@@ -12,7 +12,6 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size};
@@ -21,7 +20,9 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::flags;
 use crate::features::unlock_check::{self, Service, Status, Verdict};
-use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
+use crate::pages::components::data_table::{
+    table_height, ShellDelegate, TableColumn, TableControls, TableShell,
+};
 use crate::pages::settings::app_entity;
 
 /// The columns of the table: the key, the name and the width the column starts
@@ -169,24 +170,21 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
         })
         .collect();
 
-    div().flex_1().min_h_0().flex().flex_col().child(
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .overflow_y_scrollbar()
-            .child(summary_card(&verdicts, through_core, error, running, cx))
-            .child(toolbar(
-                running,
-                picked_services.len(),
-                table_state.clone(),
-                picker.read(cx).combobox.clone(),
-            ))
-            .child(table(window, table_state, cx)),
-    )
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .child(summary_card(&verdicts, through_core, error, running, cx))
+        .child(toolbar(
+            running,
+            picked_services.len(),
+            table_state.clone(),
+            picker.read(cx).combobox.clone(),
+        ))
+        .child(table(window, table_state, cx))
 }
 
 /// The categories the services are in.
@@ -208,7 +206,7 @@ fn summary_card(
     error: Option<String>,
     running: bool,
     cx: &mut Context<App>,
-) -> Div {
+) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_2();
     if let Some(error) = error {
         card = card.child(
@@ -382,6 +380,8 @@ fn table(
         |window, cx| TableControls::new(window, cx, table_state.clone(), "unlock-check", &[]),
     );
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_2()
@@ -400,7 +400,9 @@ fn table(
             div()
                 .id(SharedString::from("unlock-check-table-content"))
                 .aria_label("解锁检测结果")
-                .h(px(560.))
+                // The table takes the room of the window that is left, so its
+                // last rows are never covered by the status bar.
+                .h(table_height(window, super::ROOM_AROUND_TABLE))
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)

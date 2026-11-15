@@ -8,6 +8,11 @@ use crate::{app::App, features::application_config::ApplicationSettings};
 
 /// Region ID: shell.main_menu
 /// Aliases: 主菜单, 顶部菜单, 全局导航
+///
+/// The height of the menu bar. The workspace takes the room that is left
+/// after the menu bar and the status bar.
+pub const HEIGHT: f32 = 48.;
+
 pub fn render(cx: &mut Context<App>) -> Div {
     let theme = cx.theme();
     let next_mode = ApplicationSettings::other_mode(cx);
@@ -28,7 +33,7 @@ pub fn render(cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .items_center()
-        .h(px(48.0))
+        .h(px(HEIGHT))
         .px_4()
         .bg(theme.secondary)
         .border_b_1()

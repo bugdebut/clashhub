@@ -23,7 +23,9 @@ use gpui_kit::*;
 use crate::app::{App, CORE_LOG_TAB, PROGRAM_LOG_TAB};
 use crate::features::core_logs;
 use crate::features::logging::{self, LogRow};
-use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
+use crate::pages::components::data_table::{
+    table_height, ShellDelegate, TableColumn, TableControls, TableShell,
+};
 use crate::pages::settings::app_entity;
 
 /// The tabs of the page.
@@ -39,6 +41,15 @@ const COLUMNS: [(&str, &str, f32); 4] = [
     ("scope", "来源", 130.),
     ("message", "内容", 600.),
 ];
+
+/// The room the page needs around the table.
+///
+/// The head of the page, the tabs, the toolbar, the rules of the rotation and
+/// the frame of the table take this much room; the table takes what is left
+/// of the window. The number is a guess, because the height of the text
+/// depends on the font of the system: what does not fit is read by scrolling
+/// the page.
+const ROOM_AROUND_TABLE: f32 = 507.;
 
 /// The buttons of the level filter: the text on the button and the group of
 /// the lines it keeps.
@@ -150,20 +161,21 @@ fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
         .children(buttons)
 }
 
-fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+/// The log that is shown.
+///
+/// The window can be too short for the whole log, so the content scrolls:
+/// the table keeps the room it needs, and the user scrolls the page to it.
+fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()
-        .flex()
-        .flex_col()
+        .overflow_y_scrollbar()
         .child(toolbar(app, window, cx))
-        .child(div().flex_1().min_h_0().overflow_y_scrollbar().p_4().child(
-            if app.logs.tab == PROGRAM_LOG_TAB {
-                program_log(app, window, cx)
-            } else {
-                core_log(window, cx)
-            },
-        ))
+        .child(if app.logs.tab == PROGRAM_LOG_TAB {
+            program_log(app, window, cx)
+        } else {
+            core_log(window, cx)
+        })
 }
 
 /// The log file of the program and the rules it is rotated by.
@@ -177,9 +189,12 @@ fn program_log(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .map(|line| logging::parse_line(line))
         .collect();
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_4()
+        .p_4()
         .child(rules_card(&policy, cx))
         .child(log_table(
             window,
@@ -218,9 +233,12 @@ fn core_log(window: &mut Window, cx: &mut Context<App>) -> Div {
     let rows: Vec<LogRow> = state.lines.iter().rev().map(LogRow::of_core_line).collect();
 
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_4()
+        .p_4()
         .child(
             div().text_sm().font_semibold().child("内核日志").child(
                 div()
@@ -288,6 +306,8 @@ fn log_table(
     }
 
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_2()
@@ -301,7 +321,9 @@ fn log_table(
             div()
                 .id(SharedString::from(format!("{key}-content")))
                 .aria_label(format!("{title}内容"))
-                .h(px(560.))
+                // The table takes the room of the window that is left, so its
+                // last rows are never covered by the status bar.
+                .h(table_height(window, ROOM_AROUND_TABLE))
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)
@@ -324,7 +346,7 @@ fn log_table(
 }
 
 /// The files that were rotated away.
-fn rotated_card(rotated: &[(String, u64)], cx: &mut Context<App>) -> Div {
+fn rotated_card(rotated: &[(String, u64)], cx: &mut Context<App>) -> impl IntoElement {
     let mut content = div().text_sm().font_semibold().child("已轮转的文件");
     if rotated.is_empty() {
         content = content.child(

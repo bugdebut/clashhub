@@ -5,6 +5,7 @@
 //! core send the traffic out through one address or through several.
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
@@ -23,6 +24,14 @@ pub const EXIT_CHECK_TAB: usize = 0;
 
 /// The tab of the unlock check.
 pub const UNLOCK_CHECK_TAB: usize = 1;
+
+/// The room the page needs around the table.
+///
+/// The head of the page, the tabs, the summary and the toolbar take this much
+/// room; the table takes what is left of the window. The number is a guess,
+/// because the height of the text depends on the font of the system: what
+/// does not fit is read by scrolling the page.
+pub(super) const ROOM_AROUND_TABLE: f32 = 478.;
 
 /// Page ID: page.tests
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -75,12 +84,14 @@ fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
 }
 
 /// The test that is shown.
-fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+///
+/// The window can be too short for the whole test, so the content scrolls:
+/// the table keeps the room it needs, and the user scrolls the page to it.
+fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     div()
         .flex_1()
         .min_h_0()
-        .flex()
-        .flex_col()
+        .overflow_y_scrollbar()
         .child(match app.tests.tab {
             UNLOCK_CHECK_TAB => unlock_check::render(window, cx).into_any_element(),
             // The first tab is the exit check.

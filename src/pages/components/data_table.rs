@@ -65,6 +65,24 @@ impl TableColumn {
     }
 }
 
+/// The height of a table in a window.
+///
+/// The table takes the room of the window that is left after the head of the
+/// page and the tools around the table. The room is a guess, because the
+/// height of the text depends on the font of the system: what does not fit
+/// is read by scrolling the page.
+///
+/// The room around the table is the height of everything the page shows above
+/// the table, in the window the page is in.
+pub fn table_height(window: &Window, room_around: f32) -> Pixels {
+    /// The smallest room a table gets: a few rows of the data.
+    const SMALLEST: f32 = 180.;
+    /// The largest room a table gets: more rows than a person reads.
+    const BIGGEST: f32 = 640.;
+    let room = window.viewport_size().height - px(room_around);
+    room.max(px(SMALLEST)).min(px(BIGGEST))
+}
+
 /// The state a table shares: the columns, their order and widths, the sort
 /// that is on, and the filter.
 ///
