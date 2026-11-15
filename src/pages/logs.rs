@@ -13,9 +13,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,9 +23,7 @@ use gpui_kit::*;
 use crate::app::{App, CORE_LOG_TAB, PROGRAM_LOG_TAB};
 use crate::features::core_logs;
 use crate::features::logging::{self, LogRow};
-use crate::pages::components::data_table::{
-    table_height, ShellDelegate, TableColumn, TableControls, TableShell,
-};
+use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
 use crate::pages::settings::app_entity;
 
 /// The tabs of the page.
@@ -41,15 +39,6 @@ const COLUMNS: [(&str, &str, f32); 4] = [
     ("scope", "来源", 130.),
     ("message", "内容", 600.),
 ];
-
-/// The room the page needs around the table.
-///
-/// The head of the page, the tabs, the toolbar, the rules of the rotation and
-/// the frame of the table take this much room; the table takes what is left
-/// of the window. The number is a guess, because the height of the text
-/// depends on the font of the system: what does not fit is read by scrolling
-/// the page.
-const ROOM_AROUND_TABLE: f32 = 507.;
 
 /// The buttons of the level filter: the text on the button and the group of
 /// the lines it keeps.
@@ -163,13 +152,14 @@ fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
 
 /// The log that is shown.
 ///
-/// The window can be too short for the whole log, so the content scrolls:
-/// the table keeps the room it needs, and the user scrolls the page to it.
-fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
+/// The table of the log takes the room that is left in the window, so its
+/// last rows are never covered by the status bar.
+fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     div()
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
         .child(toolbar(app, window, cx))
         .child(if app.logs.tab == PROGRAM_LOG_TAB {
             program_log(app, window, cx)
@@ -297,10 +287,18 @@ fn log_table(
 
     let mut header = div().text_sm().font_semibold().child(title.to_string());
     if let Some(info) = info {
+        // The path of the file is long, so it is written on one line and the
+        // whole of it is in the tooltip: a path that takes three lines would
+        // take the room of the table.
+        let tip = info.clone();
         header = header.child(
             div()
+                .id(SharedString::from(format!("{key}-info")))
+                .aria_label(format!("{title}信息"))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(info),
         );
     }
@@ -321,9 +319,10 @@ fn log_table(
             div()
                 .id(SharedString::from(format!("{key}-content")))
                 .aria_label(format!("{title}内容"))
-                // The table takes the room of the window that is left, so its
-                // last rows are never covered by the status bar.
-                .h(table_height(window, ROOM_AROUND_TABLE))
+                // The table takes the room that is left, so its last rows are
+                // never covered by the status bar.
+                .flex_1()
+                .min_h_0()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)

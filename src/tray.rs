@@ -150,6 +150,10 @@ fn show_in_dock(cx: &mut App) {
 fn window_options() -> WindowOptions {
     WindowOptions {
         icon: app_icon(),
+        // The window is not smaller than this: the pages with a table need
+        // the room, and a table that is too short to show a few rows is of no
+        // use to anyone.
+        window_min_size: Some(size(px(720.), px(640.))),
         ..WindowOptions::default()
     }
 }

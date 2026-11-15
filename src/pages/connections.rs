@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::*;
@@ -16,17 +15,7 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::{ConnectionsReader, ConnectionsState};
-use crate::pages::components::data_table::{
-    table_height, ShellDelegate, TableColumn, TableControls, TableShell,
-};
-
-/// The room the page needs around the table.
-///
-/// The head of the page and the filter take this much room; the table takes
-/// what is left of the window. The number is a guess, because the height of
-/// the text depends on the font of the system: what does not fit is read by
-/// scrolling the page.
-const ROOM_AROUND_TABLE: f32 = 266.;
+use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
 
 /// The columns of the table of the connections: the key, the name and the
 /// width the column starts at.
@@ -52,15 +41,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .child(page_header(&state, cx))
-        // The window can be too short for the page, so it scrolls: the table
-        // keeps the room it needs, and the user scrolls the page to it.
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .child(table(window, &state, cx)),
-        )
+        .child(table(window, &state, cx))
 }
 
 /// The head of the page: what the page is and how the core is doing.
@@ -150,13 +131,14 @@ fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -
         // The filter sits above the table with room to breathe, so the two
         // do not read as one block.
         .child(div().mb_4().child(controls))
-        // The table takes the room of the window that is left, so its last
-        // rows are never covered by the status bar.
+        // The table takes the room that is left, so its last rows are never
+        // covered by the status bar.
         .child(
             div()
                 .id(SharedString::from("connections-table-content"))
                 .aria_label("内核的连接")
-                .h(table_height(window, ROOM_AROUND_TABLE))
+                .flex_1()
+                .min_h_0()
                 .child(
                     DataTable::new(&table_state)
                         .stripe(true)

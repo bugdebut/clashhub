@@ -20,9 +20,7 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::flags;
 use crate::features::unlock_check::{self, Service, Status, Verdict};
-use crate::pages::components::data_table::{
-    table_height, ShellDelegate, TableColumn, TableControls, TableShell,
-};
+use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
 use crate::pages::settings::app_entity;
 
 /// The columns of the table: the key, the name and the width the column starts
@@ -400,9 +398,10 @@ fn table(
             div()
                 .id(SharedString::from("unlock-check-table-content"))
                 .aria_label("解锁检测结果")
-                // The table takes the room of the window that is left, so its
-                // last rows are never covered by the status bar.
-                .h(table_height(window, super::ROOM_AROUND_TABLE))
+                // The table takes the room that is left, so its last rows are
+                // never covered by the status bar.
+                .flex_1()
+                .min_h_0()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)
