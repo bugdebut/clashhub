@@ -344,10 +344,10 @@ impl Default for App {
         match &subscription_store {
             Some(store) => match store.list() {
                 Ok(items) => subscriptions.items = items,
-                Err(error) => subscriptions.action_error = Some(error),
+                Err(error) => subscriptions.page_problem = Some(error),
             },
             None => {
-                subscriptions.action_error = Some("订阅数据库不可用".to_string());
+                subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             }
         }
 
@@ -1124,25 +1124,13 @@ impl App {
 
     pub fn refresh_subscriptions(&mut self) {
         let Some(store) = &self.subscription_store else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             return;
         };
         match store.list() {
             Ok(items) => self.subscriptions.items = items,
-            Err(error) => self.subscriptions.action_error = Some(error),
+            Err(error) => self.subscriptions.page_problem = Some(error),
         }
-    }
-
-    pub fn dismiss_subscription_add_error(&mut self) {
-        self.subscriptions.add_error = None;
-    }
-
-    pub fn dismiss_subscription_add_notice(&mut self) {
-        self.subscriptions.add_notice = None;
-    }
-
-    pub fn dismiss_subscription_action_error(&mut self) {
-        self.subscriptions.action_error = None;
     }
 
     fn regenerate_runtime(&mut self, cx: &mut Context<Self>) {
@@ -1153,13 +1141,13 @@ impl App {
         let path = match core_manager::app_data_dir() {
             Ok(directory) => directory.join("runtime.yaml"),
             Err(error) => {
-                self.subscriptions.action_error = Some(format!("生成运行时配置失败：{error}"));
+                self.subscriptions.page_problem = Some(format!("生成运行时配置失败：{error}"));
                 return;
             }
         };
         let health_check = provider_health_check(cx);
         if let Some(problem) = regenerate(&custom, store, &path, &health_check) {
-            self.subscriptions.action_error = Some(problem);
+            self.subscriptions.page_problem = Some(problem);
         }
     }
 
@@ -1170,14 +1158,13 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.subscriptions.loading = true;
-        self.subscriptions.add_error = None;
-        self.subscriptions.add_notice = None;
-        self.subscriptions.action_error = None;
+        self.subscriptions.page_problem = None;
+        self.subscriptions.problems.clear();
         cx.notify();
 
         let Some(store) = self.subscription_store.clone() else {
             self.subscriptions.loading = false;
-            self.subscriptions.add_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
@@ -1205,11 +1192,16 @@ impl App {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.loading = false;
                                 match result {
-                                    Ok((_, skipped)) => {
-                                        app.subscriptions.add_error = None;
-                                        app.subscriptions.add_notice = (skipped > 0).then(|| {
-                                            format!("已添加订阅，但有 {skipped} 行无法转换，已跳过")
-                                        });
+                                    Ok((subscription, skipped)) => {
+                                        app.subscriptions.page_problem = None;
+                                        if skipped > 0 {
+                                            app.subscriptions.problems.insert(
+                                                subscription.id.clone(),
+                                                format!(
+                                                    "已添加订阅，但有 {skipped} 行无法转换，已跳过"
+                                                ),
+                                            );
+                                        }
                                         crate::features::logging::info(
                                             "subscription",
                                             &format!("订阅已添加，跳过 {skipped} 行"),
@@ -1222,7 +1214,7 @@ impl App {
                                             "subscription",
                                             &format!("添加订阅失败：{error}"),
                                         );
-                                        app.subscriptions.add_error = Some(error);
+                                        app.subscriptions.page_problem = Some(error);
                                     }
                                 }
                                 cx.notify();
@@ -1238,7 +1230,7 @@ impl App {
                         Err(TryRecvError::Disconnected) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.loading = false;
-                                app.subscriptions.add_error =
+                                app.subscriptions.page_problem =
                                     Some("添加订阅任务意外中断".to_string());
                                 cx.notify();
                             })
@@ -1278,17 +1270,27 @@ impl App {
             .find(|item| item.id == id)
             .cloned()
         else {
-            self.subscriptions.action_error = Some("未找到要更新的订阅".to_string());
+            self.subscriptions.page_problem = Some("未找到要更新的订阅".to_string());
             cx.notify();
             return;
         };
         let Some(store) = self.subscription_store.clone() else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
 
-        self.subscriptions.action_error = None;
+        // The update starts with a clean card: the markers of the last update
+        // are gone, so a card does not keep saying what happened last time
+        // while the new update is running.
+        self.subscriptions.page_problem = None;
+        self.subscriptions.problems.remove(&id);
+        if let Some(store) = &self.subscription_store {
+            let _ = store.clear_error(&id);
+        }
+        // The list is read again, so the card does not keep saying what
+        // happened last time while the new update is running.
+        self.refresh_subscriptions();
         if !self.subscriptions.busy_ids.contains(&id) {
             self.subscriptions.busy_ids.push(id.clone());
         }
@@ -1321,7 +1323,7 @@ impl App {
                                             "subscription",
                                             &App::subscription_failed_message(&name, &error),
                                         );
-                                        app.subscriptions.action_error = Some(error);
+                                        let _ = error;
                                     }
                                     Ok(subscription) => {
                                         crate::features::logging::info(
@@ -1345,8 +1347,9 @@ impl App {
                         Err(TryRecvError::Disconnected) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.busy_ids.retain(|busy_id| busy_id != &id);
-                                app.subscriptions.action_error =
-                                    Some("更新订阅任务意外中断".to_string());
+                                app.subscriptions
+                                    .problems
+                                    .insert(id.clone(), "更新订阅任务意外中断".to_string());
                                 cx.notify();
                             })
                             .ok();
@@ -1401,7 +1404,7 @@ impl App {
         let now = now_seconds();
 
         let Some(store) = self.subscription_store.clone() else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
@@ -1450,7 +1453,7 @@ impl App {
     /// round.
     fn update_subscriptions_in_round(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let Some(store) = self.subscription_store.clone() else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
@@ -1469,7 +1472,8 @@ impl App {
             return;
         }
 
-        self.subscriptions.action_error = None;
+        self.subscriptions.page_problem = None;
+        self.subscriptions.problems.clear();
         for target in &targets {
             if !self.subscriptions.busy_ids.contains(&target.id) {
                 self.subscriptions.busy_ids.push(target.id.clone());
@@ -1528,16 +1532,10 @@ impl App {
                                     error
                                 })
                                 .unwrap_or(None);
-                            if let Some(error) = error {
+                            if error.is_some() {
                                 failed += 1;
-                                // The first failure is the one shown, the
-                                // others are in the log.
-                                this.update(&mut cx, |app, _cx| {
-                                    if app.subscriptions.action_error.is_none() {
-                                        app.subscriptions.action_error = Some(error);
-                                    }
-                                })
-                                .ok();
+                                // The error of the subscription is on its own
+                                // card: the store keeps it.
                             }
                         }
                         Err(TryRecvError::Empty) => {
@@ -1572,16 +1570,18 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let Some(store) = self.subscription_store.clone() else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
         match store.update_settings(&id, patch) {
             Ok(_) => {
-                self.subscriptions.action_error = None;
+                self.subscriptions.problems.remove(&id);
                 self.close_subscription_editor();
             }
-            Err(error) => self.subscriptions.action_error = Some(error),
+            Err(error) => {
+                self.subscriptions.problems.insert(id, error);
+            }
         }
         self.refresh_subscriptions();
         self.regenerate_runtime(cx);
@@ -1596,7 +1596,7 @@ impl App {
             .find(|item| item.id == id)
             .cloned()
         else {
-            self.subscriptions.action_error = Some("未找到订阅".to_string());
+            self.subscriptions.page_problem = Some("未找到订阅".to_string());
             cx.notify();
             return;
         };
@@ -1658,10 +1658,10 @@ impl App {
         };
         if let Some(store) = &self.subscription_store {
             if let Err(error) = store.remove(&target.id) {
-                self.subscriptions.action_error = Some(error);
+                self.subscriptions.problems.insert(target.id.clone(), error);
             }
         } else {
-            self.subscriptions.action_error = Some("订阅数据库不可用".to_string());
+            self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
         }
         self.refresh_subscriptions();
         self.regenerate_runtime(cx);
@@ -2134,7 +2134,7 @@ impl App {
         let delays = match store.list_node_delays() {
             Ok(delays) => delays,
             Err(error) => {
-                self.subscriptions.action_error = Some(error);
+                self.subscriptions.page_problem = Some(error);
                 return;
             }
         };
@@ -2177,7 +2177,7 @@ impl App {
             });
         }
         if let Err(error) = store.save_node_delays(&delays) {
-            self.subscriptions.action_error = Some(error);
+            self.subscriptions.page_problem = Some(error);
         }
     }
 

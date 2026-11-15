@@ -291,6 +291,20 @@ impl SubscriptionStore {
         Ok(())
     }
 
+    /// Takes the error of the last update off the subscription.
+    ///
+    /// The update starts with a clean card, so it does not keep saying what
+    /// happened last time while the new update is running.
+    pub fn clear_error(&self, id: &str) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "UPDATE subscriptions SET last_error = NULL WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|error| format!("清除订阅错误失败：{error}"))?;
+        Ok(())
+    }
+
     pub fn read_profile(&self, subscription: &Subscription) -> Result<String, String> {
         let file_path = self.files_dir.join(&subscription.file_name);
         fs::read_to_string(&file_path)
@@ -1285,6 +1299,11 @@ mod tests {
             store.get(&added.id).unwrap().last_error.as_deref(),
             Some("更新失败")
         );
+
+        // The error of the last update is taken off when a new update starts,
+        // so the card does not keep saying what happened last time.
+        store.clear_error(&added.id).unwrap();
+        assert!(store.get(&added.id).unwrap().last_error.is_none());
 
         let file_path = store.files_dir.join(&added.file_name);
         store.remove(&added.id).unwrap();

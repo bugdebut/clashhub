@@ -87,9 +87,17 @@ impl Subscription {
 pub struct SubscriptionListState {
     pub items: Vec<Subscription>,
     pub loading: bool,
-    pub add_error: Option<String>,
-    pub add_notice: Option<String>,
-    pub action_error: Option<String>,
+    /// The problems of the subscriptions, by the id of the subscription.
+    ///
+    /// The page shows them on the card of the subscription: an icon, and
+    /// hovering over the icon says what the problem is.
+    pub problems: std::collections::HashMap<String, String>,
+    /// A problem that belongs to no subscription: the database is not there,
+    /// the runtime configuration could not be written.
+    ///
+    /// The page shows it on the head of the page, the same way it shows the
+    /// problems of a subscription on its card.
+    pub page_problem: Option<String>,
     pub busy_ids: Vec<String>,
     pub edit_target: Option<Subscription>,
     pub edit_dialog_open: bool,

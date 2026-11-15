@@ -2,7 +2,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
@@ -44,49 +43,16 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .size_full()
         .flex()
         .flex_col()
-        .child(page_header(cx))
-        .children(app.subscriptions.add_error.clone().map(|error| {
-            Alert::error("subscription-add-error", error)
-                .banner()
-                .on_close(|_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| {
-                            app.dismiss_subscription_add_error();
-                            cx.notify();
-                        });
-                    }
-                })
-        }))
-        .children(app.subscriptions.add_notice.clone().map(|notice| {
-            Alert::warning("subscription-add-notice", notice)
-                .banner()
-                .on_close(|_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| {
-                            app.dismiss_subscription_add_notice();
-                            cx.notify();
-                        });
-                    }
-                })
-        }))
-        .children(app.subscriptions.action_error.clone().map(|error| {
-            Alert::error("subscription-action-error", error)
-                .banner()
-                .on_close(|_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| {
-                            app.dismiss_subscription_action_error();
-                            cx.notify();
-                        });
-                    }
-                })
-        }))
+        .child(page_header(app, cx))
         .child(subscription_content(app, window, cx))
 }
 
 /// The head of the page: what the page is, and the button that adds a
 /// subscription.
-fn page_header(cx: &mut Context<App>) -> Div {
+///
+/// A problem that belongs to no subscription is marked here: the page has no
+/// alert, so the head is where it is said.
+fn page_header(app: &App, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .items_center()
@@ -98,9 +64,12 @@ fn page_header(cx: &mut Context<App>) -> Div {
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
+                .items_center()
+                .gap_2()
                 .child(div().text_lg().font_semibold().child("订阅"))
+                .when_some(app.subscriptions.page_problem.clone(), |this, problem| {
+                    this.child(problem_icon("page-problem", problem, cx))
+                })
                 .child(
                     div()
                         .text_sm()
@@ -131,6 +100,8 @@ struct AddSubscriptionDialogState {
     picked: Option<String>,
     /// Why the file chooser of the system could not be opened.
     pick_error: Option<String>,
+    /// What is wrong with what was filled in.
+    error: Option<String>,
     /// Which of the two ways of adding a subscription is shown: a remote link
     /// or a local file.
     tab: usize,
@@ -151,6 +122,7 @@ fn open_add_dialog(window: &mut Window, cx: &mut Context<App>) {
                 }),
                 picked: None,
                 pick_error: None,
+                error: None,
                 tab: 0,
             },
         );
@@ -184,6 +156,9 @@ fn open_add_dialog(window: &mut Window, cx: &mut Context<App>) {
                                 });
                             }),
                     )
+                    .when_some(state.read(cx).error.clone(), |this, error| {
+                        this.child(div().text_sm().text_color(cx.theme().danger).child(error))
+                    })
                     .child(match state.read(cx).tab {
                         1 => local_tab(&state_for_pick, cx),
                         _ => remote_tab(&state, cx),
@@ -216,24 +191,21 @@ fn open_add_dialog(window: &mut Window, cx: &mut Context<App>) {
                                 let url = if local {
                                     let path = snapshot.picked.clone().unwrap_or_default();
                                     if path.trim().is_empty() {
-                                        if let Some(app) = app_entity(window, &*cx) {
-                                            app.update(cx, |app, _| {
-                                                app.subscriptions.add_error =
-                                                    Some("还没有选择本地配置文件".to_string());
-                                            });
-                                        }
+                                        state_for_add.update(cx, |state, cx| {
+                                            state.error =
+                                                Some("还没有选择本地配置文件".to_string());
+                                            cx.notify();
+                                        });
                                         return;
                                     }
                                     local_url(path.trim())
                                 } else {
                                     let url = snapshot.url.read(cx).value().to_string();
                                     if url.trim().is_empty() {
-                                        if let Some(app) = app_entity(window, &*cx) {
-                                            app.update(cx, |app, _| {
-                                                app.subscriptions.add_error =
-                                                    Some("订阅链接不能为空".to_string());
-                                            });
-                                        }
+                                        state_for_add.update(cx, |state, cx| {
+                                            state.error = Some("订阅链接不能为空".to_string());
+                                            cx.notify();
+                                        });
                                         return;
                                     }
                                     url.trim().to_string()
@@ -392,6 +364,7 @@ fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -
                     subscription_card(
                         subscription,
                         app.subscriptions.is_busy(&subscription.id),
+                        app.subscriptions.problems.get(&subscription.id).cloned(),
                         cx,
                     )
                 })),
@@ -402,6 +375,7 @@ fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -
 fn subscription_card(
     subscription: &Subscription,
     busy: bool,
+    problem: Option<String>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let now = SystemTime::now()
@@ -446,30 +420,12 @@ fn subscription_card(
             cx.theme().warning,
         )
     });
-    // The error of the last update is marked on the card; hovering says what
-    // the error was.
-    let error = subscription.last_error.clone().map(|error| {
-        HoverCard::new(SharedString::from(format!(
-            "subscription-error-{}",
-            subscription.id
-        )))
-        .trigger(
-            div().flex_shrink_0().child(
-                Icon::new(IconName::CircleAlert)
-                    .with_size(Size::Small)
-                    .text_color(cx.theme().danger),
-            ),
-        )
-        .content(move |_, _, cx| {
-            div()
-                .p_2()
-                .max_w(px(360.))
-                .text_sm()
-                .text_color(cx.theme().foreground)
-                .child(error.clone())
-        })
-        .into_any_element()
-    });
+    // The problem of the subscription is marked on the card: the error of the
+    // last update, or what happened in the last action. Hovering says what
+    // it was.
+    let problem = problem
+        .or_else(|| subscription.last_error.clone())
+        .map(|problem| problem_icon(&format!("problem-{}", subscription.id), problem, cx));
 
     div()
         .id(SharedString::from(card_id.clone()))
@@ -551,7 +507,7 @@ fn subscription_card(
                 .children(local)
                 .children(exhausted)
                 .children(expired)
-                .children(error)
+                .children(problem)
                 .when(busy, |this| {
                     this.child(Spinner::new().with_size(Size::Small))
                 }),
@@ -634,6 +590,28 @@ fn subscription_card(
 /// A small icon that says a state of the subscription, with a tip.
 ///
 /// The icon says it faster than a word, and the tip says what it means.
+/// The mark of a problem: an icon, and a card that says what the problem is
+/// when the mouse comes over it.
+fn problem_icon(id: &str, problem: String, cx: &mut Context<App>) -> impl IntoElement {
+    HoverCard::new(SharedString::from(format!("subscription-{id}")))
+        .trigger(
+            div().flex_shrink_0().child(
+                Icon::new(IconName::CircleAlert)
+                    .with_size(Size::Small)
+                    .text_color(cx.theme().danger),
+            ),
+        )
+        .content(move |_, _, cx| {
+            div()
+                .p_2()
+                .max_w(px(360.))
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(problem.clone())
+        })
+        .into_any_element()
+}
+
 fn badge_icon(id: String, icon: IconName, tip: &'static str, color: Hsla) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("subscription-{id}")))
