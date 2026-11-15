@@ -36,12 +36,7 @@ impl Default for RotationPolicy {
     }
 }
 
-impl RotationPolicy {
-    /// The size limit in megabytes, the way the setting shows it.
-    pub fn max_size_mb(&self) -> u64 {
-        self.max_size / (1024 * 1024)
-    }
-}
+impl RotationPolicy {}
 
 /// Why a file is rotated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

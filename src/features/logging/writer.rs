@@ -72,11 +72,6 @@ impl LogWriter {
         self.current_path()
     }
 
-    /// The rules that say when the file is rotated.
-    pub fn policy(&self) -> RotationPolicy {
-        self.policy
-    }
-
     /// Replaces the rules that say when the file is rotated.
     pub fn set_policy(&mut self, policy: RotationPolicy) {
         self.policy = policy;
@@ -88,6 +83,9 @@ impl LogWriter {
     }
 
     /// The files that were rotated away, newest first.
+    ///
+    /// Only the tests look at them: the page does not show them.
+    #[cfg(test)]
     pub fn rotated_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<(PathBuf, SystemTime)> = Vec::new();
         let Ok(entries) = fs::read_dir(&self.directory) else {

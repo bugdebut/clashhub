@@ -15,9 +15,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{App, CORE_LOG_TAB, PROGRAM_LOG_TAB};
@@ -68,19 +66,26 @@ fn page_header(cx: &mut Context<App>) -> Div {
         .on_click(|_, _, cx| open_log_directory(cx));
     div()
         .flex()
-        .flex_col()
-        .gap_1()
+        .items_start()
+        .justify_between()
+        .gap_4()
         .p_4()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().text_lg().font_semibold().child("日志"))
         .child(
             div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("程序运行日志与内核日志；轮转规则在「程序配置」里设置。"),
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_lg().font_semibold().child("日志"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("程序运行日志与内核日志；轮转规则在「程序配置」里设置。"),
+                ),
         )
-        .child(div().flex().items_center().gap_2().child(open))
+        .child(open)
 }
 
 /// The tabs that switch between the two logs.
@@ -168,9 +173,8 @@ fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         })
 }
 
-/// The log file of the program and the rules it is rotated by.
+/// The log file of the program.
 fn program_log(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
-    let policy = logging::current_policy(cx);
     let file = app.logs.program.clone();
     let rows: Vec<LogRow> = file
         .lines
@@ -178,31 +182,7 @@ fn program_log(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .rev()
         .map(|line| logging::parse_line(line))
         .collect();
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .p_4()
-        .child(rules_card(&policy, cx))
-        .child(log_table(
-            window,
-            "program-log-table",
-            "程序日志",
-            rows,
-            file.path.as_ref().map(|path| path.display().to_string()),
-            Some(format!(
-                "{} · {}",
-                file.path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-                logging::format_bytes(file.size)
-            )),
-            cx,
-        ))
-        .child(rotated_card(&file.rotated, cx))
+    log_table(window, "program-log-table", "程序日志", rows, cx)
 }
 
 /// The log of the core, which arrives over the WebSocket interface.
@@ -214,40 +194,9 @@ fn core_log(window: &mut Window, cx: &mut Context<App>) -> Div {
         .state
         .clone();
 
-    let status = match (&state.error, state.paused) {
-        (Some(reason), _) => format!("已断开：{reason}"),
-        (None, true) => "已暂停收集；连接还在".to_string(),
-        (None, false) => "通过内核的 WebSocket 接口读取".to_string(),
-    };
-
     let rows: Vec<LogRow> = state.lines.iter().rev().map(LogRow::of_core_line).collect();
 
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .p_4()
-        .child(
-            div().text_sm().font_semibold().child("内核日志").child(
-                div()
-                    .id("core-log-status")
-                    .aria_label("内核日志状态")
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            ),
-        )
-        .child(log_table(
-            window,
-            "core-log-table",
-            "内核日志",
-            rows,
-            None,
-            None,
-            cx,
-        ))
+    log_table(window, "core-log-table", "内核日志", rows, cx)
 }
 
 /// The table of the lines of a log.
@@ -260,8 +209,6 @@ fn log_table(
     key: &'static str,
     title: &str,
     rows: Vec<LogRow>,
-    path: Option<String>,
-    info: Option<String>,
     cx: &mut Context<App>,
 ) -> Div {
     let table_state = window.use_keyed_state(key, cx, |window, cx| {
@@ -285,23 +232,7 @@ fn log_table(
         cx.notify();
     });
 
-    let mut header = div().text_sm().font_semibold().child(title.to_string());
-    if let Some(info) = info {
-        // The path of the file is long, so it is written on one line and the
-        // whole of it is in the tooltip: a path that takes three lines would
-        // take the room of the table.
-        let tip = info.clone();
-        header = header.child(
-            div()
-                .id(SharedString::from(format!("{key}-info")))
-                .aria_label(format!("{title}信息"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .truncate()
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(info),
-        );
-    }
+    let header = div().text_sm().font_semibold().child(title.to_string());
 
     div()
         .flex_1()
@@ -334,92 +265,6 @@ fn log_table(
                         .accessibility_label(title.to_string()),
                 ),
         )
-        .when_some(path, |this, path| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(path),
-            )
-        })
-}
-
-/// The files that were rotated away.
-fn rotated_card(rotated: &[(String, u64)], cx: &mut Context<App>) -> impl IntoElement {
-    let mut content = div().text_sm().font_semibold().child("已轮转的文件");
-    if rotated.is_empty() {
-        content = content.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("还没有轮转过的文件。"),
-        );
-    } else {
-        content = content.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("共 {} 个文件：", rotated.len())),
-        );
-        content = content.child(div().children(rotated.iter().map(|(name, size)| {
-            div()
-                .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
-                .whitespace_nowrap()
-                .child(format!("{name} · {}", logging::format_bytes(*size)))
-        })));
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .p_3()
-        .child(content)
-}
-
-/// The rules the log files are rotated by.
-fn rules_card(policy: &logging::RotationPolicy, cx: &mut Context<App>) -> Div {
-    let rules = if !policy.enabled {
-        "已关闭：日志写进同一个文件，不再轮转".to_string()
-    } else {
-        let mut parts = Vec::new();
-        if policy.by_date {
-            parts.push("按日期".to_string());
-        }
-        if policy.by_size {
-            parts.push(format!("按大小（上限 {} MB）", policy.max_size_mb()));
-        }
-        if parts.is_empty() {
-            "已开启，但没有选择轮转的条件".to_string()
-        } else {
-            format!("{}；最多保留 {} 个文件", parts.join("、"), policy.max_files)
-        }
-    };
-    card(
-        div().text_sm().font_semibold().child("轮转规则").child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(rules),
-        ),
-        cx,
-    )
-}
-
-/// A card with a border around it.
-fn card(content: Div, cx: &mut Context<App>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .p_3()
-        .child(content)
 }
 
 fn open_log_directory(cx: &mut gpui_kit::App) {

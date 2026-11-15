@@ -34,17 +34,11 @@ pub const TAIL_BYTES: u64 = 128 * 1024;
 /// How many lines of a log file are shown.
 pub const TAIL_LINES: usize = 200;
 
-/// A log file and the files that were rotated away.
+/// The lines at the end of a log file.
 #[derive(Clone, Debug, Default)]
 pub struct LogFile {
-    /// Where the file that is written to is.
-    pub path: Option<PathBuf>,
-    /// How big the file is.
-    pub size: u64,
     /// The lines at the end of the file.
     pub lines: Vec<String>,
-    /// The files that were rotated away, newest first.
-    pub rotated: Vec<(String, u64)>,
 }
 
 /// One line of a log, split into the parts a table shows.
@@ -119,63 +113,34 @@ pub fn read_log_file(base: &str) -> LogFile {
     let path = directory
         .as_ref()
         .map(|directory| directory.join(format!("{base}.log")));
-    let (size, lines) = match path.as_ref() {
+    let lines = match path.as_ref() {
         Some(path) => read_tail(path),
-        None => (0, Vec::new()),
+        None => Vec::new(),
     };
-    let rotated = rotated_files(base)
-        .into_iter()
-        .map(|path| {
-            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (name, size)
-        })
-        .collect();
-    LogFile {
-        path,
-        size,
-        lines,
-        rotated,
-    }
+    LogFile { lines }
 }
 
-/// Reads the size of the file and the lines at its end.
-pub fn read_tail(path: &std::path::Path) -> (u64, Vec<String>) {
+/// Reads the lines at the end of the file.
+pub fn read_tail(path: &std::path::Path) -> Vec<String> {
     use std::io::Seek;
     let Ok(metadata) = std::fs::metadata(path) else {
-        return (0, Vec::new());
+        return Vec::new();
     };
     let size = metadata.len();
     let Ok(mut file) = std::fs::File::open(path) else {
-        return (size, Vec::new());
+        return Vec::new();
     };
     let start = size.saturating_sub(TAIL_BYTES);
     if start > 0 && file.seek(std::io::SeekFrom::Start(start)).is_err() {
-        return (size, Vec::new());
+        return Vec::new();
     }
     let mut buffer = Vec::new();
     if file.read_to_end(&mut buffer).is_err() {
-        return (size, Vec::new());
+        return Vec::new();
     }
     let text = String::from_utf8_lossy(&buffer);
     let all: Vec<String> = text.lines().map(|line| line.to_string()).collect();
-    let lines: Vec<String> = all.into_iter().rev().take(TAIL_LINES).rev().collect();
-    (size, lines)
-}
-
-/// The size of a file, the way the page shows it.
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
+    all.into_iter().rev().take(TAIL_LINES).rev().collect()
 }
 
 /// The writer of the program's log.
@@ -306,46 +271,6 @@ pub fn apply_policy(cx: &App) {
 /// Writes a line into the core's log.
 fn write_core(line: &str) {
     write_to(&CORE_WRITER, line);
-}
-
-/// The rules the log files are rotated by right now.
-///
-/// The writers hold the rules that are used. They are the rules of the
-/// settings, unless the log could not be opened at all.
-pub fn current_policy(cx: &App) -> RotationPolicy {
-    for writer in [&APP_WRITER, &CORE_WRITER] {
-        let Some(writer) = writer.get() else {
-            continue;
-        };
-        let guard = match writer.lock() {
-            Ok(guard) => guard,
-            Err(error) => error.into_inner(),
-        };
-        if let Some(writer) = guard.as_ref() {
-            return writer.policy();
-        }
-    }
-    policy_from_settings(cx)
-}
-
-/// The files of the log of `base` that were rotated away, newest first.
-pub fn rotated_files(base: &str) -> Vec<PathBuf> {
-    let writer = if base == APP_LOG_NAME {
-        &APP_WRITER
-    } else {
-        &CORE_WRITER
-    };
-    let Some(writer) = writer.get() else {
-        return Vec::new();
-    };
-    let guard = match writer.lock() {
-        Ok(guard) => guard,
-        Err(error) => error.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(writer) => writer.rotated_files(),
-        None => Vec::new(),
-    }
 }
 
 /// Writes a line into one of the two logs.
