@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -697,13 +697,15 @@ impl TableDelegate for ServiceDelegate {
                 })
                 .into_any_element();
         }
-        // The name of the service is a button: clicking it checks that one.
+        // The name of the service is written as ordinary text, but clicking it
+        // checks that one.
         if key == "name" {
             let button = Button::new(SharedString::from(format!(
                 "unlock-check-one-{}",
                 service.id
             )))
             .label(service.name.to_string())
+            .text()
             .tooltip(format!("检测 {}", service.name))
             .on_click(move |_, window, cx| {
                 if let Some(app) = app_entity(window, cx) {
