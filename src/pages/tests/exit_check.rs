@@ -40,7 +40,9 @@ const COLUMNS: [(&str, &str, f32); 8] = [
     ("category", "分类", 90.),
     ("ip", "出口地址", 160.),
     ("loc", "出口地区", 100.),
-    ("colo", "colo", 90.),
+    // The colo is the data centre of the CDN that answered: it says which
+    // node of the CDN the site was served by.
+    ("colo", "CDN 节点", 90.),
     ("elapsed", "耗时", 80.),
     ("outcome", "结果", 180.),
 ];
@@ -461,12 +463,17 @@ impl ProbeDelegate {
         let Some(row) = self.rows.get(row_ix) else {
             return String::new();
         };
+        // The name and the category of the site are known before the site
+        // answers, so they are written down even before the first check.
+        match key {
+            "name" => return row.target.name.to_string(),
+            "category" => return row.target.category.to_string(),
+            _ => {}
+        }
         let Some(probe) = row.result.as_ref() else {
             return String::new();
         };
         match key {
-            "name" => row.target.name.to_string(),
-            "category" => row.target.category.to_string(),
             "ip" => probe.ip.clone().unwrap_or_default(),
             "loc" => probe.loc.clone().unwrap_or_default(),
             "colo" => probe.colo.clone().unwrap_or_default(),
