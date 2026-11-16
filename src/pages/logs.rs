@@ -110,7 +110,12 @@ fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
 }
 
 /// The toolbar of the tab that is shown.
-fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
+fn toolbar(
+    app: &App,
+    _window: &mut Window,
+    cx: &mut Context<App>,
+    controls: Entity<TableControls<LogDelegate>>,
+) -> Div {
     let tab = app.logs.tab;
     let mut buttons = Vec::new();
 
@@ -147,12 +152,14 @@ fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .items_center()
+        .justify_between()
         .gap_2()
         .px_4()
         .py_2()
         .border_b_1()
         .border_color(cx.theme().border)
-        .children(buttons)
+        .child(div().flex().items_center().gap_2().children(buttons))
+        .child(controls)
 }
 
 /// The log that is shown.
@@ -160,17 +167,49 @@ fn toolbar(app: &App, _window: &mut Window, cx: &mut Context<App>) -> Div {
 /// The table of the log takes the room that is left in the window, so its
 /// last rows are never covered by the status bar.
 fn content(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
+    // The controls of the table: the keyword box and the level buttons. They
+    // are in the row of the buttons, so the reader sees them in one place.
+    let key = log_key(app);
+    let table_state = log_table_state(window, cx, key);
+    let controls = window.use_keyed_state(
+        SharedString::from(format!("{key}-controls")),
+        cx,
+        |window, cx| TableControls::new(window, cx, table_state.clone(), key, &LEVELS),
+    );
     div()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .child(toolbar(app, window, cx))
+        .child(toolbar(app, window, cx, controls.clone()))
         .child(if app.logs.tab == PROGRAM_LOG_TAB {
             program_log(app, window, cx)
         } else {
             core_log(window, cx)
         })
+}
+
+/// The key of the table of the log that is shown.
+fn log_key(app: &App) -> &'static str {
+    if app.logs.tab == PROGRAM_LOG_TAB {
+        "program-log-table"
+    } else {
+        "core-log-table"
+    }
+}
+
+/// The state of the table of the log that is shown.
+fn log_table_state(
+    window: &mut Window,
+    cx: &mut Context<App>,
+    key: &'static str,
+) -> Entity<TableState<LogDelegate>> {
+    window.use_keyed_state(key, cx, |window, cx| {
+        TableState::new(LogDelegate::new(), window, cx)
+            .sortable(true)
+            .row_selectable(true)
+            .col_selectable(false)
+    })
 }
 
 /// The log file of the program.
@@ -211,19 +250,7 @@ fn log_table(
     rows: Vec<LogRow>,
     cx: &mut Context<App>,
 ) -> Div {
-    let table_state = window.use_keyed_state(key, cx, |window, cx| {
-        TableState::new(LogDelegate::new(), window, cx)
-            .sortable(true)
-            .row_selectable(true)
-            .col_selectable(false)
-    });
-    // The controls of the table: the filter, and the memory of the columns.
-    let controls = window.use_keyed_state(
-        SharedString::from(format!("{key}-controls")),
-        cx,
-        |window, cx| TableControls::new(window, cx, table_state.clone(), key, &LEVELS),
-    );
-
+    let table_state = log_table_state(window, cx, key);
     // The lines come from the file or from the core, so the delegate is given
     // the newest ones. The table is not refreshed: the columns do not change,
     // and refreshing them would throw the widths the user dragged out away.
@@ -231,8 +258,6 @@ fn log_table(
         table.delegate_mut().set_rows(&rows);
         cx.notify();
     });
-
-    let header = div().text_sm().font_semibold().child(title.to_string());
 
     div()
         .flex_1()
@@ -244,8 +269,6 @@ fn log_table(
         .border_1()
         .border_color(cx.theme().border)
         .p_3()
-        .child(header)
-        .child(controls)
         .child(
             div()
                 .id(SharedString::from(format!("{key}-content")))

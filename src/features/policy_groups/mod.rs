@@ -8,7 +8,7 @@
 //!
 //! The groups become the `proxy-groups` of the runtime configuration. The
 //! traffic runs rule → policy group → exit group, and the built-in exit group
-//! 兜底 catches every node.
+//! 漏网之鱼 catches every node.
 
 pub mod store;
 

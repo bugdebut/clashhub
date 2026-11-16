@@ -76,6 +76,9 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     let state = cx.default_global::<unlock_check::UnlockCheckState>();
     let verdicts = state.verdicts.clone();
     let running = state.running;
+    // The sites that are being asked right now: they keep the answer of last
+    // time until the new one comes, so the page says they are on their way.
+    let pending = state.pending.clone();
     let error = state.error.clone();
     let through_core = state.through_core;
 
@@ -151,10 +154,18 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
         });
     }
 
+    // The controls of the table: the keyword box. They are in the row of the
+    // buttons, so the reader sees them in one place.
+    let controls = window.use_keyed_state(
+        SharedString::from("unlock-check-table-controls"),
+        cx,
+        |window, cx| TableControls::new(window, cx, table_state.clone(), "unlock-check", &[]),
+    );
     // The rows come from the answers, so the delegate is given them.
     table_state.update(cx, |table, cx| {
         table.delegate_mut().set_rows(&rows);
         table.delegate_mut().set_running(running);
+        table.delegate_mut().set_pending(pending);
         cx.notify();
     });
 
@@ -183,8 +194,9 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
             picked_services.len(),
             table_state.clone(),
             picker.read(cx).combobox.clone(),
+            controls.clone(),
         ))
-        .child(table(window, table_state, cx))
+        .child(table(table_state, cx))
 }
 
 /// The categories the services are in.
@@ -225,7 +237,6 @@ fn summary_card(
         div()
             .flex()
             .items_center()
-            .justify_center()
             .gap_4()
             .child(figure("可用", count(Status::Ok).to_string(), cx))
             .child(figure("不可用", count(Status::No).to_string(), cx))
@@ -242,34 +253,28 @@ fn summary_card(
         }
     }
     if !countries.is_empty() {
-        card = card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .children(countries.iter().map(|country| {
-                    let flag = flags::flag(country, cx);
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .px_2()
-                        .text_xs()
-                        .child(match flag {
-                            Some(image) => img(ImageSource::Render(image))
-                                .size(px(flags::WIDTH))
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element(),
-                            None => div().size(px(flags::WIDTH)).into_any_element(),
-                        })
-                        .child(country.clone())
-                })),
-        );
+        card = card.child(div().flex().flex_wrap().items_center().gap_2().children(
+            countries.iter().map(|country| {
+                let flag = flags::flag(country, cx);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_2()
+                    .text_xs()
+                    .child(match flag {
+                        Some(image) => img(ImageSource::Render(image))
+                            .size(px(flags::WIDTH))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element(),
+                        None => div().size(px(flags::WIDTH)).into_any_element(),
+                    })
+                    .child(country.clone())
+            }),
+        ));
     }
     if !through_core && !verdicts.is_empty() {
         card = card.child(
@@ -290,7 +295,6 @@ fn figure(label: &str, value: String, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .flex_col()
-        .items_center()
         .gap_0p5()
         .child(
             div()
@@ -307,6 +311,7 @@ fn toolbar(
     picked: usize,
     table_state: Entity<TableState<ServiceDelegate>>,
     categories: Entity<ComboboxState<SearchableVec<CategoryOption>>>,
+    controls: Entity<TableControls<ServiceDelegate>>,
 ) -> Div {
     let all = Button::new("unlock-check-all")
         .label("检测全部")
@@ -350,10 +355,17 @@ fn toolbar(
     div()
         .flex()
         .items_center()
+        .justify_between()
         .gap_2()
-        .child(all)
-        .child(chosen)
-        .child(categories)
+        .child(div().flex().items_center().gap_2().child(all).child(chosen))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(categories)
+                .child(controls),
+        )
 }
 
 /// The table of the results.
@@ -361,16 +373,7 @@ fn toolbar(
 /// The table keeps its own state — the scroll position, the order of the
 /// columns and the widths of them — so it is kept in the window and not made
 /// anew every frame.
-fn table(
-    window: &mut Window,
-    table_state: Entity<TableState<ServiceDelegate>>,
-    cx: &mut Context<App>,
-) -> Div {
-    let controls = window.use_keyed_state(
-        SharedString::from("unlock-check-table-controls"),
-        cx,
-        |window, cx| TableControls::new(window, cx, table_state.clone(), "unlock-check", &[]),
-    );
+fn table(table_state: Entity<TableState<ServiceDelegate>>, cx: &mut Context<App>) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -381,7 +384,6 @@ fn table(
         .border_1()
         .border_color(cx.theme().border)
         .p_3()
-        .child(controls)
         .child(
             div()
                 .id(SharedString::from("unlock-check-table-content"))
@@ -413,6 +415,9 @@ pub struct ServiceDelegate {
     /// Whether a check is running. A row that has no verdict yet shows a
     /// spinner while the check runs.
     running: bool,
+    /// The services that are being asked right now. They show a spinner too:
+    /// they keep the verdict of last time until the new one comes.
+    pending: Vec<String>,
     /// The services the user picked for a check of several of them.
     picked: Vec<String>,
     /// The rows that are shown, in the order they are shown. They are indexes
@@ -431,6 +436,7 @@ impl ServiceDelegate {
         Self {
             rows: Vec::new(),
             running: false,
+            pending: Vec::new(),
             picked: Vec::new(),
             visible: Vec::new(),
             shell,
@@ -449,6 +455,11 @@ impl ServiceDelegate {
     /// Whether a check is running.
     pub fn set_running(&mut self, running: bool) {
         self.running = running;
+    }
+
+    /// The services that are being asked right now.
+    pub fn set_pending(&mut self, pending: Vec<String>) {
+        self.pending = pending;
     }
 
     /// The services the user picked.
@@ -745,15 +756,27 @@ impl TableDelegate for ServiceDelegate {
             }
             // The delay is coloured by how long the answer took. A service
             // that is being checked shows a spinner instead of a time.
-            "elapsed" => match self.rows[row].verdict.as_ref() {
-                Some(verdict) => div()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(super::delay_color(verdict.elapsed, cx))
-                    .child(text)
-                    .into_any_element(),
-                None if self.running => Spinner::new().with_size(Size::Small).into_any_element(),
-                None => div().into_any_element(),
-            },
+            "elapsed" => {
+                // A service that is being asked shows a spinner, even when it
+                // still has the verdict of last time.
+                let asked = self.pending.iter().any(|id| id == service.id);
+                match self.rows[row].verdict.as_ref() {
+                    Some(verdict) if !asked => div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .child(text)
+                        .into_any_element(),
+                    _ if asked || self.running => {
+                        Spinner::new().with_size(Size::Small).into_any_element()
+                    }
+                    Some(verdict) => div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .child(text)
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
             _ => text.into_any_element(),
         }
     }

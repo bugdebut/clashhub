@@ -31,7 +31,12 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 pub const FALLBACK_EXIT_ID: &str = "builtin-fallback";
 
 /// The name of the built-in exit group that catches every node.
-pub const FALLBACK_EXIT_NAME: &str = "兜底";
+pub const FALLBACK_EXIT_NAME: &str = "漏网之鱼";
+
+/// The icon of the built-in group: a fish, for the group that catches the
+/// traffic nothing else caught.
+pub const FALLBACK_EXIT_ICON: &str =
+    "https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/yu(1).png";
 
 /// The longest group name the page accepts.
 pub const MAX_NAME_LENGTH: usize = 64;
@@ -530,7 +535,7 @@ pub fn validate(group: &NodeGroup) -> Result<(), String> {
     }
     if name == FALLBACK_EXIT_NAME {
         return Err(format!(
-            "「{FALLBACK_EXIT_NAME}」是内置兜底分组，不能使用这个名字"
+            "「{FALLBACK_EXIT_NAME}」是内置分组，不能使用这个名字"
         ));
     }
     if name.chars().count() > MAX_NAME_LENGTH {

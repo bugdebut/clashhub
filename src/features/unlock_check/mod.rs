@@ -241,6 +241,12 @@ pub struct Verdict {
 pub struct UnlockCheckState {
     /// Whether a check is running.
     pub running: bool,
+    /// The services that are being checked right now.
+    ///
+    /// A service that is checked again keeps the verdict of last time until the
+    /// new one comes ✓, so the page needs to know which ones are being asked
+    /// ✓ to show that they are on their way ✓.
+    pub pending: Vec<String>,
     /// The reason the last check could not be run.
     pub error: Option<String>,
     /// The verdicts, as they came in.

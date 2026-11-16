@@ -86,6 +86,9 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     let state = cx.default_global::<exit_check::ExitCheckState>();
     let report = state.report.clone();
     let running = state.running;
+    // The sites that are being asked right now: they keep the answer of last
+    // time until the new one comes, so the page says they are on their way.
+    let pending = state.pending.clone();
     let error = state.error.clone();
     let through_core = state.through_core;
 
@@ -164,10 +167,18 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
         });
     }
 
+    // The controls of the table: the keyword box. They are in the row of the
+    // buttons, so the reader sees them in one place.
+    let controls = window.use_keyed_state(
+        SharedString::from("exit-check-table-controls"),
+        cx,
+        |window, cx| TableControls::new(window, cx, table_state.clone(), "exit-check", &[]),
+    );
     // The rows come from the answers, so the delegate is given them.
     table_state.update(cx, |table, cx| {
         table.delegate_mut().set_rows(&rows);
         table.delegate_mut().set_running(running);
+        table.delegate_mut().set_pending(pending);
         cx.notify();
     });
 
@@ -197,8 +208,9 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
             picked_targets.len(),
             table_state.clone(),
             picker.read(cx).combobox.clone(),
+            controls.clone(),
         ))
-        .child(table(window, table_state, cx))
+        .child(table(table_state, cx))
 }
 
 /// The summary: how many sites answered, and how many addresses there were.
@@ -217,37 +229,45 @@ fn summary_card(
                 .child(error),
         );
     }
-    let exits = report.exits();
+    let exits = report.exits_with_places();
     card = card.child(
         div()
             .flex()
             .items_center()
-            .justify_center()
             .gap_4()
             .child(figure("成功", report.ok_count().to_string(), cx))
             .child(figure("失败", report.fail_count().to_string(), cx))
             .child(figure("出口地址", format!("{} 个", exits.len()), cx)),
     );
-    // The exits are written out, so the user can tell them apart.
+    // The exits are written out with the place they are in, so the user can
+    // tell them apart and see where they are.
     if !exits.is_empty() {
-        card = card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .children(exits.iter().map(|ip| {
-                    div()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .px_2()
-                        .text_xs()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(ip.clone())
-                })),
-        );
+        card = card.child(div().flex().flex_wrap().items_center().gap_2().children(
+            exits.iter().map(|(ip, place)| {
+                let flag = flags::flag(place, cx);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_2()
+                    .text_xs()
+                    .child(match flag {
+                        Some(image) => img(ImageSource::Render(image))
+                            .size(px(flags::WIDTH))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element(),
+                        None => div().size(px(flags::WIDTH)).into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(ip.clone()),
+                    )
+            }),
+        ));
     }
     // The note about the proxy port is only written when a check has run:
     // before the first one it is not known yet.
@@ -270,7 +290,6 @@ fn figure(label: &str, value: String, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .flex_col()
-        .items_center()
         .gap_0p5()
         .child(
             div()
@@ -287,6 +306,7 @@ fn toolbar(
     picked: usize,
     table_state: Entity<TableState<ProbeDelegate>>,
     categories: Entity<ComboboxState<SearchableVec<CategoryOption>>>,
+    controls: Entity<TableControls<ProbeDelegate>>,
 ) -> Div {
     let all = Button::new("exit-check-all")
         .label("检测全部")
@@ -331,10 +351,17 @@ fn toolbar(
     div()
         .flex()
         .items_center()
+        .justify_between()
         .gap_2()
-        .child(all)
-        .child(chosen)
-        .child(categories)
+        .child(div().flex().items_center().gap_2().child(all).child(chosen))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(categories)
+                .child(controls),
+        )
 }
 
 /// The table of the results.
@@ -342,16 +369,7 @@ fn toolbar(
 /// The table keeps its own state — the scroll position, the order of the
 /// columns and the widths of them — so it is kept in the window and not made
 /// anew every frame.
-fn table(
-    window: &mut Window,
-    table_state: Entity<TableState<ProbeDelegate>>,
-    cx: &mut Context<App>,
-) -> Div {
-    let controls = window.use_keyed_state(
-        SharedString::from("exit-check-table-controls"),
-        cx,
-        |window, cx| TableControls::new(window, cx, table_state.clone(), "exit-check", &[]),
-    );
+fn table(table_state: Entity<TableState<ProbeDelegate>>, cx: &mut Context<App>) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -362,7 +380,6 @@ fn table(
         .border_1()
         .border_color(cx.theme().border)
         .p_3()
-        .child(controls)
         .child(
             div()
                 .id(SharedString::from("exit-check-table-content"))
@@ -394,6 +411,9 @@ pub struct ProbeDelegate {
     /// Whether a check is running. A row that has no answer yet shows a
     /// spinner while the check runs.
     running: bool,
+    /// The sites that are being asked right now. They show a spinner too: they
+    /// keep the answer of last time until the new one comes.
+    pending: Vec<String>,
     /// The sites the user picked for a check of several of them.
     picked: Vec<String>,
     /// The rows that are shown, in the order they are shown. They are indexes
@@ -412,6 +432,7 @@ impl ProbeDelegate {
         Self {
             rows: Vec::new(),
             running: false,
+            pending: Vec::new(),
             picked: Vec::new(),
             visible: Vec::new(),
             shell,
@@ -421,6 +442,11 @@ impl ProbeDelegate {
     /// Whether a check is running.
     pub fn set_running(&mut self, running: bool) {
         self.running = running;
+    }
+
+    /// The sites that are being asked right now.
+    pub fn set_pending(&mut self, pending: Vec<String>) {
+        self.pending = pending;
     }
 
     /// Puts the given rows in place of the old ones.
@@ -717,15 +743,27 @@ impl TableDelegate for ProbeDelegate {
             }
             // The delay is coloured by how long the answer took. A site that
             // is being checked shows a spinner instead of a time.
-            "elapsed" => match self.rows[row].result.as_ref() {
-                Some(probe) => div()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(super::delay_color(probe.elapsed, cx))
-                    .child(text)
-                    .into_any_element(),
-                None if self.running => Spinner::new().with_size(Size::Small).into_any_element(),
-                None => div().into_any_element(),
-            },
+            "elapsed" => {
+                // A site that is being asked shows a spinner, even when it
+                // still has the answer of last time.
+                let asked = self.pending.iter().any(|name| name == target.name);
+                match self.rows[row].result.as_ref() {
+                    Some(probe) if !asked => div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .child(text)
+                        .into_any_element(),
+                    _ if asked || self.running => {
+                        Spinner::new().with_size(Size::Small).into_any_element()
+                    }
+                    Some(probe) => div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .child(text)
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
             _ => text.into_any_element(),
         }
     }

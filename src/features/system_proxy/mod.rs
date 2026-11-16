@@ -576,15 +576,6 @@ pub fn apply_from_settings(cx: &gpui_kit::App, running: bool) -> Result<(), Stri
     )
 }
 
-/// The PAC file the system would read, as the page shows it.
-pub fn pac_preview(cx: &gpui_kit::App) -> String {
-    let Ok(address) = ProxyAddress::parse(&ApplicationSettings::system_proxy_address(cx)) else {
-        return String::new();
-    };
-    let bypass = bypass_list(&ApplicationSettings::system_proxy_bypass(cx));
-    pac_content(&address, &bypass)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{pac_content, ProxyAddress};

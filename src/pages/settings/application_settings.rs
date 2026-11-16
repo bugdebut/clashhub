@@ -148,9 +148,9 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                         cx,
                                     )),
                                 field()
-                                    .label("PAC 内容")
-                                    .description("PAC 模式时系统读到的文件内容。")
-                                    .child(pac_preview_field(cx)),
+                                    .label("PAC 文件")
+                                    .description("PAC 模式时系统读到的文件。")
+                                    .child(pac_field(cx)),
                                 field()
                                     .label("代理守卫")
                                     .description("系统的代理设置被别的程序改动时，守卫改回来。")
@@ -853,23 +853,43 @@ fn number_field(
         .input(InputGroupInput::new(&input).aria_label(label))
 }
 
-/// The PAC file the system would read, as the page shows it.
-fn pac_preview_field(cx: &mut App) -> impl IntoElement {
-    let content = crate::features::system_proxy::pac_preview(cx);
+/// The PAC file the system reads: where it is, and a button that opens it.
+///
+/// The file is opened in the editor of the system ✓, so the user can change
+/// it ✓.
+fn pac_field(cx: &mut App) -> impl IntoElement {
+    let path = crate::features::system_proxy::pac_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
     div()
-        .id(SharedString::from("application-system-proxy-pac"))
-        .w_full()
-        .max_h(px(160.))
-        .overflow_y_scroll()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .p_2()
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_xs()
-        .whitespace_nowrap()
-        .child(content)
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .id(SharedString::from("application-system-proxy-pac"))
+                .flex_1()
+                .min_w_0()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .px_2()
+                .py_1()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .truncate()
+                .child(path),
+        )
+        .child(
+            Button::new("system-proxy-open-pac")
+                .label("打开 PAC 文件")
+                .on_click(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.open_system_proxy_pac(cx));
+                    }
+                }),
+        )
 }
 
 /// The state of a number of the log settings.

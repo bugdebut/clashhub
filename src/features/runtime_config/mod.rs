@@ -290,7 +290,7 @@ pub fn build_runtime(
         .filter_map(|group| group.get("name").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
-    // The built-in exit group 兜底 catches every node. It belongs to the exit
+    // The built-in group 漏网之鱼 catches every node. It belongs to the exit
     // layer, so it is written before the policy groups that may point at it.
     let fallback = build_fallback_exit(profiles, &taken, &mut warnings);
     if let Some(value) = &fallback {
@@ -414,7 +414,7 @@ fn build_exit_groups(
         // own fallback group, so an exit group cannot take it.
         if group.name == crate::features::node_groups::FALLBACK_EXIT_NAME {
             warnings.push(format!(
-                "出口分组「{}」的名称是内置兜底分组的名称，未生成代理组",
+                "出口分组「{}」的名称是内置的漏网之鱼分组的名称，未生成代理组",
                 group.name
             ));
             continue;
@@ -480,7 +480,7 @@ fn build_exit_groups(
     (built, proxy_names)
 }
 
-/// The built-in exit group 兜底: it holds every node, so the user always has
+/// The built-in group 漏网之鱼: it holds every node, so the user always has
 /// a way out by hand.
 ///
 /// It is not stored: it is built when the runtime configuration is written. Its
@@ -513,7 +513,7 @@ fn build_fallback_exit(
         }
     }
     if taken.iter().any(|name| name == FALLBACK_EXIT_NAME) {
-        warnings.push("内置兜底分组的名称与其他代理组重名，未生成代理组".to_string());
+        warnings.push("内置的漏网之鱼分组的名称与其他代理组重名，未生成代理组".to_string());
         return None;
     }
     let mut mapping = Mapping::new();
@@ -1259,7 +1259,7 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
         assert_eq!(runtime.warnings.len(), 1);
         assert!(
             runtime.warnings[0].contains("没有匹配的节点"),
@@ -1283,7 +1283,7 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
         assert!(
             runtime.warnings[0].contains("重名"),
             "{:?}",
@@ -1308,7 +1308,7 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
     }
 
     /// A policy group with the given name and members.
@@ -1457,7 +1457,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             proxy_group_members(&runtime, "我的策略"),
-            ["兜底", "DIRECT", "REJECT"]
+            ["漏网之鱼", "DIRECT", "REJECT"]
         );
     }
 
@@ -1550,9 +1550,9 @@ mod tests {
         let names = proxy_group_names(&runtime);
         // The built-in group is an exit group, so it comes before the policy
         // groups that may point at it.
-        assert_eq!(names, ["香港", "兜底", "我的策略"]);
+        assert_eq!(names, ["香港", "漏网之鱼", "我的策略"]);
         assert_eq!(
-            proxy_group_members(&runtime, "兜底"),
+            proxy_group_members(&runtime, "漏网之鱼"),
             ["01", "DIRECT", "REJECT"]
         );
     }
@@ -1568,9 +1568,9 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
         assert_eq!(
-            proxy_group_members(&runtime, "兜底"),
+            proxy_group_members(&runtime, "漏网之鱼"),
             ["01", "DIRECT", "REJECT"]
         );
     }
@@ -1606,7 +1606,7 @@ mod tests {
             .as_sequence()
             .unwrap()
             .iter()
-            .find(|group| group["name"].as_str() == Some("兜底"))
+            .find(|group| group["name"].as_str() == Some("漏网之鱼"))
             .unwrap();
         assert_eq!(fallback.get("type"), Some(&Value::from("select")));
     }
@@ -1629,7 +1629,7 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
     }
 
     #[test]
@@ -1639,7 +1639,7 @@ mod tests {
             &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
             &[],
             &[policy(
-                "兜底",
+                "漏网之鱼",
                 vec![crate::features::policy_groups::PolicyMember::Node {
                     id: "sub/01".to_string(),
                 }],
@@ -1648,7 +1648,7 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert_eq!(proxy_group_names(&runtime), ["兜底"]);
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
         assert!(
             runtime
                 .warnings
@@ -2374,7 +2374,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(
             lines[0],
-            Value::from("DOMAIN-SUFFIX,google.com,兜底"),
+            Value::from("DOMAIN-SUFFIX,google.com,漏网之鱼"),
             "the rule points at the built-in group, so it has to be written"
         );
         let _ = std::fs::remove_dir_all(root);

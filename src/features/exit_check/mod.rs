@@ -522,17 +522,26 @@ impl Report {
     /// the split is seen without a sentence saying it.
     #[cfg(test)]
     pub fn is_split(&self) -> bool {
-        self.exits().len() > 1
+        self.exits_with_places().len() > 1
     }
 
     /// The addresses the sites saw, each one once, in the order they were
     /// seen.
+    #[cfg(test)]
     pub fn exits(&self) -> Vec<String> {
-        let mut exits: Vec<String> = Vec::new();
+        self.exits_with_places()
+            .into_iter()
+            .map(|(ip, _)| ip)
+            .collect()
+    }
+
+    /// The addresses the sites saw, each one once, with the place it is in.
+    pub fn exits_with_places(&self) -> Vec<(String, String)> {
+        let mut exits: Vec<(String, String)> = Vec::new();
         for probe in self.probes.iter() {
             if let Some(ip) = &probe.ip {
-                if !exits.contains(ip) {
-                    exits.push(ip.clone());
+                if !exits.iter().any(|(known, _)| known == ip) {
+                    exits.push((ip.clone(), probe.loc.clone().unwrap_or_default()));
                 }
             }
         }
@@ -554,6 +563,12 @@ pub enum Message {
 pub struct ExitCheckState {
     /// Whether a check is running.
     pub running: bool,
+    /// The sites that are being checked right now.
+    ///
+    /// A site that is checked again keeps the answer of last time until the
+    /// new one comes ✓, so the page needs to know which ones are being asked
+    /// ✓ to show that they are on their way ✓.
+    pub pending: Vec<String>,
     /// The reason the last check could not be run.
     pub error: Option<String>,
     /// The results of the check, as they came in.

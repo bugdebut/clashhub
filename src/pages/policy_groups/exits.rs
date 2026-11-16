@@ -29,7 +29,7 @@ use gpui_kit::*;
 use crate::app::{App, RuntimeCheck};
 use crate::features::node_groups::{
     self, Combinator, Condition, ConditionField, ConditionOperator, GroupKind, GroupParams,
-    LoadBalanceStrategy, NodeGroup, FALLBACK_EXIT_NAME,
+    LoadBalanceStrategy, NodeGroup,
 };
 use crate::pages::components::icon_picker::icon_field;
 use crate::pages::components::node_card::{card_columns, node_card, soft_tag};
@@ -139,60 +139,6 @@ fn group_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyEleme
                 .iter()
                 .enumerate()
                 .map(|(index, group)| group_card(app, group, index, window, cx)),
-        )
-        // The built-in group is not stored: it is always the last one.
-        .child(fallback_card(app, window, cx))
-        .into_any_element()
-}
-
-/// The built-in group 兜底: it holds every node and always comes last.
-fn fallback_card(app: &App, _window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    let nodes: Vec<String> = app
-        .nodes
-        .iter()
-        .map(|node| node.runtime_name.clone())
-        .collect();
-    div()
-        .id(SharedString::from("exit-group-card-builtin-fallback"))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_4()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(identity(
-                    GroupIdentity {
-                        name: FALLBACK_EXIT_NAME,
-                        icon: None,
-                        kind: GroupKind::Select.label(),
-                        picked: picked_node(app, FALLBACK_EXIT_NAME, GroupKind::Select).as_deref(),
-                        expanded: None,
-                        tags: vec![
-                            Tag::secondary()
-                                .child(format!("{} 个节点", nodes.len()))
-                                .into_any_element(),
-                            soft_tag(cx.theme().muted_foreground)
-                                .child("内置")
-                                .into_any_element(),
-                        ],
-                    },
-                    cx,
-                ))
-                .child(Tag::secondary().child("永远排在最后")),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("兜住全部节点。策略组可以直接选它作为出口。"),
         )
         .into_any_element()
 }

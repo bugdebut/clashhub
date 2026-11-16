@@ -767,6 +767,9 @@ impl App {
             }
             state.running = true;
             state.error = None;
+            // The sites that are asked now: the page shows that they are on
+            // their way, even when they have an answer from last time.
+            state.pending = targets.iter().map(|target| target.id.to_string()).collect();
         }
         cx.notify();
         // The proxy port is read from the runtime configuration: that is the
@@ -808,6 +811,7 @@ impl App {
                             this.update(&mut cx, |_app, cx| {
                                 let state = cx.default_global::<unlock_check::UnlockCheckState>();
                                 state.running = false;
+                                state.pending.clear();
                                 cx.notify();
                             })
                             .ok();
@@ -856,6 +860,12 @@ impl App {
             }
             state.running = true;
             state.error = None;
+            // The services that are asked now: the page shows that they are on
+            // their way, even when they have a verdict from last time.
+            state.pending = targets
+                .iter()
+                .map(|target| target.name.to_string())
+                .collect();
         }
         cx.notify();
         // The proxy port is read from the runtime configuration: that is the
@@ -897,6 +907,7 @@ impl App {
                             this.update(&mut cx, |_app, cx| {
                                 let state = cx.default_global::<exit_check::ExitCheckState>();
                                 state.running = false;
+                                state.pending.clear();
                                 cx.notify();
                             })
                             .ok();
@@ -1387,6 +1398,17 @@ impl App {
             crate::features::logging::error("system-proxy", &format!("设置系统代理失败：{error}"));
         }
         cx.notify();
+    }
+
+    /// Opens the PAC file of the system proxy in the editor of the system.
+    pub fn open_system_proxy_pac(&mut self, cx: &mut Context<Self>) {
+        match system_proxy::pac_path() {
+            Ok(path) => cx.open_with_system(&path),
+            Err(error) => crate::features::logging::error(
+                "system-proxy",
+                &format!("找不到 PAC 文件：{error}"),
+            ),
+        }
     }
 
     /// Watches the system proxy and puts it back when something else changes

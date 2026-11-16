@@ -15,6 +15,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
@@ -23,7 +24,8 @@ use gpui_kit::*;
 
 use crate::app::{App, RuntimeCheck};
 use crate::features::node_groups::{
-    GroupKind, GroupParams, LoadBalanceStrategy, NodeGroup, FALLBACK_EXIT_ID, FALLBACK_EXIT_NAME,
+    GroupKind, GroupParams, LoadBalanceStrategy, NodeGroup, FALLBACK_EXIT_ICON, FALLBACK_EXIT_ID,
+    FALLBACK_EXIT_NAME,
 };
 use crate::features::policy_groups::{
     self, PolicyGroup, PolicyMember, DIRECT, DIRECT_KIND, REJECT, REJECT_KIND,
@@ -147,6 +149,54 @@ fn group_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyEleme
                 .iter()
                 .enumerate()
                 .map(|(index, group)| group_card(app, group, index, window, cx)),
+        )
+        // The built-in group is a policy group as well: it holds every node,
+        // so a rule always has somewhere to go.
+        .child(builtin_group_card(app, cx))
+        .into_any_element()
+}
+
+/// The built-in group: it holds every node and is a policy group like the
+/// others, so a rule always has somewhere to go.
+fn builtin_group_card(app: &App, cx: &mut Context<App>) -> AnyElement {
+    let nodes: Vec<String> = app
+        .nodes
+        .iter()
+        .map(|node| node.runtime_name.clone())
+        .collect();
+    div()
+        .id(SharedString::from("policy-group-card-builtin"))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().background)
+        .child(identity(
+            GroupIdentity {
+                name: FALLBACK_EXIT_NAME,
+                icon: Some(FALLBACK_EXIT_ICON),
+                kind: GroupKind::Select.label(),
+                picked: picked_node(app, FALLBACK_EXIT_NAME, GroupKind::Select).as_deref(),
+                expanded: None,
+                tags: vec![
+                    Tag::secondary()
+                        .child(format!("{} 个节点", nodes.len()))
+                        .into_any_element(),
+                    soft_tag(cx.theme().muted_foreground)
+                        .child("内置")
+                        .into_any_element(),
+                ],
+            },
+            cx,
+        ))
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("兜住全部节点。规则可以直接选它。"),
         )
         .into_any_element()
 }
