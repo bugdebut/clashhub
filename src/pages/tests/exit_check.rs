@@ -492,7 +492,7 @@ impl ProbeDelegate {
             "ip" => probe.ip.clone().unwrap_or_default(),
             "loc" => probe.loc.clone().unwrap_or_default(),
             "colo" => probe.colo.clone().unwrap_or_default(),
-            "elapsed" => format!("{}ms", probe.elapsed.as_millis()),
+            "elapsed" => format!("{}ms", time_of(probe).as_millis()),
             "outcome" => probe.outcome(),
             _ => String::new(),
         }
@@ -524,6 +524,9 @@ fn columns() -> Vec<TableColumn> {
         .iter()
         .map(|(key, name, width)| {
             let mut column = TableColumn::new(key, name, *width);
+            // The content of every column is centered ✓, so the table reads
+            // as one block ✓.
+            column = column.text_center();
             match *key {
                 // The tick of the site is not sorted by.
                 "pick" => {
@@ -533,10 +536,6 @@ fn columns() -> Vec<TableColumn> {
                 // The name of the site stays in sight when the table is
                 // scrolled sideways.
                 "name" => column.fixed_left(),
-                // The result and the time are centered: they are what the
-                // reader looks at.
-                "elapsed" => column.text_center(),
-                "outcome" => column.text_center(),
                 _ => column,
             }
         })
@@ -627,12 +626,17 @@ fn colo_of(row: &Row) -> String {
         .unwrap_or_default()
 }
 
-/// How long the request took.
+/// How long the round trip to the site took.
+///
+/// This is the time the path needs ✓; when it could not be measured ✓, the
+/// time the request took is shown ✓.
+fn time_of(probe: &exit_check::Probe) -> std::time::Duration {
+    probe.rtt.unwrap_or(probe.elapsed)
+}
+
+/// The time the column shows, for the order of the rows.
 fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.result
-        .as_ref()
-        .map(|probe| probe.elapsed)
-        .unwrap_or_default()
+    row.result.as_ref().map(time_of).unwrap_or_default()
 }
 
 /// What the site answered.
@@ -685,21 +689,23 @@ impl TableDelegate for ProbeDelegate {
             let table = cx.entity();
             let name = target.name.to_string();
             let picked = self.picked.contains(&name);
-            return Checkbox::new(SharedString::from(format!("exit-check-pick-{name}")))
-                .checked(picked)
-                .accessibility_label(format!("选中 {name}"))
-                .on_click(move |_checked, window, cx| {
-                    table.update(cx, |table: &mut TableState<ProbeDelegate>, cx| {
-                        table.delegate_mut().toggle_pick(&name);
-                        cx.notify();
-                    });
-                    // The number of the picked sites is on a button of the
-                    // page, so the page is told to draw itself again.
-                    if let Some(app) = app_entity(window, cx) {
-                        app.update(cx, |_app, cx| cx.notify());
-                    }
-                })
-                .into_any_element();
+            return super::centered(
+                Checkbox::new(SharedString::from(format!("exit-check-pick-{name}")))
+                    .checked(picked)
+                    .accessibility_label(format!("选中 {name}"))
+                    .on_click(move |_checked, window, cx| {
+                        table.update(cx, |table: &mut TableState<ProbeDelegate>, cx| {
+                            table.delegate_mut().toggle_pick(&name);
+                            cx.notify();
+                        });
+                        // The number of the picked sites is on a button of the
+                        // page, so the page is told to draw itself again.
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |_app, cx| cx.notify());
+                        }
+                    })
+                    .into_any_element(),
+            );
         }
         // The name of the site is written as ordinary text, but clicking it
         // checks that one site.
@@ -716,10 +722,10 @@ impl TableDelegate for ProbeDelegate {
                     app.update(cx, |app, cx| app.start_exit_check(vec![target], cx));
                 }
             });
-            return button.into_any_element();
+            return super::centered(button.into_any_element());
         }
         let text = self.cell_text(row, key);
-        match key {
+        let content = match key {
             // The address is the point of the table, so it is written in the
             // monospaced face.
             "ip" => div()
@@ -750,7 +756,7 @@ impl TableDelegate for ProbeDelegate {
                 match self.rows[row].result.as_ref() {
                     Some(probe) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .text_color(super::delay_color(time_of(probe), cx))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -758,14 +764,15 @@ impl TableDelegate for ProbeDelegate {
                     }
                     Some(probe) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .text_color(super::delay_color(time_of(probe), cx))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),
                 }
             }
             _ => text.into_any_element(),
-        }
+        };
+        super::centered(content)
     }
 
     /// The text a screen reader reads for the cell.

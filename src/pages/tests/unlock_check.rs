@@ -496,7 +496,7 @@ impl ServiceDelegate {
                 .map(|verdict| verdict.how.name().to_string())
                 .unwrap_or_default(),
             "elapsed" => verdict
-                .map(|verdict| format!("{}ms", verdict.elapsed.as_millis()))
+                .map(|verdict| format!("{}ms", time_of(verdict).as_millis()))
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -534,6 +534,9 @@ fn columns() -> Vec<TableColumn> {
         .iter()
         .map(|(key, name, width)| {
             let mut column = TableColumn::new(key, name, *width);
+            // The content of every column is centered ✓, so the table reads
+            // as one block ✓.
+            column = column.text_center();
             match *key {
                 // The tick of the service is not sorted by.
                 "pick" => {
@@ -545,8 +548,6 @@ fn columns() -> Vec<TableColumn> {
                 "name" => column.fixed_left(),
                 // The result and the time are centered: they are what the
                 // reader looks at.
-                "elapsed" => column.text_center(),
-                "status" => column.text_center(),
                 _ => column,
             }
         })
@@ -640,12 +641,17 @@ fn how_of(row: &Row) -> String {
         .unwrap_or_default()
 }
 
-/// How long the request of a row took.
+/// How long the round trip to the service took.
+///
+/// This is the time the path needs ✓; when it could not be measured ✓, the
+/// time the request took is shown ✓.
+fn time_of(verdict: &unlock_check::Verdict) -> std::time::Duration {
+    verdict.rtt.unwrap_or(verdict.elapsed)
+}
+
+/// The time the column shows, for the order of the rows.
 fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.verdict
-        .as_ref()
-        .map(|verdict| verdict.elapsed)
-        .unwrap_or_default()
+    row.verdict.as_ref().map(time_of).unwrap_or_default()
 }
 
 impl TableDelegate for ServiceDelegate {
@@ -690,21 +696,23 @@ impl TableDelegate for ServiceDelegate {
             let table = cx.entity();
             let id = service.id.to_string();
             let picked = self.picked.contains(&id);
-            return Checkbox::new(SharedString::from(format!("unlock-check-pick-{id}")))
-                .checked(picked)
-                .accessibility_label(format!("选中 {}", service.name))
-                .on_click(move |_checked, window, cx| {
-                    table.update(cx, |table: &mut TableState<ServiceDelegate>, cx| {
-                        table.delegate_mut().toggle_pick(&id);
-                        cx.notify();
-                    });
-                    // The number of the picked services is on a button of the
-                    // page, so the page is told to draw itself again.
-                    if let Some(app) = app_entity(window, cx) {
-                        app.update(cx, |_app, cx| cx.notify());
-                    }
-                })
-                .into_any_element();
+            return super::centered(
+                Checkbox::new(SharedString::from(format!("unlock-check-pick-{id}")))
+                    .checked(picked)
+                    .accessibility_label(format!("选中 {}", service.name))
+                    .on_click(move |_checked, window, cx| {
+                        table.update(cx, |table: &mut TableState<ServiceDelegate>, cx| {
+                            table.delegate_mut().toggle_pick(&id);
+                            cx.notify();
+                        });
+                        // The number of the picked services is on a button of the
+                        // page, so the page is told to draw itself again.
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |_app, cx| cx.notify());
+                        }
+                    })
+                    .into_any_element(),
+            );
         }
         // The name of the service is written as ordinary text, but clicking it
         // checks that one.
@@ -721,10 +729,10 @@ impl TableDelegate for ServiceDelegate {
                     app.update(cx, |app, cx| app.start_unlock_check(vec![service], cx));
                 }
             });
-            return button.into_any_element();
+            return super::centered(button.into_any_element());
         }
         let text = self.cell_text(row, key);
-        match key {
+        let content = match key {
             // The country is written with the flag of it.
             "country" => {
                 let flag = flags::flag(&text, cx);
@@ -763,7 +771,7 @@ impl TableDelegate for ServiceDelegate {
                 match self.rows[row].verdict.as_ref() {
                     Some(verdict) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .text_color(super::delay_color(time_of(verdict), cx))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -771,14 +779,15 @@ impl TableDelegate for ServiceDelegate {
                     }
                     Some(verdict) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .text_color(super::delay_color(time_of(verdict), cx))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),
                 }
             }
             _ => text.into_any_element(),
-        }
+        };
+        super::centered(content)
     }
 
     /// The text a screen reader reads for the cell.

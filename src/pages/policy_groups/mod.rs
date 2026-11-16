@@ -16,6 +16,7 @@ pub mod flow_chart;
 pub mod groups;
 pub mod identity;
 pub mod presets;
+pub mod preview;
 pub mod rules;
 pub mod view;
 

@@ -461,8 +461,6 @@ pub struct Probe {
     pub name: String,
     /// The group the site belongs to.
     pub category: String,
-    /// The host of the site.
-    pub host: String,
     /// Whether the site answered.
     pub status: Status,
     /// The address the site sees, when it answered.
@@ -475,6 +473,12 @@ pub struct Probe {
     pub reason: Option<String>,
     /// How long the request took.
     pub elapsed: Duration,
+    /// How long the round trip to the site took.
+    ///
+    /// This is the time the path needs ✓: the site is asked the first
+    /// question of a handshake ✓ and its answer is waited for ✓, so the time
+    /// the site takes to answer itself is not in it ✓.
+    pub rtt: Option<Duration>,
 }
 
 impl Probe {
@@ -598,13 +602,13 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                 let _ = tx.send(Message::Probe(Probe {
                     name: target.name.to_string(),
                     category: target.category.to_string(),
-                    host: target.host.to_string(),
                     status: Status::Failed,
                     ip: None,
                     loc: None,
                     colo: None,
                     reason: Some("请求无法发出".to_string()),
                     elapsed: Duration::ZERO,
+                    rtt: None,
                 }));
             }
             return;
@@ -620,7 +624,7 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                 let Some(target) = targets.get(index) else {
                     break;
                 };
-                let probe = probe(&client, target);
+                let probe = probe(&client, proxy, target);
                 let _ = tx.send(Message::Probe(probe));
             });
         }
@@ -645,19 +649,19 @@ fn client(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
 }
 
 /// Asks one site which address it sees.
-fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
+fn probe(client: &reqwest::blocking::Client, proxy: Option<&str>, target: &Target) -> Probe {
     let started = Instant::now();
     let url = target.url();
     let mut probe = Probe {
         name: target.name.to_string(),
         category: target.category.to_string(),
-        host: target.host.to_string(),
         status: Status::Failed,
         ip: None,
         loc: None,
         colo: None,
         reason: None,
         elapsed: Duration::ZERO,
+        rtt: None,
     };
     match client.get(&url).send() {
         Err(error) => {
@@ -682,6 +686,9 @@ fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
         }
     }
     probe.elapsed = started.elapsed();
+    // The round trip to the site is measured on its own ✓, so the table can
+    // say how far the route is ✓.
+    probe.rtt = crate::features::rtt::round_trip(proxy, target.host, 443);
     probe
 }
 
@@ -792,35 +799,35 @@ mod tests {
         report.put(super::Probe {
             name: "a".to_string(),
             category: "c".to_string(),
-            host: "a.example".to_string(),
             status: Status::Ok,
             ip: Some("203.0.113.7".to_string()),
             loc: Some("HK".to_string()),
             colo: Some("HKG".to_string()),
             reason: None,
             elapsed: std::time::Duration::ZERO,
+            rtt: None,
         });
         report.put(super::Probe {
             name: "b".to_string(),
             category: "c".to_string(),
-            host: "b.example".to_string(),
             status: Status::Ok,
             ip: Some("203.0.113.7".to_string()),
             loc: Some("HK".to_string()),
             colo: Some("HKG".to_string()),
             reason: None,
             elapsed: std::time::Duration::ZERO,
+            rtt: None,
         });
         report.put(super::Probe {
             name: "c".to_string(),
             category: "c".to_string(),
-            host: "c.example".to_string(),
             status: Status::Failed,
             ip: None,
             loc: None,
             colo: None,
             reason: Some("请求超时".to_string()),
             elapsed: std::time::Duration::ZERO,
+            rtt: None,
         });
         assert_eq!(report.ok_count(), 2);
         assert_eq!(report.fail_count(), 1);
@@ -835,13 +842,13 @@ mod tests {
             report.put(super::Probe {
                 name: "a".to_string(),
                 category: "c".to_string(),
-                host: "a.example".to_string(),
                 status: Status::Ok,
                 ip: Some("203.0.113.7".to_string()),
                 loc: None,
                 colo: None,
                 reason: None,
                 elapsed: std::time::Duration::ZERO,
+                rtt: None,
             });
         }
         assert_eq!(report.probes.len(), 1);
@@ -854,13 +861,13 @@ mod tests {
             report.put(super::Probe {
                 name: name.to_string(),
                 category: "c".to_string(),
-                host: "a.example".to_string(),
                 status: Status::Ok,
                 ip: Some(ip.to_string()),
                 loc: None,
                 colo: None,
                 reason: None,
                 elapsed: std::time::Duration::ZERO,
+                rtt: None,
             });
         }
         assert_eq!(report.exits().len(), 2);

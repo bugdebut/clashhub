@@ -24,6 +24,19 @@ pub const EXIT_CHECK_TAB: usize = 0;
 /// The tab of the unlock check.
 pub const UNLOCK_CHECK_TAB: usize = 1;
 
+/// The content of a cell, in the middle of the column.
+///
+/// The table says how a column is aligned ✓, but the content the page writes
+/// is a box of its own ✓, so it is put in the middle here ✓.
+pub(super) fn centered(content: AnyElement) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(content)
+        .into_any_element()
+}
+
 /// The colour of the delay of an answer.
 ///
 /// A quick answer is green, a slower one is yellow, a very slow one is red,

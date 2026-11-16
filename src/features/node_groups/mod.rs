@@ -527,6 +527,14 @@ pub fn matches_group(group: &NodeGroup, node: &NodeFacts) -> bool {
 
 /// The nodes of `nodes` that belong to the group.
 pub fn matching_nodes<'a>(group: &NodeGroup, nodes: &'a [NodeEntry]) -> Vec<&'a NodeEntry> {
+    // The nodes the user picked by hand are the members of the group ✓; the
+    // conditions only pick the nodes when there are none ✓.
+    if !group.nodes.is_empty() {
+        return nodes
+            .iter()
+            .filter(|node| group.nodes.iter().any(|name| name == &node.runtime_name))
+            .collect();
+    }
     nodes
         .iter()
         .filter(|node| matches_group(group, &NodeFacts::from(*node)))

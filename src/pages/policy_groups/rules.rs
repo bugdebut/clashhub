@@ -54,6 +54,10 @@ impl Render for RuleDragPreview {
             .border_color(cx.theme().primary)
             .bg(cx.theme().background)
             .text_sm()
+            // The colour of the text is said out loud ✓: the card is drawn in
+            // a window of its own ✓, where the text would have no colour of
+            // its own ✓, so in the dark themes it would not be seen ✓.
+            .text_color(cx.theme().foreground)
             .child(self.text.clone())
     }
 }

@@ -153,6 +153,12 @@ pub struct Answer {
     pub error: Option<String>,
     /// How long the request took.
     pub elapsed: Duration,
+    /// How long the round trip to the service took.
+    ///
+    /// This is the time the path needs ✓: the service is asked the first
+    /// question of a handshake ✓ and its answer is waited for ✓, so the time
+    /// the service takes to answer itself is not in it ✓.
+    pub rtt: Option<Duration>,
 }
 
 /// What the check says about a service.
@@ -232,6 +238,8 @@ pub struct Verdict {
     pub how: How,
     /// How long the request took.
     pub elapsed: Duration,
+    /// How long the round trip to the service took.
+    pub rtt: Option<Duration>,
     /// Why the request failed, when it did.
     pub reason: Option<String>,
 }
@@ -382,6 +390,7 @@ pub fn judge(service: &Service, answer: &Answer, guess: Option<&str>) -> Verdict
         cc,
         how,
         elapsed: answer.elapsed,
+        rtt: answer.rtt,
         reason: answer.error.clone(),
     }
 }
@@ -427,6 +436,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
                     cc: None,
                     how: How::Api,
                     elapsed: Duration::ZERO,
+                    rtt: None,
                     reason: Some("请求无法发出".to_string()),
                 }));
             }
@@ -445,7 +455,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     let mut countries: Vec<String> = Vec::new();
     let mut answers: Vec<(&'static Service, Answer)> = Vec::new();
     let client = Arc::new(client);
-    for (service, answer) in ask(client.clone(), &traces) {
+    for (service, answer) in ask(client.clone(), proxy, &traces) {
         if let Some(country) = &answer.cc {
             countries.push(country.clone());
         }
@@ -458,7 +468,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     }
 
     // The rest is asked and the answers go out as they come in.
-    for (service, answer) in ask(client.clone(), &others) {
+    for (service, answer) in ask(client.clone(), proxy, &others) {
         let verdict = judge(service, &answer, guess.as_deref());
         let _ = tx.send(Message::Verdict(verdict));
     }
@@ -471,6 +481,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
 /// the check is running ✓.
 fn ask(
     client: Arc<reqwest::blocking::Client>,
+    proxy: Option<&str>,
     services: &[&'static Service],
 ) -> Receiver<(&'static Service, Answer)> {
     let (tx, rx) = channel();
@@ -481,6 +492,8 @@ fn ask(
         let tx = tx.clone();
         let client = client.clone();
         let services = services.to_vec();
+        // The address of the proxy is copied ✓, so the thread owns it ✓.
+        let proxy = proxy.map(str::to_string);
         std::thread::spawn(move || loop {
             let index = next.fetch_add(1, Ordering::SeqCst);
             let Some(&service) = services.get(index) else {
@@ -489,7 +502,7 @@ fn ask(
             // One service is asked for five seconds in all: the service may
             // be asked several times, and the reader waits for one answer.
             let deadline = Instant::now() + TIMEOUT;
-            let answer = ask_one(&client, service, deadline);
+            let answer = ask_one(&client, proxy.as_deref(), service, deadline);
             let _ = tx.send((service, answer));
         });
     }
@@ -506,6 +519,7 @@ fn ask(
 /// does not wait longer than the timeout ✓.
 fn ask_one(
     client: &reqwest::blocking::Client,
+    proxy: Option<&str>,
     service: &'static Service,
     deadline: Instant,
 ) -> Answer {
@@ -606,7 +620,28 @@ fn ask_one(
         }
     }
     answer.elapsed = started.elapsed();
+    // The round trip to the service is measured on its own ✓, so the table
+    // can say how far the route is ✓.
+    answer.rtt =
+        service_host(service).and_then(|host| crate::features::rtt::round_trip(proxy, host, 443));
     answer
+}
+
+/// The host a service is asked at.
+///
+/// The round trip is measured to the host of the service ✓, so the address
+/// the service is asked at is needed ✓.
+fn service_host(service: &Service) -> Option<&'static str> {
+    let url = match &service.probe {
+        Probe::Api { url, .. } => *url,
+        Probe::Trace { url } => *url,
+        Probe::Jsonp { url, .. } => *url,
+        Probe::Hops { url, .. } => *url,
+        Probe::Reach { url } => *url,
+        Probe::Netflix => "https://www.netflix.com/",
+    };
+    crate::features::rtt::host_of(url)
+        .or_else(|| service.fallback.and_then(crate::features::rtt::host_of))
 }
 
 /// The time that is left before the deadline.

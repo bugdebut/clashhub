@@ -37,9 +37,11 @@ use crate::features::node_groups::{
     self, Combinator, Condition, ConditionField, ConditionOperator, GroupKind, GroupParams,
     LoadBalanceStrategy, NodeGroup,
 };
+use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::icon_picker::icon_field;
 use crate::pages::components::node_card::{card_columns, node_card, soft_tag};
 use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
+use crate::pages::policy_groups::preview::GroupDragPreview;
 use crate::pages::settings::app_entity;
 
 /// How many matched node names a group shows when it is expanded.
@@ -48,29 +50,6 @@ const SHOWN_NODES: usize = 40;
 /// The drag payload of an exit group card.
 struct GroupDrag {
     id: String,
-}
-
-/// The card that follows the pointer while a group is dragged.
-struct GroupDragPreview {
-    name: String,
-}
-
-impl Render for GroupDragPreview {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<GroupDragPreview>,
-    ) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().primary)
-            .bg(cx.theme().background)
-            .text_sm()
-            .child(self.name.clone())
-    }
 }
 
 /// The 出口分组 tab: the groups and the button that starts a new one.
@@ -172,6 +151,10 @@ fn group_card(
     let expand_id = group.id.clone();
     let drag_id = group.id.clone();
     let drag_name = group.name.clone();
+    let drag_icon = group.icon.clone();
+    let drag_kind = group.kind.label().to_string();
+    let drag_picked = picked_node(app, &group.name, group.kind);
+    let drag_count = members.len();
     let group_enabled = group.enabled;
     let testing = app.node_groups.testing.as_deref() == Some(group.id.as_str());
 
@@ -200,7 +183,7 @@ fn group_card(
         cx,
     );
 
-    div()
+    let card = div()
         .id(SharedString::from(format!("exit-group-card-{}", group.id)))
         .flex()
         .flex_col()
@@ -221,6 +204,10 @@ fn group_card(
             move |_drag, _offset, _window, cx| {
                 cx.new(|_| GroupDragPreview {
                     name: drag_name.clone(),
+                    icon: drag_icon.clone(),
+                    kind: drag_kind.clone(),
+                    picked: drag_picked.clone(),
+                    count: Some(drag_count),
                 })
             },
         )
@@ -341,11 +328,15 @@ fn group_card(
         .when(expanded, |this| {
             this.child(member_cards(app, &members, &group.id, window, cx))
         })
-        .into_any_element()
+        .into_any_element();
+
+    // The card slides to its place when the order changes ✓, the same way the
+    // policy groups do ✓.
+    FlipCard::new(group.id.clone(), card).into_any_element()
 }
 
 /// The nodes a group picks, as the cards the node page uses.
-fn member_cards(
+pub(crate) fn member_cards(
     app: &App,
     members: &[String],
     group_id: &str,

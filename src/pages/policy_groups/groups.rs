@@ -36,7 +36,9 @@ use crate::pages::components::node_card::{
     builtin_card, card_columns, group_card as group_member_card, node_card, proxy_card, soft_tag,
     Delay, ProxyCard,
 };
+use crate::pages::policy_groups::exits;
 use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
+use crate::pages::policy_groups::preview::GroupDragPreview;
 use crate::pages::settings::app_entity;
 
 /// How many candidate members the picker shows at once.
@@ -54,53 +56,6 @@ const KIND_NODE: &str = "节点";
 /// The drag payload of a policy group card.
 struct PolicyDrag {
     id: String,
-}
-
-/// The card that follows the pointer while a group is dragged.
-struct PolicyDragPreview {
-    name: String,
-    icon: Option<String>,
-}
-
-impl Render for PolicyDragPreview {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<PolicyDragPreview>,
-    ) -> impl IntoElement {
-        // The whole card follows the pointer ✓, so the reader sees what is
-        // being moved ✓.
-        div()
-            .w(px(360.0))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().primary)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        match crate::pages::components::icon_picker::group_icon_sized(
-                            self.icon.as_deref(),
-                            crate::pages::components::icon_picker::GROUP_ICON_SIZE,
-                            cx,
-                        ) {
-                            Some(icon) => icon,
-                            None => div()
-                                .size(px(crate::pages::components::icon_picker::GROUP_ICON_SIZE))
-                                .into_any_element(),
-                        },
-                    )
-                    .child(div().font_semibold().child(self.name.clone())),
-            )
-    }
 }
 
 /// The policy groups tab: the groups and the button that starts a new one.
@@ -177,18 +132,43 @@ fn group_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyEleme
         )
         // The built-in group is a policy group as well: it holds every node,
         // so a rule always has somewhere to go.
-        .child(builtin_group_card(app, cx))
+        .child(builtin_group_card(app, window, cx))
         .into_any_element()
 }
 
 /// The built-in group: it holds every node and is a policy group like the
 /// others, so a rule always has somewhere to go.
-fn builtin_group_card(app: &App, cx: &mut Context<App>) -> AnyElement {
+fn builtin_group_card(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
     let nodes: Vec<String> = app
         .nodes
         .iter()
         .map(|node| node.runtime_name.clone())
         .collect();
+    // The built-in group is opened like the others ✓, so the reader sees the
+    // nodes it holds ✓.
+    let expanded = app
+        .policy_groups
+        .expanded
+        .iter()
+        .any(|item| item == FALLBACK_EXIT_ID);
+    let header = identity(
+        GroupIdentity {
+            name: FALLBACK_EXIT_NAME,
+            icon: Some(FALLBACK_EXIT_ICON),
+            kind: GroupKind::Select.label(),
+            picked: picked_node(app, FALLBACK_EXIT_NAME, GroupKind::Select).as_deref(),
+            expanded: Some(expanded),
+            tags: vec![
+                Tag::secondary()
+                    .child(format!("{} 个节点", nodes.len()))
+                    .into_any_element(),
+                soft_tag(cx.theme().muted_foreground)
+                    .child("内置")
+                    .into_any_element(),
+            ],
+        },
+        cx,
+    );
     div()
         .id(SharedString::from("policy-group-card-builtin"))
         .flex()
@@ -199,30 +179,37 @@ fn builtin_group_card(app: &App, cx: &mut Context<App>) -> AnyElement {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
-        .child(identity(
-            GroupIdentity {
-                name: FALLBACK_EXIT_NAME,
-                icon: Some(FALLBACK_EXIT_ICON),
-                kind: GroupKind::Select.label(),
-                picked: picked_node(app, FALLBACK_EXIT_NAME, GroupKind::Select).as_deref(),
-                expanded: None,
-                tags: vec![
-                    Tag::secondary()
-                        .child(format!("{} 个节点", nodes.len()))
-                        .into_any_element(),
-                    soft_tag(cx.theme().muted_foreground)
-                        .child("内置")
-                        .into_any_element(),
-                ],
-            },
-            cx,
-        ))
+        .child(
+            div()
+                .id(SharedString::from("policy-group-toggle-builtin"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .flex_1()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.toggle_policy_group(FALLBACK_EXIT_ID, cx));
+                    }
+                })
+                .child(header),
+        )
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child("兜住全部节点。规则可以直接选它。"),
         )
+        .when(expanded, |this| {
+            this.child(exits::member_cards(
+                app,
+                &nodes,
+                FALLBACK_EXIT_ID,
+                window,
+                cx,
+            ))
+        })
         .into_any_element()
 }
 
@@ -242,6 +229,13 @@ fn group_card(
     let drag_id = group.id.clone();
     let drag_name = group.name.clone();
     let drag_icon = group.icon.clone();
+    let drag_kind = group.kind.label().to_string();
+    let drag_picked = picked_node(app, &group.name, group.kind);
+    let drag_count = app
+        .policy_group_members(group)
+        .iter()
+        .filter(|member| matches!(member, PolicyMember::Group { .. }))
+        .count();
     let group_enabled = group.enabled;
     let picked = member_labels(app, group);
     let header = identity(
@@ -286,9 +280,12 @@ fn group_card(
                 id: drag_id.clone(),
             },
             move |_drag, _offset, _window, cx| {
-                cx.new(|_| PolicyDragPreview {
+                cx.new(|_| GroupDragPreview {
                     name: drag_name.clone(),
                     icon: drag_icon.clone(),
+                    kind: drag_kind.clone(),
+                    picked: drag_picked.clone(),
+                    count: Some(drag_count),
                 })
             },
         )
