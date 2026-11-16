@@ -13,6 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::*;
@@ -153,6 +154,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     // The rows come from the answers, so the delegate is given them.
     table_state.update(cx, |table, cx| {
         table.delegate_mut().set_rows(&rows);
+        table.delegate_mut().set_running(running);
         cx.notify();
     });
 
@@ -422,6 +424,9 @@ fn table(
 pub struct ServiceDelegate {
     /// All the rows the table has.
     rows: Vec<Row>,
+    /// Whether a check is running. A row that has no verdict yet shows a
+    /// spinner while the check runs.
+    running: bool,
     /// The services the user picked for a check of several of them.
     picked: Vec<String>,
     /// The rows that are shown, in the order they are shown. They are indexes
@@ -439,6 +444,7 @@ impl ServiceDelegate {
         shell.sort_by_key("name", ColumnSort::Default);
         Self {
             rows: Vec::new(),
+            running: false,
             picked: Vec::new(),
             visible: Vec::new(),
             shell,
@@ -452,6 +458,11 @@ impl ServiceDelegate {
         }
         self.rows = rows.to_vec();
         self.rebuild_rows();
+    }
+
+    /// Whether a check is running.
+    pub fn set_running(&mut self, running: bool) {
+        self.running = running;
     }
 
     /// The services the user picked.
@@ -736,17 +747,25 @@ impl TableDelegate for ServiceDelegate {
             "status" => {
                 let status = status_of(&self.rows[row]);
                 let color = match status {
-                    Status::Ok => cx.theme().success_foreground,
-                    Status::No => cx.theme().danger_foreground,
-                    Status::Unknown => cx.theme().muted_foreground,
-                    Status::Failed => cx.theme().warning_foreground,
+                    Status::Ok => cx.theme().success,
+                    Status::No => cx.theme().danger,
+                    // A service that could not be reached and a service that
+                    // cannot be judged are both grey: nothing was measured.
+                    Status::Unknown | Status::Failed => cx.theme().muted_foreground,
                 };
                 div().text_color(color).child(text).into_any_element()
             }
-            "elapsed" => div()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(text)
-                .into_any_element(),
+            // The delay is coloured by how long the answer took. A service
+            // that is being checked shows a spinner instead of a time.
+            "elapsed" => match self.rows[row].verdict.as_ref() {
+                Some(verdict) => div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(super::delay_color(verdict.elapsed, cx))
+                    .child(text)
+                    .into_any_element(),
+                None if self.running => Spinner::new().with_size(Size::Small).into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => text.into_any_element(),
         }
     }

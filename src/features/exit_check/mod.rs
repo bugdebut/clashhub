@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::Global;
 
 /// How long one request may take.
-pub const TIMEOUT: Duration = Duration::from_secs(8);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many sites are asked at the same time.
 pub const CONCURRENCY: usize = 4;

@@ -24,6 +24,29 @@ pub const EXIT_CHECK_TAB: usize = 0;
 /// The tab of the unlock check.
 pub const UNLOCK_CHECK_TAB: usize = 1;
 
+/// The colour of the delay of an answer.
+///
+/// A quick answer is green, a slower one is yellow, a very slow one is red,
+/// and an answer that never came (the timeout) is grey.
+pub(super) fn delay_color(elapsed: std::time::Duration, cx: &gpui_kit::App) -> Hsla {
+    /// An answer that comes this fast is good.
+    const QUICK: std::time::Duration = std::time::Duration::from_millis(150);
+    /// An answer that comes this fast is still all right.
+    const SLOW: std::time::Duration = std::time::Duration::from_millis(500);
+    /// An answer that takes longer than this did not come: the test waits
+    /// five seconds and then gives up.
+    const VERY_SLOW: std::time::Duration = std::time::Duration::from_millis(5000);
+    if elapsed < QUICK {
+        cx.theme().success
+    } else if elapsed < SLOW {
+        cx.theme().warning
+    } else if elapsed < VERY_SLOW {
+        cx.theme().danger
+    } else {
+        cx.theme().muted_foreground
+    }
+}
+
 /// Page ID: page.tests
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     div()

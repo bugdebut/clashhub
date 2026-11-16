@@ -23,7 +23,7 @@ mod services;
 pub use services::SERVICES;
 
 /// How long one request may take.
-pub const TIMEOUT: Duration = Duration::from_secs(8);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many services are asked at the same time.
 pub const CONCURRENCY: usize = 8;

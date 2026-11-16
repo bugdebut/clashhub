@@ -19,6 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -166,6 +167,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
     // The rows come from the answers, so the delegate is given them.
     table_state.update(cx, |table, cx| {
         table.delegate_mut().set_rows(&rows);
+        table.delegate_mut().set_running(running);
         cx.notify();
     });
 
@@ -410,6 +412,9 @@ fn table(
 pub struct ProbeDelegate {
     /// All the rows the table has.
     rows: Vec<Row>,
+    /// Whether a check is running. A row that has no answer yet shows a
+    /// spinner while the check runs.
+    running: bool,
     /// The sites the user picked for a check of several of them.
     picked: Vec<String>,
     /// The rows that are shown, in the order they are shown. They are indexes
@@ -427,10 +432,16 @@ impl ProbeDelegate {
         shell.sort_by_key("name", ColumnSort::Default);
         Self {
             rows: Vec::new(),
+            running: false,
             picked: Vec::new(),
             visible: Vec::new(),
             shell,
         }
+    }
+
+    /// Whether a check is running.
+    pub fn set_running(&mut self, running: bool) {
+        self.running = running;
     }
 
     /// Puts the given rows in place of the old ones.
@@ -715,21 +726,25 @@ impl TableDelegate for ProbeDelegate {
                 let country = exit_check::colo_country(&text).unwrap_or_default();
                 place_view(&text, Some(country), cx)
             }
-            // A site that did not answer is dimmed.
+            // A site that answered is green, a site that did not is grey.
             "outcome" => {
-                let failed = self.rows[row]
-                    .result
-                    .as_ref()
-                    .is_some_and(|probe| probe.status == Status::Failed);
-                if failed {
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text)
-                        .into_any_element()
-                } else {
-                    text.into_any_element()
-                }
+                let color = match self.rows[row].result.as_ref() {
+                    Some(probe) if probe.status == Status::Ok => cx.theme().success,
+                    _ => cx.theme().muted_foreground,
+                };
+                div().text_color(color).child(text).into_any_element()
             }
+            // The delay is coloured by how long the answer took. A site that
+            // is being checked shows a spinner instead of a time.
+            "elapsed" => match self.rows[row].result.as_ref() {
+                Some(probe) => div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(super::delay_color(probe.elapsed, cx))
+                    .child(text)
+                    .into_any_element(),
+                None if self.running => Spinner::new().with_size(Size::Small).into_any_element(),
+                None => div().into_any_element(),
+            },
             _ => text.into_any_element(),
         }
     }

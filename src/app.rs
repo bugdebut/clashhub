@@ -1158,6 +1158,8 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.subscriptions.loading = true;
+        // The dialog has done its work: it is not opened again.
+        self.subscriptions.add_dialog_open = false;
         self.subscriptions.page_problem = None;
         self.subscriptions.problems.clear();
         cx.notify();
@@ -1208,6 +1210,10 @@ impl App {
                                         );
                                         app.refresh_subscriptions();
                                         app.regenerate_runtime(cx);
+                                        // The subscription is on the
+                                        // subscriptions page, so the user is
+                                        // taken there to see it.
+                                        app.enter_page(Page::Subscriptions, cx);
                                     }
                                     Err(error) => {
                                         crate::features::logging::error(
@@ -1215,6 +1221,10 @@ impl App {
                                             &format!("添加订阅失败：{error}"),
                                         );
                                         app.subscriptions.page_problem = Some(error);
+                                        // The failure is on the subscriptions
+                                        // page too, so the user is taken there
+                                        // to see it.
+                                        app.enter_page(Page::Subscriptions, cx);
                                     }
                                 }
                                 cx.notify();
