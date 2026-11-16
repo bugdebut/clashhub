@@ -108,6 +108,84 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                         ])
                 },
             )))
+            .group(
+                SettingGroup::new()
+                    .title("系统代理")
+                    .item(SettingItem::render(move |_, window, cx| {
+                        Form::new()
+                            .label_layout(Axis::Horizontal)
+                            .label_width(px(112.0))
+                            .children([
+                                field()
+                                    .label("开启系统代理")
+                                    .description("把系统的代理指向内核，程序里的流量就走内核。")
+                                    .child(switch_field(
+                                        "system-proxy",
+                                        "开启系统代理",
+                                        ApplicationSettings::system_proxy,
+                                        set_system_proxy,
+                                        cx,
+                                    )),
+                                field()
+                                    .label("代理地址")
+                                    .description("系统代理指向的地址和端口，主机:端口。")
+                                    .child(text_field(
+                                        window,
+                                        cx,
+                                        "system-proxy-address",
+                                        "系统代理地址",
+                                        ApplicationSettings::system_proxy_address,
+                                        set_system_proxy_address,
+                                    )),
+                                field()
+                                    .label("PAC 模式")
+                                    .description("系统代理读 PAC 文件，由文件说每个地址去哪里。")
+                                    .child(switch_field(
+                                        "system-proxy-pac",
+                                        "PAC 模式",
+                                        ApplicationSettings::system_proxy_pac,
+                                        set_system_proxy_pac,
+                                        cx,
+                                    )),
+                                field()
+                                    .label("PAC 内容")
+                                    .description("PAC 模式时系统读到的文件内容。")
+                                    .child(pac_preview_field(cx)),
+                                field()
+                                    .label("代理守卫")
+                                    .description("系统的代理设置被别的程序改动时，守卫改回来。")
+                                    .child(switch_field(
+                                        "system-proxy-guard",
+                                        "系统代理守卫",
+                                        ApplicationSettings::system_proxy_guard,
+                                        set_system_proxy_guard,
+                                        cx,
+                                    )),
+                                field()
+                                    .label("守卫间隔")
+                                    .description("守卫检查的间隔，单位：秒；最小值为 5。")
+                                    .child(number_field(
+                                        window,
+                                        cx,
+                                        "system-proxy-guard-interval",
+                                        "代理守卫时间间隔（秒）",
+                                        ApplicationSettings::system_proxy_guard_interval,
+                                        set_system_proxy_guard_interval,
+                                    )),
+                                field()
+                                    .label("默认绕过")
+                                    .description("这些地址不走代理，用逗号分开。")
+                                    .child(text_field(
+                                        window,
+                                        cx,
+                                        "system-proxy-bypass",
+                                        "默认绕过",
+                                        ApplicationSettings::system_proxy_bypass,
+                                        set_system_proxy_bypass,
+                                    )),
+                            ])
+                    })),
+            )
             .group(SettingGroup::new().title("日志").item(SettingItem::render(
                 move |_, window, cx| {
                     Form::new()
@@ -634,6 +712,164 @@ fn log_switch_field(
             set_value(cx, *checked);
             crate::features::logging::apply_policy(cx);
         })
+}
+
+/// Turns the system proxy on or off and puts it on the system right away.
+fn set_system_proxy(cx: &mut App, value: bool) {
+    ApplicationSettings::set_system_proxy(cx, value);
+    apply_system_proxy(cx);
+}
+
+/// Sets the address the system proxy points at and puts it on the system.
+fn set_system_proxy_address(cx: &mut App, value: String) {
+    ApplicationSettings::set_system_proxy_address(cx, value);
+    apply_system_proxy(cx);
+}
+
+/// Sets the PAC mode and puts the system proxy on the system.
+fn set_system_proxy_pac(cx: &mut App, value: bool) {
+    ApplicationSettings::set_system_proxy_pac(cx, value);
+    apply_system_proxy(cx);
+}
+
+/// Turns the guard on or off.
+fn set_system_proxy_guard(cx: &mut App, value: bool) {
+    ApplicationSettings::set_system_proxy_guard(cx, value);
+}
+
+/// Sets how often the guard looks at the system.
+fn set_system_proxy_guard_interval(cx: &mut App, value: u64) {
+    ApplicationSettings::set_system_proxy_guard_interval(cx, value);
+}
+
+/// Sets the addresses that go out directly.
+fn set_system_proxy_bypass(cx: &mut App, value: String) {
+    ApplicationSettings::set_system_proxy_bypass(cx, value);
+    apply_system_proxy(cx);
+}
+
+/// Puts the system proxy on the system, the way the settings say.
+///
+/// The system may say no ✓, so the reason is written to the log ✓.
+fn apply_system_proxy(cx: &mut App) {
+    // The core is not looked at here: the page only knows the settings. The
+    // guard of the app turns the proxy off when the core is not running.
+    if let Err(error) = crate::features::system_proxy::apply_from_settings(cx, true) {
+        crate::features::logging::error("system-proxy", &format!("设置系统代理失败：{error}"));
+    }
+}
+
+/// The state of a text setting.
+struct TextSettingState {
+    input: Entity<InputState>,
+    value: String,
+    _subscription: gpui_kit::Subscription,
+}
+
+/// A text setting, as the settings page shows it.
+fn text_field(
+    window: &mut Window,
+    cx: &mut App,
+    id: &'static str,
+    label: &'static str,
+    value: fn(&App) -> String,
+    set_value: fn(&mut App, String),
+) -> InputGroup {
+    let current = value(cx);
+    let initial = current.clone();
+    let state = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
+        let _subscription = cx.subscribe_in(&input, window, {
+            move |state: &mut TextSettingState, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    set_value(cx, value.clone());
+                    state.value = value;
+                }
+            }
+        });
+        TextSettingState {
+            input,
+            value: initial,
+            _subscription,
+        }
+    });
+    state.update(cx, |state, cx| {
+        if state.value != current {
+            state.value = current.clone();
+            state.input.update(cx, |input, cx| {
+                input.set_value(current, window, cx);
+            });
+        }
+    });
+    let input = state.read(cx).input.clone();
+    InputGroup::new(SharedString::from(format!("application-{id}-group")))
+        .aria_label(label)
+        .input(InputGroupInput::new(&input).aria_label(label))
+}
+
+/// A number setting, as the settings page shows it.
+fn number_field(
+    window: &mut Window,
+    cx: &mut App,
+    id: &'static str,
+    label: &'static str,
+    value: fn(&App) -> u64,
+    set_value: fn(&mut App, u64),
+) -> InputGroup {
+    let current = value(cx);
+    let state = window.use_keyed_state(SharedString::from(id), cx, |window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current.to_string()));
+        let _subscription = cx.subscribe_in(&input, window, {
+            move |state: &mut TextSettingState, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Ok(parsed) = input.read(cx).value().parse::<f64>() {
+                        if parsed.is_finite() {
+                            let value = parsed.round().max(1.0) as u64;
+                            set_value(cx, value);
+                            state.value = value.to_string();
+                        }
+                    }
+                }
+            }
+        });
+        TextSettingState {
+            input,
+            value: current.to_string(),
+            _subscription,
+        }
+    });
+    state.update(cx, |state, cx| {
+        if state.value != current.to_string() {
+            state.value = current.to_string();
+            state.input.update(cx, |input, cx| {
+                input.set_value(current.to_string(), window, cx);
+            });
+        }
+    });
+    let input = state.read(cx).input.clone();
+    InputGroup::new(SharedString::from(format!("application-{id}-group")))
+        .aria_label(label)
+        .input(InputGroupInput::new(&input).aria_label(label))
+}
+
+/// The PAC file the system would read, as the page shows it.
+fn pac_preview_field(cx: &mut App) -> impl IntoElement {
+    let content = crate::features::system_proxy::pac_preview(cx);
+    div()
+        .id(SharedString::from("application-system-proxy-pac"))
+        .w_full()
+        .max_h(px(160.))
+        .overflow_y_scroll()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .p_2()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+        .whitespace_nowrap()
+        .child(content)
 }
 
 /// The state of a number of the log settings.

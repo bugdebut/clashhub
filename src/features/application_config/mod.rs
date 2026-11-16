@@ -344,6 +344,70 @@ impl ApplicationSettings {
         Self::number_value(cx, "log-rotation-max-files") as u64
     }
 
+    /// Whether the system proxy is pointed at the core.
+    pub fn system_proxy(cx: &App) -> bool {
+        Self::bool_value(cx, "system-proxy")
+    }
+
+    /// Sets whether the system proxy is pointed at the core.
+    pub fn set_system_proxy(cx: &mut App, value: bool) {
+        Self::set_value(cx, "system-proxy", Value::from(value));
+    }
+
+    /// The address the system proxy is pointed at: `host:port`.
+    pub fn system_proxy_address(cx: &App) -> String {
+        Self::text_value(cx, "system-proxy-address")
+    }
+
+    /// Sets the address the system proxy is pointed at.
+    pub fn set_system_proxy_address(cx: &mut App, value: String) {
+        Self::set_value(cx, "system-proxy-address", Value::from(value.trim()));
+    }
+
+    /// Whether the system proxy uses a PAC file.
+    pub fn system_proxy_pac(cx: &App) -> bool {
+        Self::bool_value(cx, "system-proxy-pac")
+    }
+
+    /// Sets whether the system proxy uses a PAC file.
+    pub fn set_system_proxy_pac(cx: &mut App, value: bool) {
+        Self::set_value(cx, "system-proxy-pac", Value::from(value));
+    }
+
+    /// Whether the program watches the system proxy and puts it back.
+    pub fn system_proxy_guard(cx: &App) -> bool {
+        Self::bool_value(cx, "system-proxy-guard")
+    }
+
+    /// Sets whether the program watches the system proxy and puts it back.
+    pub fn set_system_proxy_guard(cx: &mut App, value: bool) {
+        Self::set_value(cx, "system-proxy-guard", Value::from(value));
+    }
+
+    /// How many seconds pass between two checks of the system proxy.
+    pub fn system_proxy_guard_interval(cx: &App) -> u64 {
+        Self::number_value(cx, "system-proxy-guard-interval") as u64
+    }
+
+    /// Sets how many seconds pass between two checks of the system proxy.
+    pub fn set_system_proxy_guard_interval(cx: &mut App, value: u64) {
+        Self::set_value(
+            cx,
+            "system-proxy-guard-interval",
+            Value::from(normalize_system_proxy_guard_interval(value as f64)),
+        );
+    }
+
+    /// The addresses that go out directly, without the proxy.
+    pub fn system_proxy_bypass(cx: &App) -> String {
+        Self::text_value(cx, "system-proxy-bypass")
+    }
+
+    /// Sets the addresses that go out directly, without the proxy.
+    pub fn set_system_proxy_bypass(cx: &mut App, value: String) {
+        Self::set_value(cx, "system-proxy-bypass", Value::from(value.trim()));
+    }
+
     /// Sets how many log files are kept, the one that is written to included.
     pub fn set_log_rotation_max_files(cx: &mut App, value: u64) {
         Self::set_value(
@@ -607,6 +671,14 @@ pub fn normalize_log_max_size_mb(value: f64) -> u64 {
 }
 
 /// Brings the number of files into the range the program accepts.
+/// The smallest interval the guard waits between two checks.
+const SYSTEM_PROXY_GUARD_MINIMUM: f64 = 5.;
+
+/// Brings the interval of the guard into the range the program uses.
+pub fn normalize_system_proxy_guard_interval(value: f64) -> u64 {
+    value.round().clamp(SYSTEM_PROXY_GUARD_MINIMUM, 3600.) as u64
+}
+
 pub fn normalize_log_max_files(value: f64) -> u64 {
     if !value.is_finite() {
         return DEFAULT_LOG_MAX_FILES;

@@ -41,6 +41,7 @@ use crate::{
         model::{Subscription, SubscriptionListState, SubscriptionSettingsPatch},
         store::SubscriptionStore,
     },
+    features::system_proxy,
     features::unlock_check,
     pages::{
         settings::{CoreUpdateState, ReleaseLoadState, SettingsState},
@@ -258,6 +259,8 @@ pub struct App {
     _core_update_task: Option<Task<()>>,
     _core_update_check_task: Option<Task<()>>,
     _subscription_task: Option<Task<()>>,
+    /// The task that watches the system proxy.
+    _system_proxy_task: Option<Task<()>>,
     /// The task of the round of the automatic update that is running.
     ///
     /// It has a slot of its own, so a manual update of one subscription does
@@ -382,6 +385,7 @@ impl Default for App {
             _core_update_task: None,
             _core_update_check_task: None,
             _subscription_task: None,
+            _system_proxy_task: None,
             _subscription_round_task: None,
             _core_process_task: None,
             _core_probe_task: None,
@@ -1370,6 +1374,60 @@ impl App {
             }
         });
         self._subscription_task = Some(task);
+    }
+
+    /// Puts the system proxy on the system, the way the settings say.
+    ///
+    /// The system may say no ✓ (the network service is not there ✓, the
+    /// program may not be allowed to change it ✓), so the reason is written
+    /// to the log ✓.
+    pub fn apply_system_proxy(&mut self, cx: &mut Context<Self>) {
+        let running = self.core_run.running_pid().is_some();
+        if let Err(error) = system_proxy::apply_from_settings(cx, running) {
+            crate::features::logging::error("system-proxy", &format!("设置系统代理失败：{error}"));
+        }
+        cx.notify();
+    }
+
+    /// Watches the system proxy and puts it back when something else changes
+    /// it.
+    ///
+    /// The interval is the one of the settings ✓, so the user decides how
+    /// often the system is asked ✓.
+    pub fn start_system_proxy_guard(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    let interval = this
+                        .read_with(&cx, |_, cx| {
+                            ApplicationSettings::system_proxy_guard_interval(cx)
+                        })
+                        .unwrap_or(30);
+                    cx.background_executor()
+                        .timer(Duration::from_secs(interval.max(5)))
+                        .await;
+                    let _ = this.update(&mut cx, |app, cx| {
+                        // The guard is only on when the user wants it.
+                        if !ApplicationSettings::system_proxy_guard(cx) {
+                            return;
+                        }
+                        let running = app.core_run.running_pid().is_some();
+                        // The proxy is only put back when something else
+                        // changed it, so the system is not asked every time.
+                        match system_proxy::matches_settings(cx, running) {
+                            Ok(true) => {}
+                            Ok(false) => app.apply_system_proxy(cx),
+                            Err(error) => crate::features::logging::error(
+                                "system-proxy",
+                                &format!("读系统的代理设置失败：{error}"),
+                            ),
+                        }
+                    });
+                }
+            }
+        });
+        self._system_proxy_task = Some(task);
     }
 
     /// Watches for the rounds of the automatic update that are due.
@@ -4051,6 +4109,8 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.start_core_stats(cx);
     // The subscriptions that are due are updated on their own.
     app.start_subscription_auto_update(cx);
+    // The system proxy is watched, so it keeps pointing at the core.
+    app.start_system_proxy_guard(cx);
     if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {
         app.start_core(cx);
     }
