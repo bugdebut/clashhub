@@ -480,7 +480,10 @@ fn ask(
             let Some(&service) = services.get(index) else {
                 break;
             };
-            let answer = ask_one(&client, service);
+            // One service is asked for five seconds in all: the service may
+            // be asked several times, and the reader waits for one answer.
+            let deadline = Instant::now() + TIMEOUT;
+            let answer = ask_one(&client, service, deadline);
             let _ = tx.send((service, answer));
         });
     }
@@ -491,7 +494,15 @@ fn ask(
 }
 
 /// Asks one service whether it is available here.
-fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Answer {
+///
+/// The deadline is when the asking stops ✓: the service may be asked several
+/// times ✓ (its own answer ✓, its edge ✓, the fallback ✓), and the reader
+/// does not wait longer than the timeout ✓.
+fn ask_one(
+    client: &reqwest::blocking::Client,
+    service: &'static Service,
+    deadline: Instant,
+) -> Answer {
     let started = Instant::now();
     let mut answer = Answer::default();
     match &service.probe {
@@ -501,12 +512,12 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
             init,
             edge,
         } => {
-            match send(client, url, init.as_ref()) {
+            match send(client, url, init.as_ref(), deadline) {
                 Err(error) => {
                     answer.error = Some(error);
                     if let Some(edge) = edge {
                         // The service's own edge still knows the country.
-                        if let Ok(edge) = client.get(*edge).send() {
+                        if let Ok(edge) = client.get(*edge).timeout(left(deadline)).send() {
                             if let Ok(body) = edge.text() {
                                 answer.cc = trace_country(&body);
                             }
@@ -521,7 +532,7 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
                 }
             }
         }
-        Probe::Trace { url } => match client.get(*url).send() {
+        Probe::Trace { url } => match client.get(*url).timeout(left(deadline)).send() {
             Err(error) => {
                 answer.error = Some(reason_of(&error));
                 answer.reach = Some(false);
@@ -535,7 +546,7 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
                 }
             }
         },
-        Probe::Jsonp { url, read } => match client.get(*url).send() {
+        Probe::Jsonp { url, read } => match client.get(*url).timeout(left(deadline)).send() {
             Err(error) => answer.error = Some(reason_of(&error)),
             Ok(response) => {
                 let status = response.status().as_u16();
@@ -548,7 +559,7 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
             }
         },
         Probe::Hops { url, .. } => {
-            let (hops, status) = count_hops(client, url);
+            let (hops, status) = count_hops(client, url, deadline);
             answer.hops = Some(hops);
             answer.reach = Some(status != 0);
             if status == 0 {
@@ -556,14 +567,14 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
             }
         }
         Probe::Netflix => {
-            let (country, status) = netflix_region(client);
+            let (country, status) = netflix_region(client, deadline);
             answer.cc = country;
             answer.reach = Some(status != 0);
             if status == 0 {
                 answer.error = Some("没有回答".to_string());
             }
         }
-        Probe::Reach { url } => match client.get(*url).send() {
+        Probe::Reach { url } => match client.get(*url).timeout(left(deadline)).send() {
             Err(error) => {
                 answer.error = Some(reason_of(&error));
                 answer.reach = Some(false);
@@ -579,7 +590,7 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
     // when there is one.
     if answer.reach == Some(false) {
         if let Some(fallback) = service.fallback {
-            if let Ok(response) = client.get(fallback).send() {
+            if let Ok(response) = client.get(fallback).timeout(left(deadline)).send() {
                 answer.reach = Some(response.status().is_success());
                 if answer.reach == Some(true) {
                     answer.error = None;
@@ -590,6 +601,14 @@ fn ask_one(client: &reqwest::blocking::Client, service: &'static Service) -> Ans
     }
     answer.elapsed = started.elapsed();
     answer
+}
+
+/// The time that is left before the deadline.
+///
+/// The requests of one service may be several ✓, and they all have to fit in
+/// the timeout ✓.
+fn left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }
 
 /// The client the requests are made with.
@@ -615,6 +634,7 @@ fn send(
     client: &reqwest::blocking::Client,
     url: &str,
     init: Option<&Init>,
+    deadline: Instant,
 ) -> Result<(u16, String), String> {
     // A place the browser fills in cannot be filled in here, so the service
     // cannot be asked.
@@ -628,7 +648,7 @@ fn send(
             .body(init.body.to_string()),
         None => client.get(url),
     };
-    match request.send() {
+    match request.timeout(left(deadline)).send() {
         Err(error) => Err(reason_of(&error)),
         Ok(response) => {
             let status = response.status().as_u16();
@@ -641,12 +661,12 @@ fn send(
 /// Counts the redirects the service adds.
 ///
 /// The redirects are not followed automatically, so they are counted here.
-fn count_hops(client: &reqwest::blocking::Client, url: &str) -> (usize, u16) {
+fn count_hops(client: &reqwest::blocking::Client, url: &str, deadline: Instant) -> (usize, u16) {
     let mut hops = 0;
     let mut current = url.to_string();
     let mut status = 0;
     for _ in 0..10 {
-        let Ok(response) = client.get(&current).send() else {
+        let Ok(response) = client.get(&current).timeout(left(deadline)).send() else {
             return (hops, status);
         };
         status = response.status().as_u16();
@@ -678,10 +698,10 @@ fn count_hops(client: &reqwest::blocking::Client, url: &str) -> (usize, u16) {
 ///
 /// Netflix answers only its own country's path directly, so the countries are
 /// tried one after another.
-fn netflix_region(client: &reqwest::blocking::Client) -> (Option<String>, u16) {
+fn netflix_region(client: &reqwest::blocking::Client, deadline: Instant) -> (Option<String>, u16) {
     for country in NETFLIX_TRY.split_whitespace() {
         let url = format!("https://www.netflix.com/{country}/");
-        let (hops, status) = count_hops(client, &url);
+        let (hops, status) = count_hops(client, &url, deadline);
         if status == 200 && hops == 0 {
             return (Some(country.to_string()), status);
         }

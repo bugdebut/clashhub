@@ -516,6 +516,15 @@ impl Report {
         self.probes.len() - self.ok_count()
     }
 
+    /// Whether the sites saw different addresses.
+    ///
+    /// Only the tests look at it: the page shows the addresses themselves, so
+    /// the split is seen without a sentence saying it.
+    #[cfg(test)]
+    pub fn is_split(&self) -> bool {
+        self.exits().len() > 1
+    }
+
     /// The addresses the sites saw, each one once, in the order they were
     /// seen.
     pub fn exits(&self) -> Vec<String> {
@@ -528,11 +537,6 @@ impl Report {
             }
         }
         exits
-    }
-
-    /// Whether the sites saw more than one address.
-    pub fn is_split(&self) -> bool {
-        self.exits().len() > 1
     }
 }
 

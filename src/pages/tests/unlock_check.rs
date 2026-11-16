@@ -177,7 +177,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
         .flex_col()
         .gap_3()
         .p_4()
-        .child(summary_card(&verdicts, through_core, error, running, cx))
+        .child(summary_card(&verdicts, through_core, error, cx))
         .child(toolbar(
             running,
             picked_services.len(),
@@ -204,7 +204,6 @@ fn summary_card(
     verdicts: &[Verdict],
     through_core: bool,
     error: Option<String>,
-    running: bool,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_2();
@@ -226,6 +225,7 @@ fn summary_card(
         div()
             .flex()
             .items_center()
+            .justify_center()
             .gap_4()
             .child(figure("可用", count(Status::Ok).to_string(), cx))
             .child(figure("不可用", count(Status::No).to_string(), cx))
@@ -242,42 +242,33 @@ fn summary_card(
         }
     }
     if !countries.is_empty() {
-        card = card.child(div().flex().flex_wrap().items_center().gap_2().children(
-            countries.iter().map(|country| {
-                let flag = flags::flag(country, cx);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .px_2()
-                    .text_xs()
-                    .child(match flag {
-                        Some(image) => img(ImageSource::Render(image))
-                            .size(px(flags::WIDTH))
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
-                        None => div().size(px(flags::WIDTH)).into_any_element(),
-                    })
-                    .child(country.clone())
-            }),
-        ));
-        if countries.len() > 1 {
-            card = card.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().warning_foreground)
-                    .child("不同的服务看到了不同的国家：分流规则在起作用。"),
-            );
-        }
-    } else if verdicts.is_empty() && !running {
         card = card.child(
             div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("还没有检测过。点「检测全部」，问一圈服务它们在这个地址上开不开。"),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .children(countries.iter().map(|country| {
+                    let flag = flags::flag(country, cx);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .px_2()
+                        .text_xs()
+                        .child(match flag {
+                            Some(image) => img(ImageSource::Render(image))
+                                .size(px(flags::WIDTH))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element(),
+                            None => div().size(px(flags::WIDTH)).into_any_element(),
+                        })
+                        .child(country.clone())
+                })),
         );
     }
     if !through_core && !verdicts.is_empty() {
@@ -299,6 +290,7 @@ fn figure(label: &str, value: String, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .flex_col()
+        .items_center()
         .gap_0p5()
         .child(
             div()
@@ -389,12 +381,6 @@ fn table(
         .border_1()
         .border_color(cx.theme().border)
         .p_3()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .child("各个服务在这个地址上开不开"),
-        )
         .child(controls)
         .child(
             div()
@@ -546,8 +532,10 @@ fn columns() -> Vec<TableColumn> {
                 // The name of the service stays in sight when the table is
                 // scrolled sideways.
                 "name" => column.fixed_left(),
-                // The time is a number, so it lines up.
-                "elapsed" => column.right(),
+                // The result and the time are centered: they are what the
+                // reader looks at.
+                "elapsed" => column.text_center(),
+                "status" => column.text_center(),
                 _ => column,
             }
         })

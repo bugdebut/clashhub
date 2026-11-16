@@ -37,6 +37,8 @@ pub struct TableColumn {
     pub fixed: Option<ColumnFixed>,
     /// Whether the text of the column is right-aligned.
     pub right: bool,
+    /// Whether the text of the column is centered.
+    pub center: bool,
 }
 
 impl TableColumn {
@@ -49,7 +51,14 @@ impl TableColumn {
             sortable: true,
             fixed: None,
             right: false,
+            center: false,
         }
+    }
+
+    /// The text of the column is centered.
+    pub fn text_center(mut self) -> Self {
+        self.center = true;
+        self
     }
 
     /// The column is pinned to the left.
@@ -120,6 +129,9 @@ impl TableShell {
         let mut column = Column::new(definition.key, definition.name).width(px(self.widths[base]));
         if definition.right {
             column = column.text_right();
+        }
+        if definition.center {
+            column = column.text_center();
         }
         if let Some(fixed) = definition.fixed {
             column = column.fixed(fixed);

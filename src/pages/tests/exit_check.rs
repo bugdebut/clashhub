@@ -191,7 +191,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
         .flex_col()
         .gap_3()
         .p_4()
-        .child(summary_card(&report, through_core, error, running, cx))
+        .child(summary_card(&report, through_core, error, cx))
         .child(toolbar(
             running,
             picked_targets.len(),
@@ -206,7 +206,6 @@ fn summary_card(
     report: &exit_check::Report,
     through_core: bool,
     error: Option<String>,
-    running: bool,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_2();
@@ -223,6 +222,7 @@ fn summary_card(
         div()
             .flex()
             .items_center()
+            .justify_center()
             .gap_4()
             .child(figure("成功", report.ok_count().to_string(), cx))
             .child(figure("失败", report.fail_count().to_string(), cx))
@@ -230,39 +230,23 @@ fn summary_card(
     );
     // The exits are written out, so the user can tell them apart.
     if !exits.is_empty() {
-        card = card.child(div().flex().flex_wrap().items_center().gap_2().children(
-            exits.iter().map(|ip| {
-                div()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .px_2()
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(ip.clone())
-            }),
-        ));
-    }
-    if report.is_split() {
         card = card.child(
             div()
-                .text_sm()
-                .text_color(cx.theme().warning_foreground)
-                .child("不同的站点看到了不同的出口地址：分流规则在起作用。"),
-        );
-    } else if report.ok_count() > 0 {
-        card = card.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("所有答话的站点看到的是同一个出口地址。"),
-        );
-    } else if !running {
-        card = card.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("还没有检测过。点「检测全部」，问一圈站点它们看到的是哪个出口地址。"),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .children(exits.iter().map(|ip| {
+                    div()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .px_2()
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(ip.clone())
+                })),
         );
     }
     // The note about the proxy port is only written when a check has run:
@@ -286,6 +270,7 @@ fn figure(label: &str, value: String, cx: &mut Context<App>) -> Div {
     div()
         .flex()
         .flex_col()
+        .items_center()
         .gap_0p5()
         .child(
             div()
@@ -377,12 +362,6 @@ fn table(
         .border_1()
         .border_color(cx.theme().border)
         .p_3()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .child("各个站点看到的出口地址"),
-        )
         .child(controls)
         .child(
             div()
@@ -528,8 +507,10 @@ fn columns() -> Vec<TableColumn> {
                 // The name of the site stays in sight when the table is
                 // scrolled sideways.
                 "name" => column.fixed_left(),
-                // The time is a number, so it lines up.
-                "elapsed" => column.right(),
+                // The result and the time are centered: they are what the
+                // reader looks at.
+                "elapsed" => column.text_center(),
+                "outcome" => column.text_center(),
                 _ => column,
             }
         })
