@@ -502,6 +502,7 @@ mod tests {
             id: "g1".to_string(),
             name: "香港".to_string(),
             combinator: Combinator::All,
+            nodes: Vec::new(),
             conditions: vec![Condition {
                 field: ConditionField::Name,
                 operator: ConditionOperator::Contains,

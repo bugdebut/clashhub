@@ -32,6 +32,8 @@ pub struct GroupRow {
     /// The strategy of the proxy group: `select`, `url-test`, `fallback` or
     /// `load-balance`.
     pub kind: String,
+    /// The nodes the user picked by hand, as JSON.
+    pub nodes: String,
     /// The parameters of the proxy group as JSON.
     pub params: String,
     /// The address of the icon of the proxy group; empty when it has none.
@@ -693,7 +695,7 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
-                "SELECT id, name, combinator, conditions, enabled, position, kind, params, icon
+                "SELECT id, name, combinator, conditions, enabled, position, kind, params, icon, nodes
                  FROM node_groups ORDER BY position, name",
             )
             .map_err(|error| error.to_string())?;
@@ -708,8 +710,8 @@ impl SubscriptionStore {
     pub fn save_group(&self, group: &GroupRow) -> Result<(), String> {
         self.connect()?
             .execute(
-                "INSERT INTO node_groups (id, name, combinator, conditions, enabled, position, kind, params, icon)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO node_groups (id, name, combinator, conditions, enabled, position, kind, params, icon, nodes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     combinator = excluded.combinator,
@@ -718,7 +720,8 @@ impl SubscriptionStore {
                     position = excluded.position,
                     kind = excluded.kind,
                     params = excluded.params,
-                    icon = excluded.icon",
+                    icon = excluded.icon,
+                    nodes = excluded.nodes",
                 params![
                     group.id,
                     group.name,
@@ -729,6 +732,7 @@ impl SubscriptionStore {
                     group.kind,
                     group.params,
                     group.icon,
+                    group.nodes,
                 ],
             )
             .map_err(|error| format!("保存出口分组失败：{error}"))?;
@@ -965,6 +969,16 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 12 {
+            // The nodes the user picked by hand for an exit group. The group
+            // holds them and not the nodes its conditions pick.
+            connection
+                .execute_batch(
+                    "ALTER TABLE node_groups ADD COLUMN nodes TEXT NOT NULL DEFAULT '[]';
+                     PRAGMA user_version = 12;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -1032,6 +1046,7 @@ fn group_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GroupRow> {
         kind: row.get(6)?,
         params: row.get(7)?,
         icon: row.get(8)?,
+        nodes: row.get(9)?,
     })
 }
 
@@ -1164,7 +1179,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1398,6 +1413,8 @@ mod tests {
             name: "香港".to_string(),
             combinator: "any".to_string(),
             conditions: "[]".to_string(),
+            // The nodes the user picked by hand are kept ✓.
+            nodes: "[\"香港 01\"]".to_string(),
             enabled: true,
             position: 3,
             kind: "url-test".to_string(),
@@ -1411,6 +1428,7 @@ mod tests {
         assert_eq!(groups[0].position, 3);
         assert!(groups[0].enabled);
         assert_eq!(groups[0].kind, "url-test");
+        assert_eq!(groups[0].nodes, "[\"香港 01\"]");
 
         store
             .sync_group_members("g1", &["sub/01".to_string(), "sub/02".to_string()])

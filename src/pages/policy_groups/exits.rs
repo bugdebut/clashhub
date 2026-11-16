@@ -2,25 +2,31 @@
 //! leaves through.
 //!
 //! The groups are the exit layer of the traffic: a routing rule picks a policy
-//! group, and the policy group picks an exit group (or the built-in 兜底).
+//! group, and the policy group picks an exit group (or the built-in 漏网之鱼).
 //! A group holds conditions that look at the node name, the protocol or the
 //! subscription, and the groups are chosen by the conditions.
 //!
-//! The built-in group 兜底 catches every node. It is not stored and always
+//! The built-in group 漏网之鱼 catches every node. It is not stored and always
 //! comes last.
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::searchable_list::{
+    SearchableListDelegate as _, SearchableListItem, SearchableVec,
+};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
@@ -427,6 +433,10 @@ struct GroupEditorState {
     conditions: Vec<ConditionRow>,
     /// The strategy of the proxy group the core builds.
     kind: GroupKind,
+    /// The nodes the user picked by hand.
+    nodes: Vec<String>,
+    /// The picker of the nodes.
+    node_picker: Entity<ComboboxState<SearchableVec<NodeOption>>>,
     /// The health check URL of the proxy group.
     url: Entity<InputState>,
     /// The health check interval in seconds.
@@ -439,6 +449,8 @@ struct GroupEditorState {
     strategy: LoadBalanceStrategy,
     /// The address of the icon of the group, if it has one.
     icon: Option<String>,
+    /// The nodes the user picked by hand.
+    _node_subscription: gpui_kit::Subscription,
     /// Why the group could not be saved.
     error: Option<String>,
     /// Whether the core is checking the group.
@@ -467,6 +479,7 @@ impl GroupEditorState {
                 .collect(),
             enabled: true,
             position: 0,
+            nodes: self.nodes.clone(),
             kind: self.kind,
             params: GroupParams {
                 url: self.url.read(cx).value().trim().to_string(),
@@ -478,6 +491,48 @@ impl GroupEditorState {
             icon: self.icon.clone(),
         }
     }
+}
+
+/// One node in the picker of the nodes.
+#[derive(Clone, Debug)]
+struct NodeOption {
+    /// The name of the node in the runtime configuration.
+    name: String,
+}
+
+impl SearchableListItem for NodeOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.name.clone())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.name
+    }
+}
+
+/// The nodes the program knows, by the name the runtime configuration uses.
+fn app_nodes(window: &mut Window, cx: &mut gpui_kit::App) -> Vec<String> {
+    let Some(app) = crate::pages::settings::app_entity(window, cx) else {
+        return Vec::new();
+    };
+    app.read(cx)
+        .nodes
+        .iter()
+        .map(|node| node.runtime_name.clone())
+        .collect()
+}
+
+/// The picker of the nodes the group holds by hand.
+fn node_picker_view(state: &Entity<GroupEditorState>, cx: &mut gpui_kit::App) -> impl IntoElement {
+    let picker = state.read(cx).node_picker.clone();
+    Combobox::new(&picker)
+        .placeholder("手动指定节点")
+        .search_placeholder("搜索节点")
+        .menu_width(px(320.))
+        .cleanable(true)
+        .w(px(360.))
 }
 
 /// Opens the exit group editor. `group` is `None` for a new group.
@@ -493,6 +548,9 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
     let kind = target.kind;
     let params = target.params.clone();
     let icon = target.icon.clone();
+    // The nodes the user can pick by hand.
+    let nodes = app_nodes(window, cx);
+    let picked = target.nodes.clone();
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
@@ -508,6 +566,23 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
             if rows.is_empty() {
                 rows.push(ConditionRow::new(window, cx, ConditionField::Name));
             }
+            // The picker of the nodes: the user picks the nodes the group
+            // holds by hand.
+            let items = SearchableVec::new(
+                nodes
+                    .iter()
+                    .map(|name| NodeOption { name: name.clone() })
+                    .collect::<Vec<_>>(),
+            );
+            let picked_paths: Vec<IndexPath> = picked
+                .iter()
+                .filter_map(|name| items.position(name))
+                .collect();
+            let node_picker = cx.new(|cx| {
+                ComboboxState::new(items, picked_paths, window, cx)
+                    .searchable(true)
+                    .multiple(true)
+            });
             let name = name.clone();
             let url = params.url.clone();
             let interval = params.interval.to_string();
@@ -518,6 +593,32 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                 combinator,
                 conditions: rows,
                 kind,
+                nodes: picked.clone(),
+                _node_subscription: {
+                    let node_picker = node_picker.clone();
+                    cx.subscribe_in(
+                        &node_picker,
+                        window,
+                        move |state: &mut GroupEditorState,
+                              _picker,
+                              event: &ComboboxEvent<SearchableVec<NodeOption>>,
+                              _window,
+                              cx| {
+                            if !matches!(event, ComboboxEvent::Change(_)) {
+                                return;
+                            }
+                            let names: Vec<String> = state
+                                .node_picker
+                                .read(cx)
+                                .selected_values()
+                                .into_iter()
+                                .collect();
+                            state.nodes = names;
+                            cx.notify();
+                        },
+                    )
+                },
+                node_picker,
                 url: cx.new(|cx| InputState::new(window, cx).default_value(url)),
                 interval: cx.new(|cx| InputState::new(window, cx).default_value(interval)),
                 tolerance: cx.new(|cx| InputState::new(window, cx).default_value(tolerance)),
@@ -608,6 +709,14 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                                 .children([field().label("负载策略").child(strategy_button)]),
                         )
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().text_sm().font_semibold().child("手动指定节点"))
+                            .child(node_picker_view(&state, cx)),
+                    )
                     .child(
                         div()
                             .flex()

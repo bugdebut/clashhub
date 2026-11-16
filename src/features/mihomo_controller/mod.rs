@@ -582,20 +582,38 @@ fn get(controller: &Controller, url: Url, timeout: Duration) -> Result<String, D
 /// It is a plain HTTP/1.1 GET with `Connection: close`, so the core closes the
 /// connection when the answer is written and the response can be read to the
 /// end.
+/// The HTTP request that is sent over the local socket.
+///
+/// Only the tests look at it ✓.
+#[cfg(test)]
 fn local_request(url: &Url, secret: &str) -> String {
+    local_request_with(url, secret, "GET", "")
+}
+
+/// The HTTP request that is sent over the local socket, with a method and a
+/// body of its own.
+fn local_request_with(url: &Url, secret: &str, method: &str, body: &str) -> String {
     let mut target = url.path().to_string();
     if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
     }
-    format!(
-        "GET {target} HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nConnection: close\r\n{}\r\n",
-        if secret.is_empty() {
-            String::new()
-        } else {
-            format!("Authorization: Bearer {secret}\r\n")
-        }
-    )
+    let mut request = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nConnection: close\r\n"
+    );
+    if !secret.is_empty() {
+        request.push_str(&format!("Authorization: Bearer {secret}\r\n"));
+    }
+    if !body.is_empty() {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str(if secret.is_empty() { "\r\n" } else { "" });
+    request.push_str(body);
+    request.push_str("\r\n");
+    request
 }
 
 /// Sends an HTTP request over the local socket and reads the answer.
@@ -605,7 +623,20 @@ fn request_over_local(
     secret: &str,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let request = local_request(url, secret);
+    request_over_local_with(endpoint, url, secret, timeout, "GET", "")
+}
+
+/// Sends an HTTP request with a method and a body of its own over the local
+/// socket and reads the answer.
+fn request_over_local_with(
+    endpoint: &LocalEndpoint,
+    url: &Url,
+    secret: &str,
+    timeout: Duration,
+    method: &str,
+    body: &str,
+) -> Result<(u16, String), String> {
+    let request = local_request_with(url, secret, method, body);
     let response = match endpoint {
         LocalEndpoint::Unix(path) => {
             use std::io::{Read, Write};
@@ -643,6 +674,46 @@ fn request_over_local(
         }
     };
     parse_http_response(&response)
+}
+
+/// Tells the core to read its configuration again.
+///
+/// The core reads the file at `path` ✓ and uses it from then on ✓.
+pub fn reload_config(controller: &Controller, path: &std::path::Path) -> Result<(), String> {
+    let mut url = controller.base.clone();
+    url.set_path("/configs");
+    url.set_query(Some("force=true"));
+    let body = serde_json::json!({ "path": path.to_string_lossy() }).to_string();
+    let response = match &controller.local {
+        Some(endpoint) => request_over_local_with(
+            endpoint,
+            &url,
+            &controller.secret,
+            Duration::from_secs(10),
+            "PUT",
+            &body,
+        )?,
+        None => {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let mut request = client.put(url);
+            if !controller.secret.is_empty() {
+                request = request.bearer_auth(&controller.secret);
+            }
+            let response = request
+                .json(&body)
+                .send()
+                .map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            (status, response.text().unwrap_or_default())
+        }
+    };
+    if response.0 >= 400 {
+        return Err(format!("内核没有收下新的配置：{}", response.1.trim()));
+    }
+    Ok(())
 }
 
 /// Reads the status code and the body of an HTTP response.

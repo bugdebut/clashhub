@@ -440,7 +440,14 @@ fn build_exit_groups(
         }
         let mut mapping = Mapping::new();
         mapping.insert(Value::from("name"), Value::from(group.name.clone()));
-        mapping.insert(Value::from("type"), Value::from(group.kind.config_name()));
+        // The nodes the user picked by hand are a group of the kind `select` ✓:
+        // the core keeps the nodes that are in it ✓.
+        let kind = if group.nodes.is_empty() {
+            group.kind
+        } else {
+            GroupKind::Select
+        };
+        mapping.insert(Value::from("type"), Value::from(kind.config_name()));
         if let Some(icon) = group.icon.as_ref().filter(|icon| !icon.is_empty()) {
             mapping.insert(Value::from("icon"), Value::from(icon.clone()));
         }
@@ -721,6 +728,25 @@ fn group_members(
     profiles: &[ProfileSource],
 ) -> Vec<String> {
     use crate::features::node_groups::{matches_group, NodeFacts};
+    // The nodes the user picked by hand are the members of the group ✓; the
+    // conditions only pick the nodes when there are none ✓.
+    if !group.nodes.is_empty() {
+        let known: Vec<String> = profiles
+            .iter()
+            .flat_map(|profile| {
+                profile
+                    .nodes
+                    .iter()
+                    .map(|record| format!("{}{}", profile.name_prefix, record.name))
+            })
+            .collect();
+        return group
+            .nodes
+            .iter()
+            .filter(|node| known.contains(node))
+            .cloned()
+            .collect();
+    }
     let mut members = Vec::new();
     for profile in profiles {
         for record in &profile.nodes {
@@ -1110,6 +1136,7 @@ mod tests {
             id: "g1".to_string(),
             name: name.to_string(),
             combinator: Combinator::Any,
+            nodes: Vec::new(),
             conditions: vec![Condition {
                 field: ConditionField::Name,
                 operator: ConditionOperator::Contains,
@@ -1163,6 +1190,76 @@ mod tests {
         assert_eq!(group.get("tolerance"), Some(&Value::from(80)));
         assert_eq!(group.get("lazy"), Some(&Value::from(false)));
         let members = group.get("proxies").unwrap().as_sequence().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0], Value::from("香港 01"));
+    }
+
+    #[test]
+    fn a_group_with_the_nodes_picked_by_hand_holds_them() {
+        let mut group = group(
+            "香港",
+            crate::features::node_groups::GroupKind::UrlTest,
+            "香港",
+        );
+        // The user picked the nodes by hand ✓, so the conditions do not count ✓.
+        group.nodes = vec!["日本 01".to_string()];
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile(
+                "白月光",
+                "proxies:\n  - name: 香港 01\n    type: vless\n  - name: 日本 01\n    type: vless\n",
+            )],
+            &[group],
+            &[],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        let group = groups[0].as_mapping().unwrap();
+        assert_eq!(group.get("name"), Some(&Value::from("香港")));
+        // The group with the nodes the user picked is a group the user chooses
+        // from ✓.
+        assert_eq!(group.get("type"), Some(&Value::from("select")));
+        let members = group.get("proxies").unwrap().as_sequence().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0], Value::from("日本 01"));
+    }
+
+    #[test]
+    fn a_node_that_is_not_there_is_not_a_member_of_the_group() {
+        let mut group = group(
+            "香港",
+            crate::features::node_groups::GroupKind::Select,
+            "香港",
+        );
+        group.nodes = vec!["香港 01".to_string(), "已经没有的节点".to_string()];
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile(
+                "白月光",
+                "proxies:\n  - name: 香港 01\n    type: vless\n",
+            )],
+            &[group],
+            &[],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        let members = groups[0]
+            .as_mapping()
+            .unwrap()
+            .get("proxies")
+            .unwrap()
+            .as_sequence()
+            .unwrap();
         assert_eq!(members.len(), 1);
         assert_eq!(members[0], Value::from("香港 01"));
     }
@@ -2282,6 +2379,7 @@ mod tests {
             id: id.to_string(),
             name: "重复的组".to_string(),
             combinator: crate::features::node_groups::Combinator::Any,
+            nodes: Vec::new(),
             conditions: vec![crate::features::node_groups::Condition {
                 field: crate::features::node_groups::ConditionField::Name,
                 operator: crate::features::node_groups::ConditionOperator::Contains,

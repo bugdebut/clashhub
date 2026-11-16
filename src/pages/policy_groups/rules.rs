@@ -573,7 +573,7 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
 }
 
 /// The targets the picker offers: the policy groups, the built-in exit group
-/// 兜底 and the core's own `DIRECT` and `REJECT`.
+/// 漏网之鱼 and the core's own `DIRECT` and `REJECT`.
 fn read_targets(window: &mut Window, cx: &mut gpui_kit::App) -> Vec<(String, String)> {
     let Some(app) = app_entity(window, cx) else {
         return Vec::new();

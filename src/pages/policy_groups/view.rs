@@ -762,7 +762,7 @@ mod tests {
             },
             ExitInfo {
                 id: FALLBACK_EXIT_ID.to_string(),
-                name: "兜底".to_string(),
+                name: crate::features::node_groups::FALLBACK_EXIT_NAME.to_string(),
                 nodes: 10,
             },
         ]

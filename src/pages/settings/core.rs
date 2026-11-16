@@ -1,11 +1,11 @@
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::group_box::GroupBoxVariant;
-use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Placement, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -19,9 +19,6 @@ use crate::features::core_manager::process::CoreRunState;
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     if app.settings.release_modal_open && !window.has_active_dialog(cx) {
         super::release_modal::open(window, cx);
-    }
-    if app.settings.runtime_config_open && !window.has_active_sheet(cx) {
-        open_runtime_config_sheet(app.settings.runtime_config_text.clone(), window, cx);
     }
 
     let current_version = app.settings.current_version.clone();
@@ -75,6 +72,11 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .child(page_header(cx))
+        // The reason the runtime configuration could not be reloaded is said
+        // here ✓, so the user knows why nothing happened ✓.
+        .children(app.settings.runtime_config_error.clone().map(|error| {
+            Alert::error(SharedString::from("core-runtime-config-error"), error).banner()
+        }))
         .child(
             div().flex_1().min_h_0().child(
                 Settings::new("core-settings")
@@ -240,12 +242,24 @@ fn run_controls(state: &CoreRunState) -> Div {
     }
 
     row.child(
-        Button::new("core-view-runtime")
-            .label("查看运行时配置")
+        Button::new("core-edit-runtime")
+            .label("编辑运行时配置")
             .disabled(busy)
             .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
                 if let Some(app) = app_entity(window, cx) {
-                    app.update(cx, |app, cx| app.open_runtime_config(cx));
+                    app.update(cx, |app, cx| app.open_runtime_config_in_editor(cx));
+                }
+            }),
+    )
+    // The file the user wrote in the editor of the system is read again and
+    // given to the core.
+    .child(
+        Button::new("core-reload-runtime")
+            .label("重新加载运行时配置")
+            .disabled(busy)
+            .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.reload_runtime_config(cx));
                 }
             }),
     )
@@ -259,66 +273,6 @@ fn run_controls(state: &CoreRunState) -> Div {
                 }
             }),
     )
-}
-
-fn open_runtime_config_sheet(
-    text: Option<Result<String, String>>,
-    window: &mut Window,
-    cx: &mut Context<App>,
-) {
-    let editor = match &text {
-        Some(Ok(content)) => Some(cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("yaml")
-                .line_number(true)
-                .soft_wrap(true)
-                .default_value(content.clone())
-        })),
-        _ => None,
-    };
-
-    window.open_sheet_at(Placement::Right, cx, move |sheet, _, cx| {
-        let body = match (&text, &editor) {
-            (Some(Ok(_)), Some(editor)) => div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    Editor::new(editor)
-                        .readonly(true)
-                        .h_full()
-                        .aria_label("运行时配置"),
-                )
-                .into_any_element(),
-            (Some(Err(message)), _) => div()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(message.clone())
-                .into_any_element(),
-            _ => div().text_sm().child("正在加载…").into_any_element(),
-        };
-        sheet
-            .title("运行时配置")
-            .size(relative(0.6))
-            .resizable(true)
-            .on_close(|_, window, cx| {
-                if let Some(app) = app_entity(window, &*cx) {
-                    app.update(cx, |app, cx| app.close_runtime_config_dialog(cx));
-                }
-            })
-            .child(div().size_full().flex().flex_col().p_2().child(body))
-            .footer(
-                div().flex().justify_end().child(
-                    Button::new("close-runtime-config")
-                        .label("关闭")
-                        .on_click(|_, window, cx| {
-                            if let Some(app) = app_entity(window, &*cx) {
-                                app.update(cx, |app, cx| app.close_runtime_config_dialog(cx));
-                            }
-                            window.defer(cx, |window, cx| window.close_sheet(cx));
-                        }),
-                ),
-            )
-    });
 }
 
 fn auto_start_switch(checked: bool) -> Switch {

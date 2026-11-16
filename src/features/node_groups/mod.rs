@@ -360,6 +360,12 @@ pub struct NodeGroup {
     /// The strategy of the proxy group the core builds from this group.
     #[serde(default)]
     pub kind: GroupKind,
+    /// The nodes the user picked by hand.
+    ///
+    /// When there are nodes here, the group holds them and not the nodes its
+    /// conditions pick ✓, and the core gets a group of the kind `select` ✓.
+    #[serde(default)]
+    pub nodes: Vec<String>,
     /// The parameters of that proxy group.
     #[serde(default)]
     pub params: GroupParams,
@@ -384,6 +390,7 @@ impl NodeGroup {
             enabled: true,
             position: 0,
             kind: GroupKind::default(),
+            nodes: Vec::new(),
             params: GroupParams::default(),
         }
     }
@@ -424,6 +431,7 @@ impl NodeGroup {
             kind: self.kind.config_name().to_string(),
             params: serde_json::to_string(&self.params).unwrap_or_else(|_| "{}".to_string()),
             icon: self.icon.clone().unwrap_or_default(),
+            nodes: serde_json::to_string(&self.nodes).unwrap_or_else(|_| "[]".to_string()),
         }
     }
 
@@ -439,6 +447,7 @@ impl NodeGroup {
             conditions: serde_json::from_str(&row.conditions).unwrap_or_default(),
             enabled: row.enabled,
             position: row.position,
+            nodes: serde_json::from_str(&row.nodes).unwrap_or_default(),
             kind: GroupKind::ALL
                 .into_iter()
                 .find(|kind| kind.config_name() == row.kind)
@@ -624,6 +633,7 @@ mod tests {
             enabled: true,
             position: 0,
             kind: GroupKind::default(),
+            nodes: Vec::new(),
             params: GroupParams::default(),
         }
     }

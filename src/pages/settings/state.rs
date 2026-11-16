@@ -32,8 +32,8 @@ pub struct SettingsState {
     pub release_open: Option<usize>,
     pub core_update: CoreUpdateState,
     pub update_available: Option<String>,
-    pub runtime_config_open: bool,
-    pub runtime_config_text: Option<Result<String, String>>,
+    /// Why the runtime configuration could not be reloaded.
+    pub runtime_config_error: Option<String>,
 }
 
 impl SettingsState {

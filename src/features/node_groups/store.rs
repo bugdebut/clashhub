@@ -40,7 +40,15 @@ pub fn sync_members(
 ) -> Result<(), String> {
     for group in groups {
         let mut matched = Vec::new();
+        // The nodes the user picked by hand are the members of the group ✓; the
+        // conditions only pick the nodes when there are none ✓.
         for node in nodes {
+            if !group.nodes.is_empty() {
+                if group.nodes.iter().any(|name| name == &node.runtime_name) {
+                    matched.push(node.id.clone());
+                }
+                continue;
+            }
             let facts = NodeFacts {
                 name: node.runtime_name.as_str(),
                 kind: node.kind.as_str(),
@@ -86,6 +94,7 @@ mod tests {
             id: format!("g{position}"),
             name: name.to_string(),
             combinator: Combinator::All,
+            nodes: Vec::new(),
             conditions: vec![Condition {
                 field: ConditionField::Name,
                 operator: ConditionOperator::Contains,

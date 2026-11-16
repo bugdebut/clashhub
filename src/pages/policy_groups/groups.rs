@@ -30,6 +30,7 @@ use crate::features::node_groups::{
 use crate::features::policy_groups::{
     self, PolicyGroup, PolicyMember, DIRECT, DIRECT_KIND, REJECT, REJECT_KIND,
 };
+use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::icon_picker::icon_field;
 use crate::pages::components::node_card::{
     builtin_card, card_columns, group_card as group_member_card, node_card, proxy_card, soft_tag,
@@ -58,6 +59,7 @@ struct PolicyDrag {
 /// The card that follows the pointer while a group is dragged.
 struct PolicyDragPreview {
     name: String,
+    icon: Option<String>,
 }
 
 impl Render for PolicyDragPreview {
@@ -66,15 +68,38 @@ impl Render for PolicyDragPreview {
         _window: &mut Window,
         cx: &mut Context<PolicyDragPreview>,
     ) -> impl IntoElement {
+        // The whole card follows the pointer ✓, so the reader sees what is
+        // being moved ✓.
         div()
-            .px_3()
-            .py_2()
+            .w(px(360.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().primary)
             .bg(cx.theme().background)
-            .text_sm()
-            .child(self.name.clone())
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        match crate::pages::components::icon_picker::group_icon_sized(
+                            self.icon.as_deref(),
+                            crate::pages::components::icon_picker::GROUP_ICON_SIZE,
+                            cx,
+                        ) {
+                            Some(icon) => icon,
+                            None => div()
+                                .size(px(crate::pages::components::icon_picker::GROUP_ICON_SIZE))
+                                .into_any_element(),
+                        },
+                    )
+                    .child(div().font_semibold().child(self.name.clone())),
+            )
     }
 }
 
@@ -216,9 +241,9 @@ fn group_card(
     let expand_id = group.id.clone();
     let drag_id = group.id.clone();
     let drag_name = group.name.clone();
+    let drag_icon = group.icon.clone();
     let group_enabled = group.enabled;
     let picked = member_labels(app, group);
-
     let header = identity(
         GroupIdentity {
             name: &group.name,
@@ -239,7 +264,7 @@ fn group_card(
         cx,
     );
 
-    div()
+    let card = div()
         .id(SharedString::from(format!(
             "policy-group-card-{}",
             group.id
@@ -263,6 +288,7 @@ fn group_card(
             move |_drag, _offset, _window, cx| {
                 cx.new(|_| PolicyDragPreview {
                     name: drag_name.clone(),
+                    icon: drag_icon.clone(),
                 })
             },
         )
@@ -362,7 +388,11 @@ fn group_card(
         .when(expanded, |this| {
             this.child(member_names(app, group, window, cx))
         })
-        .into_any_element()
+        .into_any_element();
+
+    // The card slides to its place when the order changes ✓, so the change is
+    // seen and not a jump ✓.
+    FlipCard::new(group.id.clone(), card).into_any_element()
 }
 
 /// The members of a group, as cards.
@@ -916,7 +946,7 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
 
 /// The exit groups and the nodes the picker offers.
 ///
-/// The built-in group 兜底 is offered as well: it is an exit group that holds
+/// The built-in group 漏网之鱼 is offered as well: it is an exit group that holds
 /// every node, so a policy group can pick it as its way out.
 fn read_candidates(window: &mut Window, cx: &mut gpui_kit::App) -> Candidates {
     let Some(app) = app_entity(window, cx) else {

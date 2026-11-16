@@ -335,6 +335,43 @@ impl MihomoSettings {
         cx.global_mut::<Self>().save_task = Some(task);
     }
 
+    /// Takes the configuration the user wrote in the runtime configuration.
+    ///
+    /// The user may edit the runtime configuration in the editor of the system
+    /// ✓ and save it ✓; the program reads it back ✓ and puts the changes into
+    /// the overrides ✓, so the next time the runtime configuration is written,
+    /// the change is still there ✓.
+    ///
+    /// The parts the program writes itself — the nodes, the proxy groups and
+    /// the rules — are not taken ✓, so the nodes are not written twice ✓.
+    pub fn take_custom(cx: &mut App, value: Value) -> Result<(), String> {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            // The parts the program writes itself are not the user's ✓, so
+            // they are not taken ✓: the nodes would be written twice ✓.
+            let mut user = value.as_mapping().cloned().unwrap_or_default();
+            for key in GENERATED {
+                user.remove(key);
+            }
+            // The nameservers the program writes itself ✓.
+            if let Some(Value::Mapping(dns)) = user.get_mut("dns") {
+                for key in GENERATED_NAMESERVERS {
+                    dns.remove(key);
+                }
+            }
+            // The change the user made goes over the configuration ✓, so the
+            // settings the runtime does not have keep their value ✓.
+            settings.values = deep_merge(&settings.values, &Value::Mapping(user));
+            settings.save_overrides()
+        };
+        let error = result.err();
+        cx.global_mut::<Self>().persistence_error = error.clone();
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     fn save_overrides(&self) -> Result<(), String> {
         let Some(path) = &self.storage_path else {
             return Ok(());
@@ -345,6 +382,22 @@ impl MihomoSettings {
         atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存自定义配置失败：{error}"))
     }
 }
+
+/// The parts of the runtime configuration the program writes itself.
+///
+/// They are not the user's ✓, so they are not taken back into the
+/// configuration of the program ✓: the nodes would be written twice ✓.
+const GENERATED: [&str; 5] = [
+    "proxies",
+    "proxy-providers",
+    "proxy-groups",
+    "rules",
+    "external-controller-unix",
+];
+
+/// The nameservers the program writes itself.
+const GENERATED_NAMESERVERS: [&str; 2] =
+    ["proxy-server-nameserver", "proxy-server-nameserver-policy"];
 
 fn regenerate_runtime(cx: &mut App) {
     let settings = cx.global::<MihomoSettings>();
@@ -788,6 +841,63 @@ mod tests {
         assert_eq!(
             value_at(&runtime_document, "secret"),
             Some(&Value::from("token"))
+        );
+    }
+
+    #[test]
+    fn the_runtime_configuration_the_user_wrote_goes_into_the_overrides() {
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        settings.set("mode", Value::from("global"));
+        // The user changed the port and the mode in the editor of the system.
+        let runtime: Value = serde_yaml::from_str(
+            "mixed-port: 9000\nmode: rule\nlog-level: debug\nproxies:\n  - name: a\n    server: 1.1.1.1\nproxy-groups:\n  - name: g\n    type: select\nrules:\n  - MATCH,g\n",
+        )
+        .unwrap();
+        let mut user = runtime.as_mapping().cloned().unwrap();
+        for key in GENERATED {
+            user.remove(key);
+        }
+        settings.values = deep_merge(&settings.values, &Value::Mapping(user));
+        let mapping = settings.values.as_mapping().unwrap();
+        // The change the user made is kept ✓.
+        assert_eq!(mapping.get("mixed-port"), Some(&Value::from(9000)));
+        assert_eq!(mapping.get("log-level"), Some(&Value::from("debug")));
+        // The setting the user put back to the default is the default again ✓.
+        assert_eq!(mapping.get("mode"), Some(&Value::from("rule")));
+        // The parts the program writes itself are not taken ✓, so the nodes are
+        // not written twice ✓.
+        assert!(mapping.get("proxies").is_none());
+        assert!(mapping.get("proxy-groups").is_none());
+        assert!(mapping.get("rules").is_none());
+        // The setting the runtime does not have keeps its value ✓.
+        assert_eq!(mapping.get("secret"), Some(&Value::from("")));
+    }
+
+    #[test]
+    fn a_nested_setting_the_user_changed_goes_into_the_overrides() {
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let runtime: Value = serde_yaml::from_str(
+            "dns:\n  enable: true\n  nameserver:\n    - 1.1.1.1\n  proxy-server-nameserver:\n    - 8.8.8.8\n",
+        )
+        .unwrap();
+        let mut user = runtime.as_mapping().cloned().unwrap();
+        if let Some(Value::Mapping(dns)) = user.get_mut("dns") {
+            for key in GENERATED_NAMESERVERS {
+                dns.remove(key);
+            }
+        }
+        settings.values = deep_merge(&settings.values, &Value::Mapping(user));
+        let dns = settings.values.as_mapping().unwrap().get("dns").unwrap();
+        assert_eq!(value_at(dns, "enable"), Some(&Value::from(true)));
+        assert_eq!(
+            value_at(dns, "nameserver"),
+            Some(&Value::Sequence(vec![Value::from("1.1.1.1")]))
+        );
+        // The nameservers the program writes itself are not taken ✓, so the
+        // default is still there ✓.
+        assert_eq!(
+            value_at(dns, "proxy-server-nameserver"),
+            Some(&Value::Sequence(Vec::new()))
         );
     }
 

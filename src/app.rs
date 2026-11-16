@@ -1400,6 +1400,67 @@ impl App {
         cx.notify();
     }
 
+    /// Reads the runtime configuration the user wrote and gives it to the
+    /// core.
+    ///
+    /// The user may edit the runtime configuration in the editor of the system
+    /// and save it ✓; the program reads it back ✓, writes it into the
+    /// configuration of the program ✓ (so the next time the runtime
+    /// configuration is written, the change is still there ✓), and tells the
+    /// core to read it again ✓.
+    pub fn reload_runtime_config(&mut self, cx: &mut Context<Self>) {
+        // The reason of the last try is gone ✓, so the page does not keep
+        // saying it ✓.
+        self.settings.runtime_config_error = None;
+        let path = match core_manager::runtime_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                self.report_runtime_problem(format!("找不到运行时配置：{error}"), cx);
+                return;
+            }
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.report_runtime_problem(format!("读运行时配置失败：{error}"), cx);
+                return;
+            }
+        };
+        let value: serde_yaml::Value = match serde_yaml::from_str(&text) {
+            Ok(value) => value,
+            Err(error) => {
+                self.report_runtime_problem(format!("运行时配置不是对的 YAML：{error}"), cx);
+                return;
+            }
+        };
+        // The change goes into the configuration of the program ✓, so the next
+        // time the runtime configuration is written, it is still there ✓.
+        if let Err(error) = MihomoSettings::take_custom(cx, value) {
+            self.report_runtime_problem(format!("配置没有存下：{error}"), cx);
+            return;
+        }
+        let controller = match mihomo_controller::read_controller(&path) {
+            Ok(controller) => controller,
+            Err(error) => {
+                self.report_runtime_problem(format!("找不到内核的接口：{error}"), cx);
+                return;
+            }
+        };
+        if let Err(error) = mihomo_controller::reload_config(&controller, &path) {
+            self.report_runtime_problem(format!("内核没有收下新的配置：{error}"), cx);
+            return;
+        }
+        crate::features::logging::info("core", "运行时配置已经重新加载");
+        cx.notify();
+    }
+
+    /// Says that the runtime configuration could not be reloaded.
+    fn report_runtime_problem(&mut self, message: String, cx: &mut Context<Self>) {
+        crate::features::logging::error("core", &message);
+        self.settings.runtime_config_error = Some(message);
+        cx.notify();
+    }
+
     /// Opens the PAC file of the system proxy in the editor of the system.
     pub fn open_system_proxy_pac(&mut self, cx: &mut Context<Self>) {
         match system_proxy::pac_path() {
@@ -3155,7 +3216,7 @@ impl App {
 
     /// The exit group with the given id, when it is known.
     ///
-    /// The built-in group 兜底 is not stored, so it is answered here.
+    /// The built-in group 漏网之鱼 is not stored, so it is answered here.
     pub fn exit_group(&self, id: &str) -> Option<NodeGroup> {
         if id == node_groups::FALLBACK_EXIT_ID {
             let mut fallback = NodeGroup::new(node_groups::FALLBACK_EXIT_NAME.to_string());
@@ -3171,7 +3232,7 @@ impl App {
 
     /// Reads the policy groups from the database.
     ///
-    /// The built-in group 兜底 is not stored; it is added when the list is
+    /// The built-in group 漏网之鱼 is not stored; it is added when the list is
     /// shown and always comes last.
     pub fn load_policy_groups(&mut self) {
         let Some(store) = &self.subscription_store else {
@@ -3997,20 +4058,21 @@ impl App {
             .unwrap_or_else(|error| format!("版本读取失败：{error}"));
     }
 
-    pub fn open_runtime_config(&mut self, cx: &mut Context<Self>) {
-        let text = match core_manager::runtime_config_path() {
-            Ok(path) => match std::fs::read_to_string(&path) {
-                Ok(text) => Ok(text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Err("尚未生成运行时配置，请先保存 Mihomo 配置或修改订阅".to_string())
-                }
-                Err(error) => Err(format!("读取运行时配置失败：{error}")),
-            },
-            Err(error) => Err(format!("无法确定运行时配置路径：{error}")),
-        };
-        self.settings.runtime_config_text = Some(text);
-        self.settings.runtime_config_open = true;
-        cx.notify();
+    /// Opens the runtime configuration in the editor of the system.
+    ///
+    /// The user writes the file and saves it ✓; the program reads it again
+    /// when the user asks it to reload ✓.
+    pub fn open_runtime_config_in_editor(&mut self, cx: &mut Context<Self>) {
+        match core_manager::runtime_config_path() {
+            Ok(path) if path.exists() => cx.open_with_system(&path),
+            Ok(_) => self.report_runtime_problem(
+                "还没有生成运行时配置，请先保存 Mihomo 配置或修改订阅".to_string(),
+                cx,
+            ),
+            Err(error) => {
+                self.report_runtime_problem(format!("无法确定运行时配置路径：{error}"), cx)
+            }
+        }
     }
 
     /// Watches a running core and reports an unexpected exit.
@@ -4078,12 +4140,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub fn close_runtime_config_dialog(&mut self, cx: &mut Context<Self>) {
-        self.settings.runtime_config_open = false;
-        self.settings.runtime_config_text = None;
-        cx.notify();
     }
 
     pub fn refresh_core_state(&mut self, cx: &mut Context<Self>) {
