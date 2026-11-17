@@ -774,24 +774,12 @@ impl TableDelegate for ServiceDelegate {
                 };
                 div().text_color(color).child(text).into_any_element()
             }
-            // The delay is coloured by how long the answer took. A service
-            // that is being checked shows a spinner instead of a time.
+            // The delay of the route. A service that is being asked shows a
+            // spinner; the time shows up when the service is answered, and
+            // only then is the detection of that service done.
             "elapsed" => {
-                // A service that is being asked shows a spinner, even when it
-                // still has the verdict of last time.
                 let asked = self.pending.iter().any(|id| id == service.id);
                 match self.rows[row].verdict.as_ref() {
-                    Some(verdict) if !asked => div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(
-                            verdict.handshake.unwrap_or_default(),
-                            cx,
-                        ))
-                        .child(text)
-                        .into_any_element(),
-                    _ if asked || self.running => {
-                        Spinner::new().with_size(Size::Small).into_any_element()
-                    }
                     Some(verdict) => div()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(super::delay_color(
@@ -800,6 +788,7 @@ impl TableDelegate for ServiceDelegate {
                         ))
                         .child(text)
                         .into_any_element(),
+                    None if asked => Spinner::new().with_size(Size::Small).into_any_element(),
                     None => div().into_any_element(),
                 }
             }

@@ -803,6 +803,9 @@ impl App {
                         Ok(unlock_check::Message::Verdict(verdict)) => {
                             this.update(&mut cx, |_app, cx| {
                                 let state = cx.default_global::<unlock_check::UnlockCheckState>();
+                                // The service is answered ✓, so it is not being
+                                // asked any more ✓ and its time is shown ✓.
+                                state.pending.retain(|id| id != &verdict.id);
                                 let verdicts = &mut state.verdicts;
                                 match verdicts.iter_mut().find(|old| old.id == verdict.id) {
                                     Some(old) => *old = verdict,
@@ -909,6 +912,9 @@ impl App {
                         Ok(exit_check::Message::Probe(probe)) => {
                             this.update(&mut cx, |_app, cx| {
                                 let state = cx.default_global::<exit_check::ExitCheckState>();
+                                // The site is answered ✓, so it is not being
+                                // asked any more ✓ and its time is shown ✓.
+                                state.pending.retain(|name| name != &probe.name);
                                 state.report.put(probe);
                                 cx.notify();
                             })

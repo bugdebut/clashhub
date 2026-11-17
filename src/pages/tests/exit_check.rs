@@ -761,26 +761,18 @@ impl TableDelegate for ProbeDelegate {
                 };
                 div().text_color(color).child(text).into_any_element()
             }
-            // The delay is coloured by how long the answer took. A site that
-            // is being checked shows a spinner instead of a time.
+            // The delay of the route. A site that is being asked shows a
+            // spinner; the time shows up when the site is answered, and only
+            // then is the detection of that site done.
             "elapsed" => {
-                // A site that is being asked shows a spinner, even when it
-                // still has the answer of last time.
                 let asked = self.pending.iter().any(|name| name == target.name);
                 match self.rows[row].result.as_ref() {
-                    Some(probe) if !asked => div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.handshake.unwrap_or_default(), cx))
-                        .child(text)
-                        .into_any_element(),
-                    _ if asked || self.running => {
-                        Spinner::new().with_size(Size::Small).into_any_element()
-                    }
                     Some(probe) => div()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(super::delay_color(probe.handshake.unwrap_or_default(), cx))
                         .child(text)
                         .into_any_element(),
+                    None if asked => Spinner::new().with_size(Size::Small).into_any_element(),
                     None => div().into_any_element(),
                 }
             }
