@@ -605,6 +605,11 @@ pub struct NodeGroupsState {
     pub members: HashMap<String, Vec<String>>,
     /// Where the dragged group would be dropped.
     pub drag_target: Option<usize>,
+    /// Where the pointer was when the drag began, and which group it was.
+    ///
+    /// The card follows the pointer ✓, so how far it has moved tells which
+    /// place it is dropped in ✓.
+    pub drag_origin: Option<(usize, f32)>,
 }
 
 #[cfg(test)]

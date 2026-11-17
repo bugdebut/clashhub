@@ -145,6 +145,8 @@ fn rule_card(
     _window: &mut Window,
     cx: &mut Context<App>,
 ) -> AnyElement {
+    // How many rules there are ✓, so the card knows how far it can go ✓.
+    let count = app.routing_rules.rules.len();
     let edit_rule = rule.clone();
     let delete_id = rule.id.clone();
     let toggle_id = rule.id.clone();
@@ -178,12 +180,19 @@ fn rule_card(
             },
         )
         .on_drag_move(move |event: &DragMoveEvent<RuleDrag>, window, cx| {
-            let bounds = event.bounds;
             let position = event.event.position;
-            let above = position.y < bounds.origin.y + bounds.size.height / 2.0;
-            let target = if above { index } else { index + 1 };
+            let height = event.bounds.size.height;
             if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, _| app.routing_rules.drag_target = Some(target));
+                app.update(cx, |app, _| {
+                    let target = super::drag_target(
+                        index,
+                        &mut app.routing_rules.drag_origin,
+                        position.y.as_f32(),
+                        height.as_f32(),
+                        count,
+                    );
+                    app.routing_rules.drag_target = Some(target);
+                });
             }
         })
         .on_drop(move |drag: &RuleDrag, window, cx| {
@@ -195,6 +204,7 @@ fn rule_card(
                         app.move_routing_rule(&drag.id, target, cx);
                     }
                     app.routing_rules.drag_target = None;
+                    app.routing_rules.drag_origin = None;
                 });
             }
         })

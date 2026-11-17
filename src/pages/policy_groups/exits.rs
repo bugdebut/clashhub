@@ -136,6 +136,8 @@ fn group_card(
     window: &mut Window,
     cx: &mut Context<App>,
 ) -> AnyElement {
+    // How many groups there are ✓, so the card knows how far it can go ✓.
+    let count = app.node_groups.groups.len();
     // A disabled group keeps its conditions but is not used, so it does not
     // show its nodes.
     let expanded = group.enabled && app.node_groups.expanded.contains(&group.id);
@@ -212,12 +214,19 @@ fn group_card(
             },
         )
         .on_drag_move(move |event: &DragMoveEvent<GroupDrag>, window, cx| {
-            let bounds = event.bounds;
             let position = event.event.position;
-            let above = position.y < bounds.origin.y + bounds.size.height / 2.0;
-            let target = if above { index } else { index + 1 };
+            let height = event.bounds.size.height;
             if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, _| app.node_groups.drag_target = Some(target));
+                app.update(cx, |app, _| {
+                    let target = super::drag_target(
+                        index,
+                        &mut app.node_groups.drag_origin,
+                        position.y.as_f32(),
+                        height.as_f32(),
+                        count,
+                    );
+                    app.node_groups.drag_target = Some(target);
+                });
             }
         })
         .on_drop(move |drag: &GroupDrag, window, cx| {
@@ -229,6 +238,7 @@ fn group_card(
                         app.move_node_group(&drag.id, target, cx);
                     }
                     app.node_groups.drag_target = None;
+                    app.node_groups.drag_origin = None;
                 });
             }
         })
@@ -601,12 +611,13 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                             if !matches!(event, ComboboxEvent::Change(_)) {
                                 return;
                             }
-                            let names: Vec<String> = state
-                                .node_picker
-                                .read(cx)
-                                .selected_values()
-                                .into_iter()
-                                .collect();
+                            // The event says which nodes are picked ✓, so the
+                            // group holds exactly those ✓.
+                            let names: Vec<String> = match event {
+                                ComboboxEvent::Change(names) | ComboboxEvent::Confirm(names) => {
+                                    names.clone()
+                                }
+                            };
                             state.nodes = names;
                             cx.notify();
                         },
@@ -651,6 +662,10 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                     .flex()
                     .flex_col()
                     .gap_4()
+                    // The dialog is taller than the window on a small screen ✓,
+                    // so the nodes can be reached by scrolling ✓.
+                    .max_h(px(560.))
+                    .overflow_y_scrollbar()
                     .child(
                         Form::new()
                             .label_layout(Axis::Horizontal)

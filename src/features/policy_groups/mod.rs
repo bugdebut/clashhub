@@ -33,6 +33,43 @@ pub const DIRECT_KIND: &str = "Direct";
 /// The type the core gives the rejecting connection.
 pub const REJECT_KIND: &str = "Reject";
 
+/// The id of the built-in group that holds the exit groups.
+///
+/// The group is always the first one ✓ and every other policy group holds it
+/// as its first member ✓, so the exit groups are in every policy group ✓
+/// without picking them one by one ✓.
+pub const DEFAULT_GROUP_ID: &str = "built-in-default-nodes";
+
+/// The name of the built-in group that holds the exit groups.
+pub const DEFAULT_GROUP_NAME: &str = "默认节点";
+
+/// The member every policy group holds first: the built-in group with the
+/// exit groups.
+pub fn default_member() -> PolicyMember {
+    PolicyMember::Group {
+        id: DEFAULT_GROUP_ID.to_string(),
+    }
+}
+
+/// Puts the built-in group first in the members.
+///
+/// The group is in every policy group ✓, so it is always the first member ✓
+/// and it is never picked twice ✓.
+pub fn with_default_member(members: Vec<PolicyMember>) -> Vec<PolicyMember> {
+    let mut result = vec![default_member()];
+    for member in members {
+        if member != default_member() && !result.contains(&member) {
+            result.push(member);
+        }
+    }
+    result
+}
+
+/// Whether the group is the built-in one with the exit groups.
+pub fn is_default_group(group: &PolicyGroup) -> bool {
+    group.id == DEFAULT_GROUP_ID
+}
+
 /// What a policy group picks as a member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -132,6 +169,11 @@ pub struct PolicyGroupsState {
     pub expanded: Vec<String>,
     /// Where the dragged group would be dropped.
     pub drag_target: Option<usize>,
+    /// Where the pointer was when the drag began, and which group it was.
+    ///
+    /// The card follows the pointer ✓, so how far it has moved tells which
+    /// place it is dropped in ✓.
+    pub drag_origin: Option<(usize, f32)>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
     /// view.
@@ -174,6 +216,10 @@ pub struct MemberNames {
     pub group_proxies: HashMap<String, String>,
     /// The name of each node, by the node's id.
     pub node_names: HashMap<String, String>,
+    /// The proxy group of the built-in group with the exit groups.
+    ///
+    /// Every policy group holds it ✓, so it is the first member ✓.
+    pub default_group: Option<String>,
 }
 
 impl MemberNames {
@@ -186,6 +232,9 @@ impl MemberNames {
         let mut names: Vec<String> = Vec::new();
         for member in &group.members {
             let name = match member {
+                // The built-in group is a policy group ✓, so the core knows it
+                // by its own name ✓.
+                PolicyMember::Group { id } if id == DEFAULT_GROUP_ID => self.default_group.as_ref(),
                 PolicyMember::Group { id } => self.group_proxies.get(id),
                 PolicyMember::Node { id } => self.node_names.get(id),
             };
@@ -258,6 +307,7 @@ mod tests {
         node_names.insert("sub/03".to_string(), "TW 03".to_string());
         MemberNames {
             group_proxies,
+            default_group: None,
             node_names,
         }
     }

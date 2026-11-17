@@ -578,9 +578,10 @@ fn build_policy_groups(
             );
         }
     }
-    let members = MemberNames {
+    let mut members = MemberNames {
         group_proxies: group_proxies.clone(),
         node_names,
+        default_group: None,
     };
 
     let mut built = Vec::new();
@@ -625,6 +626,11 @@ fn build_policy_groups(
         }
         names.push(policy.name.clone());
         policy_names.insert(policy.id.clone(), policy.name.clone());
+        // The built-in group is the first one ✓, so the groups after it know
+        // the name of the core's proxy group ✓.
+        if crate::features::policy_groups::is_default_group(policy) {
+            members.default_group = Some(policy.name.clone());
+        }
         built.push(proxy_group_value(
             &policy.name,
             policy.kind,
@@ -2597,6 +2603,57 @@ mod tests {
     /// The kinds are checked one by one, because the core refuses a rule it
     /// does not know. A kind the core refuses is a kind the page must not
     /// offer.
+    #[test]
+    fn a_policy_group_holds_the_built_in_group_first() {
+        // The built-in group with the exit groups ✓.
+        let mut default = policy(
+            "默认节点",
+            vec![crate::features::policy_groups::PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        // Another policy group ✓, which holds the built-in one ✓.
+        let other = policy(
+            "媒体",
+            vec![crate::features::policy_groups::default_member()],
+        );
+        // The exit group the built-in group holds ✓.
+        let exit = group(
+            "香港",
+            crate::features::node_groups::GroupKind::Select,
+            "香港",
+        );
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile(
+                "白月光",
+                "proxies:\n  - name: 香港 01\n    type: vless\n",
+            )],
+            &[exit],
+            &[default, other],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        // The built-in group became a proxy group ✓.
+        let built_in = groups
+            .iter()
+            .find(|group| group["name"] == "默认节点")
+            .expect("the built-in group is a proxy group");
+        assert_eq!(built_in["proxies"][0], Value::from("香港"));
+        // The other group holds it first ✓.
+        let media = groups
+            .iter()
+            .find(|group| group["name"] == "媒体")
+            .expect("the other group is a proxy group");
+        assert_eq!(media["proxies"][0], Value::from("默认节点"));
+    }
+
     #[test]
     fn the_core_accepts_every_kind_the_page_offers() {
         let Ok(executable) = crate::features::core_manager::mihomo_path() else {

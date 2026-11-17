@@ -20,6 +20,44 @@ pub mod preview;
 pub mod rules;
 pub mod view;
 
+/// The gap between the cards of a list.
+pub(super) const CARD_GAP: f32 = 12.;
+
+/// Where a dragged card would be dropped.
+///
+/// The card follows the pointer ✓, so how far it has moved tells which place
+/// it is dropped in ✓: one card is this high ✓, so every card it has passed
+/// is one place ✓. The card can be dropped before the first one and after the
+/// last one ✓.
+///
+/// The place the pointer was in when the drag began is remembered ✓, so the
+/// card can be dropped where it was picked up ✓.
+pub(super) fn drag_target(
+    index: usize,
+    origin: &mut Option<(usize, f32)>,
+    position: f32,
+    height: f32,
+    count: usize,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    // The drag begins where the pointer was the first time ✓; the drag of
+    // another card begins over ✓.
+    let start = match origin {
+        Some((old_index, y)) if *old_index == index => *y,
+        _ => {
+            *origin = Some((index, position));
+            position
+        }
+    };
+    // One card is this high ✓: the card and the gap under it ✓.
+    let step = (height + CARD_GAP).max(1.0);
+    let moved = position - start;
+    let offset = (moved / step).round() as i32;
+    (index as i32 + offset).clamp(0, count as i32 - 1) as usize
+}
+
 /// The tabs of the page, in the order the traffic flows: a rule matches the
 /// traffic, the policy group picks the exits, the exit group holds the nodes.
 const TABS: [&str; 4] = ["路由规则", "策略组", "出口分组", "策略视图"];
@@ -84,4 +122,54 @@ fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
                     }
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drag_target;
+
+    #[test]
+    fn a_card_that_is_dragged_down_goes_down() {
+        let mut origin = None;
+        // The drag begins at the second card ✓.
+        let start = drag_target(1, &mut origin, 100.0, 80.0, 5);
+        assert_eq!(start, 1);
+        // One card down ✓ (the card is 80 high and the gap under it 12 ✓).
+        let target = drag_target(1, &mut origin, 100.0 + 92.0, 80.0, 5);
+        assert_eq!(target, 2);
+    }
+
+    #[test]
+    fn a_card_that_is_dragged_up_goes_up() {
+        let mut origin = None;
+        let start = drag_target(3, &mut origin, 100.0, 80.0, 5);
+        assert_eq!(start, 3);
+        // Two cards up ✓.
+        let target = drag_target(3, &mut origin, 100.0 - 184.0, 80.0, 5);
+        assert_eq!(target, 1);
+    }
+
+    #[test]
+    fn a_card_stays_in_the_list() {
+        let mut origin = None;
+        // Up beyond the first one ✓.
+        drag_target(1, &mut origin, 100.0, 80.0, 5);
+        let target = drag_target(1, &mut origin, 100.0 - 1000.0, 80.0, 5);
+        assert_eq!(target, 0);
+        // Down beyond the last one ✓.
+        let mut origin = None;
+        drag_target(3, &mut origin, 100.0, 80.0, 5);
+        let target = drag_target(3, &mut origin, 100.0 + 1000.0, 80.0, 5);
+        assert_eq!(target, 4);
+    }
+
+    #[test]
+    fn the_drag_of_another_card_begins_over() {
+        let mut origin = None;
+        drag_target(1, &mut origin, 100.0, 80.0, 5);
+        // Another card is dragged ✓, so the place the pointer began in is
+        // forgotten ✓.
+        let target = drag_target(2, &mut origin, 100.0 + 92.0, 80.0, 5);
+        assert_eq!(target, 2);
+    }
 }

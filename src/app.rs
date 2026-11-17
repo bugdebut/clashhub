@@ -2586,6 +2586,9 @@ impl App {
                         self.node_groups.groups = groups.clone();
                         self.node_groups.error = None;
                         self.sync_group_members(cx);
+                        // A new exit group joins the built-in group with the
+                        // exit groups ✓, so every policy group gets it ✓.
+                        self.add_to_default_group(&store, &group.id);
                         // The node groups become the proxy groups of the core,
                         // so the runtime configuration has to follow the change.
                         self.regenerate_runtime(cx);
@@ -3253,16 +3256,110 @@ impl App {
     /// The built-in group 漏网之鱼 is not stored; it is added when the list is
     /// shown and always comes last.
     pub fn load_policy_groups(&mut self) {
-        let Some(store) = &self.subscription_store else {
+        let Some(store) = self.subscription_store.clone() else {
             self.policy_groups.error = Some("订阅数据库不可用".to_string());
             return;
         };
-        match policy_groups::store::load(store) {
+        match policy_groups::store::load(&store) {
             Ok(groups) => {
                 self.policy_groups.groups = groups;
                 self.policy_groups.error = None;
+                self.ensure_default_group(&store);
             }
             Err(error) => self.policy_groups.error = Some(error),
+        }
+    }
+
+    /// Adds an exit group to the built-in group with the exit groups.
+    ///
+    /// The group holds the exit groups ✓, so a new one is in every policy
+    /// group ✓ right away ✓.
+    fn add_to_default_group(&mut self, store: &SubscriptionStore, exit_group_id: &str) {
+        let Some(index) = self
+            .policy_groups
+            .groups
+            .iter()
+            .position(policy_groups::is_default_group)
+        else {
+            return;
+        };
+        let member = policy_groups::PolicyMember::Group {
+            id: exit_group_id.to_string(),
+        };
+        if self.policy_groups.groups[index].members.contains(&member) {
+            return;
+        }
+        self.policy_groups.groups[index].members.push(member);
+        let group = self.policy_groups.groups[index].clone();
+        if let Err(error) = policy_groups::store::save(store, &group) {
+            self.policy_groups.error = Some(error);
+        }
+    }
+
+    /// Makes sure the built-in group with the exit groups is there.
+    ///
+    /// The group is the first one ✓ and holds the exit groups ✓. It is only
+    /// filled when it does not exist yet ✓, so what the user changed stays ✓.
+    fn ensure_default_group(&mut self, store: &SubscriptionStore) {
+        let exists = self
+            .policy_groups
+            .groups
+            .iter()
+            .any(policy_groups::is_default_group);
+        if !exists {
+            // The exit groups are read from the database ✓, because they may
+            // not be loaded yet ✓.
+            let exit_groups = node_groups::store::load(store).unwrap_or_default();
+            let members: Vec<policy_groups::PolicyMember> = exit_groups
+                .iter()
+                .map(|group| policy_groups::PolicyMember::Group {
+                    id: group.id.clone(),
+                })
+                .collect();
+            let mut group =
+                policy_groups::PolicyGroup::new(policy_groups::DEFAULT_GROUP_NAME.to_string());
+            group.id = policy_groups::DEFAULT_GROUP_ID.to_string();
+            group.members = members;
+            group.position = 0;
+            if let Err(error) = policy_groups::store::save(store, &group) {
+                self.policy_groups.error = Some(error);
+                return;
+            }
+            self.policy_groups.groups.insert(0, group);
+        }
+        // The built-in group is always the first one ✓.
+        let Some(index) = self
+            .policy_groups
+            .groups
+            .iter()
+            .position(policy_groups::is_default_group)
+        else {
+            return;
+        };
+        if index != 0 {
+            let group = self.policy_groups.groups.remove(index);
+            self.policy_groups.groups.insert(0, group);
+            for (position, group) in self.policy_groups.groups.iter_mut().enumerate() {
+                group.position = position as i64;
+            }
+        }
+        // Every other policy group holds the built-in group first ✓.
+        let mut changed = Vec::new();
+        for group in self.policy_groups.groups.iter_mut() {
+            if policy_groups::is_default_group(group) {
+                continue;
+            }
+            let members = policy_groups::with_default_member(group.members.clone());
+            if members != group.members {
+                group.members = members;
+                changed.push(group.clone());
+            }
+        }
+        for group in changed {
+            if let Err(error) = policy_groups::store::save(store, &group) {
+                self.policy_groups.error = Some(error);
+                return;
+            }
         }
     }
 
@@ -3334,6 +3431,10 @@ impl App {
         }
         let mut groups = self.policy_groups.groups.clone();
         let mut group = group;
+        // Every policy group holds the built-in group first ✓.
+        if !policy_groups::is_default_group(&group) {
+            group.members = policy_groups::with_default_member(group.members);
+        }
         match groups.iter().position(|existing| existing.id == group.id) {
             Some(index) => {
                 group.position = groups[index].position;
@@ -3364,6 +3465,16 @@ impl App {
             cx.notify();
             return;
         };
+        if self
+            .policy_groups
+            .groups
+            .iter()
+            .any(|group| group.id == id && policy_groups::is_default_group(group))
+        {
+            self.policy_groups.error = Some("「默认节点」是内置的，不能删除".to_string());
+            cx.notify();
+            return;
+        }
         if let Some(reason) = self.policy_group_in_use(id) {
             self.policy_groups.error = Some(reason);
             cx.notify();
@@ -3432,6 +3543,13 @@ impl App {
             return;
         };
         let mut groups = self.policy_groups.groups.clone();
+        // The built-in group is always the first one ✓, so it is not moved ✓.
+        if groups
+            .iter()
+            .any(|group| group.id == id && policy_groups::is_default_group(group))
+        {
+            return;
+        }
         if let Err(error) = policy_groups::move_group(&mut groups, id, target) {
             self.policy_groups.error = Some(error);
             cx.notify();

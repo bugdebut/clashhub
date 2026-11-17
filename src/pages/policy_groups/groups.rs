@@ -222,6 +222,8 @@ fn group_card(
     cx: &mut Context<App>,
 ) -> AnyElement {
     let expanded = group.enabled && app.policy_groups.expanded.contains(&group.id);
+    // How many groups there are ✓, so the card knows how far it can go ✓.
+    let count = app.policy_groups.groups.len();
     let edit_group = group.clone();
     let delete_id = group.id.clone();
     let toggle_id = group.id.clone();
@@ -258,6 +260,8 @@ fn group_card(
         cx,
     );
 
+    // The built-in group is always the first one ✓, so it is not dragged ✓.
+    let built_in = policy_groups::is_default_group(group);
     let card = div()
         .id(SharedString::from(format!(
             "policy-group-card-{}",
@@ -269,33 +273,44 @@ fn group_card(
         .p_4()
         .rounded(cx.theme().radius)
         .border_1()
-        .border_color(if app.policy_groups.drag_target == Some(index) {
-            cx.theme().primary
-        } else {
-            cx.theme().border
-        })
-        .bg(cx.theme().background)
-        .on_drag(
-            PolicyDrag {
-                id: drag_id.clone(),
-            },
-            move |_drag, _offset, _window, cx| {
-                cx.new(|_| GroupDragPreview {
-                    name: drag_name.clone(),
-                    icon: drag_icon.clone(),
-                    kind: drag_kind.clone(),
-                    picked: drag_picked.clone(),
-                    count: Some(drag_count),
-                })
+        .border_color(
+            if app.policy_groups.drag_target == Some(index) && !built_in {
+                cx.theme().primary
+            } else {
+                cx.theme().border
             },
         )
+        .bg(cx.theme().background)
+        .when(!built_in, |this| {
+            this.on_drag(
+                PolicyDrag {
+                    id: drag_id.clone(),
+                },
+                move |_drag, _offset, _window, cx| {
+                    cx.new(|_| GroupDragPreview {
+                        name: drag_name.clone(),
+                        icon: drag_icon.clone(),
+                        kind: drag_kind.clone(),
+                        picked: drag_picked.clone(),
+                        count: Some(drag_count),
+                    })
+                },
+            )
+        })
         .on_drag_move(move |event: &DragMoveEvent<PolicyDrag>, window, cx| {
-            let bounds = event.bounds;
             let position = event.event.position;
-            let above = position.y < bounds.origin.y + bounds.size.height / 2.0;
-            let target = if above { index } else { index + 1 };
+            let height = event.bounds.size.height;
             if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, _| app.policy_groups.drag_target = Some(target));
+                app.update(cx, |app, _| {
+                    let target = super::drag_target(
+                        index,
+                        &mut app.policy_groups.drag_origin,
+                        position.y.as_f32(),
+                        height.as_f32(),
+                        count,
+                    );
+                    app.policy_groups.drag_target = Some(target);
+                });
             }
         })
         .on_drop(move |drag: &PolicyDrag, window, cx| {
@@ -307,6 +322,7 @@ fn group_card(
                         app.move_policy_group(&drag.id, target, cx);
                     }
                     app.policy_groups.drag_target = None;
+                    app.policy_groups.drag_origin = None;
                 });
             }
         })
@@ -336,14 +352,18 @@ fn group_card(
                 }),
             )
             .item(PopupMenuItem::separator())
-            .item(PopupMenuItem::new("删除策略").on_click({
-                let delete_id = delete_id.clone();
-                move |_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| app.delete_policy_group(&delete_id, cx));
+            // The built-in group is in every policy group ✓, so it cannot be
+            // deleted ✓.
+            .when(!built_in, |this| {
+                this.item(PopupMenuItem::new("删除策略").on_click({
+                    let delete_id = delete_id.clone();
+                    move |_, window, cx| {
+                        if let Some(app) = app_entity(window, &*cx) {
+                            app.update(cx, |app, cx| app.delete_policy_group(&delete_id, cx));
+                        }
                     }
-                }
-            }))
+                }))
+            })
         })
         .child(
             div().flex().items_center().justify_between().gap_2().child(
@@ -377,10 +397,15 @@ fn group_card(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(group.summary(
-                    picked.iter().filter(|(kind, _)| kind == KIND_EXIT).count(),
-                    picked.iter().filter(|(kind, _)| kind == KIND_NODE).count(),
-                )),
+                .child(if built_in {
+                    // The built-in group is in every policy group ✓.
+                    "每个策略都有它：先挑这里的出口分组，再挑自己的。".to_string()
+                } else {
+                    group.summary(
+                        picked.iter().filter(|(kind, _)| kind == KIND_EXIT).count(),
+                        picked.iter().filter(|(kind, _)| kind == KIND_NODE).count(),
+                    )
+                }),
         )
         .when(expanded, |this| {
             this.child(member_names(app, group, window, cx))
@@ -715,7 +740,8 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
     let name = target.name.clone();
     let kind = target.kind;
     let params = target.params.clone();
-    let members = target.members.clone();
+    // Every policy group holds the built-in group first ✓.
+    let members = policy_groups::with_default_member(target.members.clone());
     let icon = target.icon.clone();
 
     // The picker offers the node groups and the nodes that exist right now.
@@ -775,6 +801,10 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                     .flex()
                     .flex_col()
                     .gap_4()
+                    // The dialog is taller than the window on a small screen ✓,
+                    // so the members can be reached by scrolling ✓.
+                    .max_h(px(560.))
+                    .overflow_y_scrollbar()
                     .child(
                         Form::new()
                             .label_layout(Axis::Horizontal)
@@ -957,6 +987,9 @@ fn read_candidates(window: &mut Window, cx: &mut gpui_kit::App) -> Candidates {
         .map(|group| (group.id.clone(), group.name.clone()))
         .collect();
     groups.push((FALLBACK_EXIT_ID.to_string(), FALLBACK_EXIT_NAME.to_string()));
+    // The built-in group is in every policy group ✓, so it is not offered as
+    // a member ✓.
+    groups.retain(|(id, _)| id != policy_groups::DEFAULT_GROUP_ID);
     Candidates {
         groups,
         nodes: app
@@ -1069,17 +1102,25 @@ fn picked_members(state: &Entity<PolicyEditorState>, cx: &mut gpui_kit::App) -> 
         .enumerate()
         .map(|(index, member)| {
             let label_member = member.clone();
-            let remove = {
+            // The built-in group is in every policy group ✓, so it cannot be
+            // removed ✓.
+            // The built-in group is in every policy group ✓, so it cannot be
+            // removed ✓.
+            let remove = if index == 0 {
+                None
+            } else {
                 let state = state.clone();
-                Button::new(SharedString::from(format!("policy-group-remove-{index}")))
-                    .ghost()
-                    .small()
-                    .label("移除")
-                    .on_click(move |_, _, cx| {
-                        state.update(cx, |state, _| {
-                            state.members.retain(|picked| picked != &label_member);
-                        });
-                    })
+                Some(
+                    Button::new(SharedString::from(format!("policy-group-remove-{index}")))
+                        .ghost()
+                        .small()
+                        .label("移除")
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, _| {
+                                state.members.retain(|picked| picked != &label_member);
+                            });
+                        }),
+                )
             };
             let label = state.read(cx).member_label(member);
             div()
@@ -1093,7 +1134,7 @@ fn picked_members(state: &Entity<PolicyEditorState>, cx: &mut gpui_kit::App) -> 
                 .border_1()
                 .border_color(cx.theme().border)
                 .child(div().text_sm().truncate().child(label))
-                .child(remove)
+                .when_some(remove, |this, remove| this.child(remove))
                 .into_any_element()
         })
         .collect()
