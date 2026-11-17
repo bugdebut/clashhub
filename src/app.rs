@@ -787,9 +787,11 @@ impl App {
             let state = cx.default_global::<unlock_check::UnlockCheckState>();
             state.through_core = proxy.is_some();
         }
+        // How many services are asked at the same time ✓; one is a queue ✓.
+        let concurrency = ApplicationSettings::test_concurrency(cx);
         let (tx, rx) = channel::<unlock_check::Message>();
         std::thread::spawn(move || {
-            unlock_check::run(targets, proxy.as_deref(), tx);
+            unlock_check::run(targets, proxy.as_deref(), concurrency, tx);
         });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
@@ -887,12 +889,14 @@ impl App {
             let state = cx.default_global::<exit_check::ExitCheckState>();
             state.through_core = proxy.is_some();
         }
+        // How many sites are asked at the same time ✓; one is a queue ✓.
+        let concurrency = ApplicationSettings::test_concurrency(cx);
         let (tx, rx) = channel::<exit_check::Message>();
         std::thread::spawn(move || {
             // The end of the check is said too, so the program knows that the
             // check is over and not that it died.
             let done = tx.clone();
-            exit_check::run(&targets, proxy.as_deref(), tx);
+            exit_check::run(&targets, proxy.as_deref(), concurrency, tx);
             let _ = done.send(exit_check::Message::Done);
         });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {

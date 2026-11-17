@@ -19,9 +19,6 @@ use gpui_kit::Global;
 /// How long one request may take.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many sites are asked at the same time.
-pub const CONCURRENCY: usize = 4;
-
 /// One site the check asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -598,8 +595,11 @@ impl Global for ExitCheckState {}
 /// mixed port of the core ✓); without one they go out directly ✓, which
 /// measures the machine itself and not the rules of the core.
 ///
+/// `concurrency` is how many sites are asked at the same time ✓; one is a
+/// queue ✓.
+///
 /// This blocks, so it belongs on a thread of its own.
-pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
+pub fn run(targets: &[Target], proxy: Option<&str>, concurrency: usize, tx: Sender<Message>) {
     let client = match client(proxy) {
         Ok(client) => client,
         Err(_) => {
@@ -621,7 +621,7 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
     };
 
     let next = AtomicUsize::new(0);
-    let workers = CONCURRENCY.min(targets.len()).max(1);
+    let workers = concurrency.min(targets.len()).max(1);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {

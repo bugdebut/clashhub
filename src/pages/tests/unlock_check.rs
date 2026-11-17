@@ -195,6 +195,7 @@ pub fn render(window: &mut Window, cx: &mut Context<App>) -> impl IntoElement {
             table_state.clone(),
             picker.read(cx).combobox.clone(),
             controls.clone(),
+            cx,
         ))
         .child(table(table_state, cx))
 }
@@ -312,6 +313,7 @@ fn toolbar(
     table_state: Entity<TableState<ServiceDelegate>>,
     categories: Entity<ComboboxState<SearchableVec<CategoryOption>>>,
     controls: Entity<TableControls<ServiceDelegate>>,
+    cx: &mut Context<App>,
 ) -> Div {
     let all = Button::new("unlock-check-all")
         .label("检测全部")
@@ -357,7 +359,15 @@ fn toolbar(
         .items_center()
         .justify_between()
         .gap_2()
-        .child(div().flex().items_center().gap_2().child(all).child(chosen))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(all)
+                .child(chosen)
+                .child(super::concurrency_button(cx)),
+        )
         .child(
             div()
                 .flex()

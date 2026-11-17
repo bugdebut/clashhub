@@ -5,11 +5,14 @@
 //! core send the traffic out through one address or through several.
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::app::App;
+use crate::features::application_config::ApplicationSettings;
 use crate::pages::settings::app_entity;
 
 mod exit_check;
@@ -110,6 +113,43 @@ fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
                     }
                 }),
         )
+}
+
+/// The choices of how many are asked at the same time.
+///
+/// One is a queue: the next one is asked only after the last one is answered.
+const CONCURRENCY_CHOICES: [usize; 5] = [1, 2, 4, 8, 16];
+
+/// The button that says how many are asked at the same time.
+///
+/// Both tests use it ✓, and the number is the same for both ✓.
+pub(super) fn concurrency_button(cx: &mut Context<App>) -> impl IntoElement {
+    let concurrency = ApplicationSettings::test_concurrency(cx);
+    let label = if concurrency == 1 {
+        "排队".to_string()
+    } else {
+        format!("并发 {concurrency}")
+    };
+    Button::new("tests-concurrency")
+        .label(label)
+        .accessibility_label("同时问几个站点")
+        .tooltip("同时问几个站点；排队就是一个一个来。")
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for choice in CONCURRENCY_CHOICES {
+                let text = if choice == 1 {
+                    "排队（一个一个来）".to_string()
+                } else {
+                    format!("{choice} 个")
+                };
+                menu = menu.item(PopupMenuItem::new(text).on_click(move |_, _, cx| {
+                    if let Err(error) = ApplicationSettings::set_test_concurrency(cx, choice) {
+                        crate::features::logging::error("tests", &error);
+                    }
+                }));
+            }
+            menu
+        })
 }
 
 /// The test that is shown.

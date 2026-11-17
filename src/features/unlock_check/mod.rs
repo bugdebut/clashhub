@@ -25,9 +25,6 @@ pub use services::SERVICES;
 /// How long one request may take.
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many services are asked at the same time.
-pub const CONCURRENCY: usize = 8;
-
 /// The countries Netflix is tried in, after the ones the other services see.
 const NETFLIX_TRY: &str = "JP SG HK TW KR GB DE FR CA AU IN BR MX ES IT NL TR TH MY ID PH VN AE SA IL PL SE NO DK FI CH AT BE IE PT AR CL CO NZ ZA EG UA RO CZ HU GR";
 
@@ -428,8 +425,16 @@ fn has(list: &str, country: &str) -> bool {
 /// The requests go through the given proxy (`http://127.0.0.1:7890` for the
 /// mixed port of the core ✓); without one they go out directly ✓.
 ///
+/// `concurrency` is how many services are asked at the same time ✓; one is a
+/// queue ✓.
+///
 /// This blocks, so it belongs on a thread of its own.
-pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Message>) {
+pub fn run(
+    targets: Vec<&'static Service>,
+    proxy: Option<&str>,
+    concurrency: usize,
+    tx: Sender<Message>,
+) {
     let client = match client(proxy) {
         Ok(client) => client,
         Err(_) => {
@@ -460,7 +465,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     let mut countries: Vec<String> = Vec::new();
     let mut answers: Vec<(&'static Service, Answer)> = Vec::new();
     let client = Arc::new(client);
-    for (service, answer) in ask(client.clone(), proxy, &traces) {
+    for (service, answer) in ask(client.clone(), proxy, concurrency, &traces) {
         if let Some(country) = &answer.cc {
             countries.push(country.clone());
         }
@@ -473,7 +478,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     }
 
     // The rest is asked and the answers go out as they come in.
-    for (service, answer) in ask(client.clone(), proxy, &others) {
+    for (service, answer) in ask(client.clone(), proxy, concurrency, &others) {
         let verdict = judge(service, &answer, guess.as_deref());
         let _ = tx.send(Message::Verdict(verdict));
     }
@@ -487,11 +492,12 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
 fn ask(
     client: Arc<reqwest::blocking::Client>,
     proxy: Option<&str>,
+    concurrency: usize,
     services: &[&'static Service],
 ) -> Receiver<(&'static Service, Answer)> {
     let (tx, rx) = channel();
     let next = Arc::new(AtomicUsize::new(0));
-    let workers = CONCURRENCY.min(services.len()).max(1);
+    let workers = concurrency.min(services.len()).max(1);
     for _ in 0..workers {
         let next = next.clone();
         let tx = tx.clone();

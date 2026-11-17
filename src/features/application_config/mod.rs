@@ -101,6 +101,24 @@ impl ApplicationSettings {
         Ok(())
     }
 
+    /// How many sites the tests ask at the same time.
+    ///
+    /// One is a queue: the next site is asked only after the last one is
+    /// answered. The value is clamped into the range the program accepts, so
+    /// a hand-edited configuration cannot keep the program from starting.
+    pub fn test_concurrency(cx: &App) -> usize {
+        clamp_test_concurrency(Self::number_value(cx, "test-concurrency"))
+    }
+
+    /// Saves how many sites the tests ask at the same time.
+    ///
+    /// Values outside 1–16 are refused.
+    pub fn set_test_concurrency(cx: &mut App, concurrency: usize) -> Result<(), String> {
+        let concurrency = normalize_test_concurrency(concurrency)?;
+        Self::set_value(cx, "test-concurrency", Value::from(concurrency));
+        Ok(())
+    }
+
     /// The key of the sort order the node list uses.
     ///
     /// The configuration can be edited by hand, so a value that is not text
@@ -610,6 +628,31 @@ pub fn normalize_speed_test_url(url: &str) -> Result<String, String> {
     }
 }
 
+/// The smallest number of sites the tests ask at the same time.
+pub const MIN_TEST_CONCURRENCY: usize = 1;
+
+/// The biggest number of sites the tests ask at the same time.
+pub const MAX_TEST_CONCURRENCY: usize = 16;
+
+/// Checks the number of sites the tests ask at the same time.
+pub fn normalize_test_concurrency(concurrency: usize) -> Result<usize, String> {
+    if !(MIN_TEST_CONCURRENCY..=MAX_TEST_CONCURRENCY).contains(&concurrency) {
+        return Err(format!(
+            "并发数要在 {MIN_TEST_CONCURRENCY} 到 {MAX_TEST_CONCURRENCY} 之间"
+        ));
+    }
+    Ok(concurrency)
+}
+
+/// Puts the number of sites the tests ask at the same time into the range
+/// the program accepts.
+pub fn clamp_test_concurrency(value: f64) -> usize {
+    if !value.is_finite() {
+        return MIN_TEST_CONCURRENCY;
+    }
+    (value.round() as i64).clamp(MIN_TEST_CONCURRENCY as i64, MAX_TEST_CONCURRENCY as i64) as usize
+}
+
 pub fn normalize_speed_test_timeout(timeout_ms: u64) -> Result<u64, String> {
     if SPEED_TEST_TIMEOUT_RANGE.contains(&timeout_ms) {
         Ok(timeout_ms)
@@ -919,6 +962,36 @@ mod tests {
         assert_eq!(
             settings.text_value_or("node-sort", DEFAULT_NODE_SORT),
             DEFAULT_NODE_SORT
+        );
+    }
+
+    #[test]
+    fn the_test_concurrency_is_limited_to_one_to_sixteen() {
+        assert_eq!(normalize_test_concurrency(1), Ok(1));
+        assert_eq!(normalize_test_concurrency(4), Ok(4));
+        assert_eq!(normalize_test_concurrency(16), Ok(16));
+        assert!(
+            normalize_test_concurrency(0).is_err(),
+            "zero would ask nobody"
+        );
+        assert!(normalize_test_concurrency(17).is_err());
+    }
+
+    #[test]
+    fn a_stored_concurrency_is_clamped_into_the_range() {
+        assert_eq!(clamp_test_concurrency(4.0), 4);
+        assert_eq!(clamp_test_concurrency(0.0), 1);
+        assert_eq!(clamp_test_concurrency(99.0), 16);
+        assert_eq!(clamp_test_concurrency(f64::NAN), 1);
+    }
+
+    #[test]
+    fn the_tests_ask_four_at_the_same_time_by_default() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(
+            settings.value("test-concurrency"),
+            &Value::from(4),
+            "the default is in the configuration that ships with the program"
         );
     }
 
