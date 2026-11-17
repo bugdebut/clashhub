@@ -767,9 +767,13 @@ impl App {
             }
             state.running = true;
             state.error = None;
-            // The sites that are asked now: the page shows that they are on
-            // their way, even when they have an answer from last time.
-            state.pending = targets.iter().map(|target| target.id.to_string()).collect();
+            // The services that are asked now: the page shows that they are on
+            // their way.
+            let ids: Vec<String> = targets.iter().map(|target| target.id.to_string()).collect();
+            state.pending = ids.clone();
+            // The verdicts of last time are gone ✓: they are not true any more
+            // ✓, so only the name and the group of the service stay ✓.
+            state.clear(&ids);
         }
         cx.notify();
         // The proxy port is read from the runtime configuration: that is the
@@ -860,12 +864,16 @@ impl App {
             }
             state.running = true;
             state.error = None;
-            // The services that are asked now: the page shows that they are on
-            // their way, even when they have a verdict from last time.
-            state.pending = targets
+            // The sites that are asked now: the page shows that they are on
+            // their way.
+            let names: Vec<String> = targets
                 .iter()
                 .map(|target| target.name.to_string())
                 .collect();
+            state.pending = names.clone();
+            // The answers of last time are gone ✓: they are not true any more
+            // ✓, so only the name and the group of the site stay ✓.
+            state.report.clear(&names);
         }
         cx.notify();
         // The proxy port is read from the runtime configuration: that is the

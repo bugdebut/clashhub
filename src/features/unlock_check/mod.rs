@@ -259,6 +259,18 @@ pub struct UnlockCheckState {
     pub through_core: bool,
 }
 
+impl UnlockCheckState {
+    /// Forgets the verdicts of the given services.
+    ///
+    /// The services are asked again ✓, so the verdicts of last time are not
+    /// true any more ✓ and are gone ✓; the name and the group of the service
+    /// stay ✓.
+    pub fn clear(&mut self, ids: &[String]) {
+        self.verdicts
+            .retain(|verdict| !ids.iter().any(|id| id == &verdict.id));
+    }
+}
+
 impl Global for UnlockCheckState {}
 
 /// What the check sends back to the program.

@@ -513,6 +513,15 @@ impl Report {
             .count()
     }
 
+    /// Forgets the answers of the given sites.
+    ///
+    /// The sites are asked again ✓, so the answers of last time are not true
+    /// any more ✓ and are gone ✓; the name and the group of the site stay ✓.
+    pub fn clear(&mut self, names: &[String]) {
+        self.probes
+            .retain(|probe| !names.iter().any(|name| name == &probe.name));
+    }
+
     /// How many sites did not answer.
     pub fn fail_count(&self) -> usize {
         self.probes.len() - self.ok_count()

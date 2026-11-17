@@ -31,8 +31,10 @@ pub const UNLOCK_CHECK_TAB: usize = 1;
 pub(super) fn centered(content: AnyElement) -> AnyElement {
     div()
         .w_full()
+        .h_full()
         .flex()
         .justify_center()
+        .items_center()
         .child(content)
         .into_any_element()
 }
