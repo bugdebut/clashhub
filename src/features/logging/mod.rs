@@ -223,15 +223,10 @@ pub fn init(cx: &mut App) {
 /// it ✓.
 ///
 /// The service that runs the core as root ✓ uses this ✓: it has no program
-/// around it ✓, so it opens the log itself ✓.
-pub fn init_core_writer() {
-    let directory = match log_directory() {
-        Ok(directory) => directory,
-        Err(error) => {
-            eprintln!("无法确定日志目录，内核的输出没有地方写：{error}");
-            return;
-        }
-    };
+/// around it ✓, so it opens the log itself ✓. The directory is handed to it ✓
+/// because the home directory of root ✗ is not the one of the user ✓.
+pub fn init_core_writer(data_dir: &std::path::Path) {
+    let directory = data_dir.join("logs");
     match writer::LogWriter::open(&directory, core_manager::CORE_LOG_NAME, Default::default()) {
         Ok(writer) => {
             let _ = CORE_WRITER.set(Mutex::new(Some(writer)));

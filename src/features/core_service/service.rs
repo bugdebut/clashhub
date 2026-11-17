@@ -140,7 +140,7 @@ fn start_core(data_dir: &Path) -> Result<(), String> {
     let (executable, config, pid_path, log_path) = paths(data_dir);
     // The output of the core goes into the core's log ✓, like it does when the
     // program starts the core itself ✓.
-    crate::features::logging::init_core_writer();
+    crate::features::logging::init_core_writer(data_dir);
     core_manager::process::start_managed(&executable, data_dir, &config, &pid_path, &log_path)
         .map(|_| ())
 }

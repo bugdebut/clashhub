@@ -45,10 +45,13 @@ pub fn needs_root(settings: &serde_yaml::Value) -> bool {
 
 /// Whether the service is there ✓.
 ///
-/// The socket only exists while the service runs ✓, so its presence says the
-/// service is up ✓.
+/// The socket file can be left behind ✓ when the service is killed ✓, so its
+/// presence says nothing ✓: the service is only there when it answers ✓.
 pub fn is_running(data_dir: &Path) -> bool {
-    socket_path(data_dir).exists()
+    use std::os::unix::net::UnixStream;
+    // A socket that nobody listens on refuses the connection ✓, so the answer
+    // says whether the service is really there ✓.
+    UnixStream::connect(socket_path(data_dir)).is_ok()
 }
 
 /// Asks the service to do something ✓.
@@ -122,9 +125,11 @@ pub fn install(_data_dir: &Path) -> Result<(), String> {
 fn install_script(temporary: &Path, installed: &Path) -> String {
     format!(
         "cp {temporary} {installed} && chown root:wheel {installed} && chmod 644 {installed} && \
-         (launchctl bootstrap system {installed} || launchctl load -w {installed})",
+         (launchctl bootout system {label} 2>/dev/null || true) && \
+         launchctl bootstrap system {installed}",
         temporary = shell_quote(temporary),
         installed = shell_quote(installed),
+        label = SERVICE_LABEL,
     )
 }
 
@@ -143,7 +148,10 @@ fn apple_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{apple_quote, install_script, needs_root, shell_quote, SERVICE_LABEL, SOCKET_NAME};
+    use super::{
+        apple_quote, install_script, is_running, needs_root, shell_quote, socket_path,
+        SERVICE_LABEL, SOCKET_NAME,
+    };
     use std::path::Path;
 
     #[test]
@@ -174,6 +182,20 @@ mod tests {
     }
 
     #[test]
+    fn a_socket_that_nobody_listens_on_does_not_count_as_the_service() {
+        // A socket that was left behind ✓ (the service was killed ✓) says
+        // nothing ✓, so the program installs the service again ✓.
+        let directory =
+            std::env::temp_dir().join(format!("yanet-clash-service-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let socket = socket_path(&directory);
+        std::fs::write(&socket, b"").unwrap();
+        assert!(!is_running(&directory));
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn the_install_command_names_both_paths() {
         let script = install_script(
             Path::new("/tmp/com.yanet.clash.core.plist"),
@@ -183,6 +205,9 @@ mod tests {
         assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
         assert!(script.contains("launchctl bootstrap system"));
         assert!(script.contains("chown root:wheel"));
+        // A service that is already there is put out of the way first ✓, so
+        // the install works again ✓.
+        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
     }
 
     #[test]
