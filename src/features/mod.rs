@@ -11,6 +11,7 @@ pub mod core_stats;
 pub mod core_ws;
 pub mod exit_check;
 pub mod flags;
+pub mod handshake;
 pub mod icons;
 pub mod logging;
 pub mod mihomo_config;

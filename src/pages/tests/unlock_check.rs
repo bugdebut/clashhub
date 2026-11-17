@@ -496,7 +496,8 @@ impl ServiceDelegate {
                 .map(|verdict| verdict.how.name().to_string())
                 .unwrap_or_default(),
             "elapsed" => verdict
-                .map(|verdict| format!("{}ms", verdict.elapsed.as_millis()))
+                .and_then(|verdict| verdict.handshake)
+                .map(|time| format!("{}ms", time.as_millis()))
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -612,7 +613,13 @@ fn compare(rows: &[Row], key: &str, left: usize, right: usize) -> Ordering {
         "status" => status_of(left).order().cmp(&status_of(right).order()),
         "country" => country_of(left).cmp(&country_of(right)),
         "how" => how_of(left).cmp(&how_of(right)),
-        "elapsed" => elapsed_of(left).cmp(&elapsed_of(right)),
+        // The rows without a time come last ✓.
+        "elapsed" => match (elapsed_of(left), elapsed_of(right)) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
         _ => Ordering::Equal,
     }
 }
@@ -643,12 +650,10 @@ fn how_of(row: &Row) -> String {
 
 /// The time the column shows, for the order of the rows.
 ///
-/// It is the time until the first byte of the answer came ✓.
-fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.verdict
-        .as_ref()
-        .map(|verdict| verdict.elapsed)
-        .unwrap_or_default()
+/// It is the time the connection to the service took ✓; the rows without a
+/// time come last ✓.
+fn elapsed_of(row: &Row) -> Option<std::time::Duration> {
+    row.verdict.as_ref().and_then(|verdict| verdict.handshake)
 }
 
 impl TableDelegate for ServiceDelegate {
@@ -768,7 +773,10 @@ impl TableDelegate for ServiceDelegate {
                 match self.rows[row].verdict.as_ref() {
                     Some(verdict) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .text_color(super::delay_color(
+                            verdict.handshake.unwrap_or_default(),
+                            cx,
+                        ))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -776,7 +784,10 @@ impl TableDelegate for ServiceDelegate {
                     }
                     Some(verdict) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(verdict.elapsed, cx))
+                        .text_color(super::delay_color(
+                            verdict.handshake.unwrap_or_default(),
+                            cx,
+                        ))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),

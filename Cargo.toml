@@ -14,6 +14,11 @@ gpui-kit = "0.9.1"
 log = "0.4"
 gpui-component = { version = "0.9.1", features = ["tree-sitter-yaml"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# The TLS handshake is measured on its own, so the delay of a route can be
+# shown the way other clients show it (ADR 0032). Both crates are already in
+# the tree through reqwest's rustls-tls feature, so no new crate is pulled in.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"

@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::Global;
 
@@ -471,12 +471,11 @@ pub struct Probe {
     pub colo: Option<String>,
     /// Why the site did not answer, when it did not.
     pub reason: Option<String>,
-    /// How long the first byte of the answer took.
+    /// How long the connection to the site took.
     ///
-    /// This is the time the request was sent and the answer began to come
-    /// back ✓: the tunnel ✓, the handshake ✓ and the site beginning to
-    /// answer ✓ are in it ✓, but the rest of the answer is not ✓.
-    pub elapsed: Duration,
+    /// This is the delay of the route ✓: the tunnel ✓ and the handshake with
+    /// the site ✓ are in it ✓, and the answer of the site is not ✓.
+    pub handshake: Option<Duration>,
 }
 
 impl Probe {
@@ -614,7 +613,7 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                     loc: None,
                     colo: None,
                     reason: Some("请求无法发出".to_string()),
-                    elapsed: Duration::ZERO,
+                    handshake: None,
                 }));
             }
             return;
@@ -630,7 +629,7 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                 let Some(target) = targets.get(index) else {
                     break;
                 };
-                let probe = probe(&client, target);
+                let probe = probe(&client, proxy, target);
                 let _ = tx.send(Message::Probe(probe));
             });
         }
@@ -655,8 +654,7 @@ fn client(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
 }
 
 /// Asks one site which address it sees.
-fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
-    let started = Instant::now();
+fn probe(client: &reqwest::blocking::Client, proxy: Option<&str>, target: &Target) -> Probe {
     let url = target.url();
     let mut probe = Probe {
         name: target.name.to_string(),
@@ -666,17 +664,15 @@ fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
         loc: None,
         colo: None,
         reason: None,
-        elapsed: Duration::ZERO,
+        handshake: None,
     };
     // The answer begins when the head of it comes ✓, so the time is read
     // there ✓: what the site says afterwards is not part of it ✓.
     match client.get(&url).send() {
         Err(error) => {
-            probe.elapsed = started.elapsed();
             probe.reason = Some(reason_of(&error));
         }
         Ok(response) => {
-            probe.elapsed = started.elapsed();
             let code = response.status().as_u16();
             let success = response.status().is_success();
             let body = response.text().unwrap_or_default();
@@ -694,6 +690,9 @@ fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
             }
         }
     }
+    // The delay of the route is measured on its own ✓, so the table can say
+    // how far the route is ✓.
+    probe.handshake = crate::features::handshake::connection_time(proxy, &url);
     probe
 }
 
@@ -809,7 +808,7 @@ mod tests {
             loc: Some("HK".to_string()),
             colo: Some("HKG".to_string()),
             reason: None,
-            elapsed: std::time::Duration::ZERO,
+            handshake: None,
         });
         report.put(super::Probe {
             name: "b".to_string(),
@@ -819,7 +818,7 @@ mod tests {
             loc: Some("HK".to_string()),
             colo: Some("HKG".to_string()),
             reason: None,
-            elapsed: std::time::Duration::ZERO,
+            handshake: None,
         });
         report.put(super::Probe {
             name: "c".to_string(),
@@ -829,7 +828,7 @@ mod tests {
             loc: None,
             colo: None,
             reason: Some("请求超时".to_string()),
-            elapsed: std::time::Duration::ZERO,
+            handshake: None,
         });
         assert_eq!(report.ok_count(), 2);
         assert_eq!(report.fail_count(), 1);
@@ -849,7 +848,7 @@ mod tests {
                 loc: None,
                 colo: None,
                 reason: None,
-                elapsed: std::time::Duration::ZERO,
+                handshake: None,
             });
         }
         assert_eq!(report.probes.len(), 1);
@@ -867,7 +866,7 @@ mod tests {
                 loc: None,
                 colo: None,
                 reason: None,
-                elapsed: std::time::Duration::ZERO,
+                handshake: None,
             });
         }
         assert_eq!(report.exits().len(), 2);

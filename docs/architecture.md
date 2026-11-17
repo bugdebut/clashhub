@@ -31,6 +31,7 @@ main.rs
          ├── mihomo_controller/           Reads controller address/secret from runtime.yaml; talks HTTP over the local socket first (ADR 0020); node list via GET /providers/proxies; per-node speed test via /proxies/{name}/delay and group test via /providers/proxies/{name}/healthcheck (WHATWG encodeURIComponent rules, ADR 0015; 503/400 mapped to readable reasons, ADR 0017)
          ├── network_interfaces/          The network interfaces of the computer, read from the system, for the settings that pick the outgoing interface
          ├── exit_check/                 The exit check: the sites that are asked which address they see, the requests through the proxy port of the core, and the summary of the answers (ADR 0029)
+         ├── handshake/                  The time the connection to a site takes: the tunnel through the proxy and the TLS handshake with the site, measured with rustls the way other clients measure their delay (ADR 0032)
          ├── flags/                      The flags of the countries, drawn from the SVG of the rs-grid-icons crate and kept once drawn (ADR 0030)
          ├── unlock_check/               The unlock check: the services that are asked whether they are available here, how each one is asked, and how the answer is judged (ADR 0031)
          ├── node_latency/                The latency result shown on the node page (measurement is done by the core)

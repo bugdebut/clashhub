@@ -20,6 +20,7 @@
 | GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.9.1），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
+| rustls 与 rustls-native-certs | 已采用（直接依赖，与 reqwest 共用同一实例） | `rustls 0.23`（ring 提供者，默认特性关闭）、`rustls-native-certs 0.8`；版本随 reqwest 的 rustls-tls 特性走 | 自己量线路的往返时间：连上代理、和站点做完 TLS 握手（ADR 0032） | 仅 `src/features/handshake/`；其余模块不得直接用 rustls | https://docs.rs/rustls/、https://docs.rs/rustls-native-certs/ |
 | serde / serde_json | 已采用 | 精确版本见 `Cargo.toml` | GitHub Release API JSON 解析 | `src/features/core_manager/`、`src/domain/` | https://serde.rs/ |
 | flate2 | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo `.gz` 包 | `src/features/core_manager/` | https://docs.rs/flate2/ |
 | zip | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo Windows `.zip` 包 | `src/features/core_manager/` | https://docs.rs/zip/ |
@@ -117,6 +118,36 @@
 - **风险与约束：** 增加编译时间与二进制体积（未测量具体数值，后续若作为性能指标需补充基线）；tree-sitter 语法版本随 gpui-component 升级一起核对。
 - **升级策略：** 随 gpui-component 升级，检查 `tree-sitter` 主版本变化与 YAML 高亮是否仍正常。
 - **回退策略：** 从 `Cargo.toml` 移除 `gpui-component` 依赖，并把编辑器替换回只读文本视图（运行时配置查看器已有的降级形式）。
+
+### rustls 与 rustls-native-certs
+
+- **状态：** 已采用（见 `docs/decisions/0032-handshake-delay-with-rustls.md`）。
+- **用途：** 测试页自己量线路的往返时间：连上代理、开隧道、和站点做完一次完整的 TLS 握手，量到
+  握手结束；这样数字和别的客户端（clash-verge）的延迟是同一个口径。
+- **版本策略：** `rustls = { version = "0.23", default-features = false, features = ["ring",
+  "std", "tls12"] }`、`rustls-native-certs = "0.8"`；两者都已在依赖树里（reqwest 的
+  `rustls-tls` 特性拉入），只是变成直接依赖，没有新增 crate；升级随 reqwest 一起。
+- **使用范围：** 仅 `src/features/handshake/`；对外只有 `connection_time(proxy, url)` 一个接
+  口，rustls 的类型不出模块。
+- **禁止范围：** 页面和其他功能模块不得直接依赖 rustls；不得用它做别的 TLS 用途（下载、订阅
+  仍走 reqwest）。
+- **选择理由：** 口径要与 clash-verge 一致（TLS 握手时间），并且能和节点页的延迟横向比较；不用
+  rustls 就只能量到响应头（首字节），那是站点快慢而不是线路快慢。
+- **替代方案：** 只发 TLS ClientHello 等第一个字节（不用 rustls，数字偏小，与参照实现不一致）；
+  继续用 reqwest 量首字节（正是要换掉的）；用内核的 `/proxies/{name}/delay`（按节点测，站点
+  走的出口可能不同）。
+- **官方文档：** https://docs.rs/rustls/、https://docs.rs/rustls-native-certs/
+- **依赖入口：** `Cargo.toml` 的 `rustls` 与 `rustls-native-certs`。
+- **验证命令：** `cargo test features::handshake`、`cargo check --all-targets`、`cargo clippy
+  --all-targets --all-features -- -D warnings`、`cargo test`；运行应用看测试页的「耗时」。
+- **风险与约束：** 证书用系统证书库，某个站点的证书不在库里时握手失败，那一格留空；TLS 握手比
+  发一个请求慢，一次检测要多开一次连接；rustls 0.23 与 ring 的许可证为 Apache-2.0 OR ISC OR
+  MIT / ISC，均未撤回。
+- **升级策略：** 随 reqwest 升级；升级后确认握手仍能做完、证书库仍能读到。
+- **回退策略：** 去掉两个直接依赖，把「耗时」改回首字节时间，删掉 `src/features/handshake/`；
+  没有数据迁移。
+- **关联文档：** `docs/decisions/0032-handshake-delay-with-rustls.md`、`docs/plans/handshake-delay.md`、
+  `docs/designs/handshake-delay.md`。
 
 ## 技术登记模板
 

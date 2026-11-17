@@ -492,7 +492,10 @@ impl ProbeDelegate {
             "ip" => probe.ip.clone().unwrap_or_default(),
             "loc" => probe.loc.clone().unwrap_or_default(),
             "colo" => probe.colo.clone().unwrap_or_default(),
-            "elapsed" => format!("{}ms", probe.elapsed.as_millis()),
+            "elapsed" => probe
+                .handshake
+                .map(|time| format!("{}ms", time.as_millis()))
+                .unwrap_or_default(),
             "outcome" => probe.outcome(),
             _ => String::new(),
         }
@@ -596,7 +599,13 @@ fn compare(rows: &[Row], key: &str, left: usize, right: usize) -> Ordering {
         "ip" => ip_of(left).cmp(&ip_of(right)),
         "loc" => loc_of(left).cmp(&loc_of(right)),
         "colo" => colo_of(left).cmp(&colo_of(right)),
-        "elapsed" => elapsed_of(left).cmp(&elapsed_of(right)),
+        // The rows without a time come last ✓.
+        "elapsed" => match (elapsed_of(left), elapsed_of(right)) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
         "outcome" => outcome_of(left).cmp(&outcome_of(right)),
         _ => Ordering::Equal,
     }
@@ -628,12 +637,10 @@ fn colo_of(row: &Row) -> String {
 
 /// The time the column shows, for the order of the rows.
 ///
-/// It is the time until the first byte of the answer came ✓.
-fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.result
-        .as_ref()
-        .map(|probe| probe.elapsed)
-        .unwrap_or_default()
+/// It is the time the connection to the site took ✓; the rows without a time
+/// come last ✓.
+fn elapsed_of(row: &Row) -> Option<std::time::Duration> {
+    row.result.as_ref().and_then(|probe| probe.handshake)
 }
 
 /// What the site answered.
@@ -753,7 +760,7 @@ impl TableDelegate for ProbeDelegate {
                 match self.rows[row].result.as_ref() {
                     Some(probe) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .text_color(super::delay_color(probe.handshake.unwrap_or_default(), cx))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -761,7 +768,7 @@ impl TableDelegate for ProbeDelegate {
                     }
                     Some(probe) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.elapsed, cx))
+                        .text_color(super::delay_color(probe.handshake.unwrap_or_default(), cx))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),
