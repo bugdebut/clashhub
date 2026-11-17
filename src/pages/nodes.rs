@@ -299,6 +299,7 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
                                 caps,
                                 latency: &latency,
                                 testing,
+                                active: false,
                             },
                             None,
                             cx,

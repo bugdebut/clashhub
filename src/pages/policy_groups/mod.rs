@@ -12,6 +12,7 @@ use crate::app::App;
 use crate::pages::settings::app_entity;
 
 pub mod exits;
+pub mod fallback;
 pub mod flow_chart;
 pub mod groups;
 pub mod identity;
@@ -19,6 +20,66 @@ pub mod presets;
 pub mod preview;
 pub mod rules;
 pub mod view;
+
+/// The bar that shows where the dragged card goes ✓.
+///
+/// It lies on the edge of the card ✓, so it is clear where the card will be
+/// put ✓.
+pub(super) fn insertion_bar(insertion: Insertion, cx: &mut Context<App>) -> AnyElement {
+    let bar = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(3.))
+        .bg(cx.theme().primary);
+    match insertion {
+        Insertion::Top => bar.top_0(),
+        Insertion::Bottom => bar.bottom_0(),
+    }
+    .into_any_element()
+}
+
+/// The line that shows where the dragged card goes.
+///
+/// The line is between the cards ✓: at the top of a card ✓ means the dragged
+/// card goes before it ✓, at the bottom ✓ means it goes after it ✓.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Insertion {
+    /// The line is at the top of the card ✓.
+    Top,
+    /// The line is at the bottom of the card ✓.
+    Bottom,
+}
+
+/// Where the line is drawn on a card ✓.
+///
+/// The gap is the number of cards that come before the dragged card ✓; the
+/// card that is dragged is not one of them ✓, so the gap moves when it is
+/// before the gap ✓.
+pub(super) fn insertion_line(
+    index: usize,
+    target: Option<usize>,
+    dragged: Option<usize>,
+) -> Option<Insertion> {
+    let (target, dragged) = (target?, dragged?);
+    let gap = insertion_gap(target, dragged);
+    // The line is between the cards ✓: at the bottom of the card before the
+    // gap ✓.
+    if gap == index + 1 {
+        return Some(Insertion::Bottom);
+    }
+    // Before the first card ✓: the line is at the top of it ✓.
+    if gap == 0 && index == 0 {
+        return Some(Insertion::Top);
+    }
+    None
+}
+
+/// The gap between the cards of a list.
+///
+/// The gap belongs to the cards around it ✓, so the pointer can be in the gap
+/// ✓ and the card still says where the dragged card goes ✓.
+pub(super) const CARD_GAP: f32 = 12.;
 
 /// Where a dragged card is dropped.
 ///
@@ -47,6 +108,15 @@ pub(super) fn drop_index(target: usize, dragged: usize, before: bool, count: usi
         target + 1 - usize::from(dragged <= target)
     };
     index.min(count - 1)
+}
+
+/// The gap the dragged card is put in ✓.
+///
+/// The gap is between the cards ✓: the number of cards that come before the
+/// dragged card ✓. The card that is dragged is not one of them ✓, so the gap
+/// moves when it is before the gap ✓.
+pub(super) fn insertion_gap(target: usize, dragged: usize) -> usize {
+    target + usize::from(dragged < target)
 }
 
 /// The action that makes a group use a member.

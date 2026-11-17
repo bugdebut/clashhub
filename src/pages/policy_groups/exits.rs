@@ -185,6 +185,12 @@ fn group_card(
         cx,
     );
 
+    // The line that shows where the dragged card goes ✓.
+    let insertion = super::insertion_line(
+        index,
+        app.node_groups.drag_target,
+        app.node_groups.drag_index,
+    );
     let card = div()
         .id(SharedString::from(format!("exit-group-card-{}", group.id)))
         .flex()
@@ -193,12 +199,11 @@ fn group_card(
         .p_4()
         .rounded(cx.theme().radius)
         .border_1()
-        .border_color(if app.node_groups.drag_target == Some(index) {
-            cx.theme().primary
-        } else {
-            cx.theme().border
-        })
+        .border_color(cx.theme().border)
         .bg(cx.theme().background)
+        .when_some(insertion, |this, insertion| {
+            this.child(super::insertion_bar(insertion, cx))
+        })
         .on_drag(
             GroupDrag {
                 id: drag_id.clone(),
@@ -217,8 +222,11 @@ fn group_card(
             let position = event.event.position;
             let bounds = event.bounds;
             // Only the card under the pointer says where the drop goes ✓:
-            // the kernel tells every card about the move ✓.
-            if !bounds.contains(&position) {
+            // the kernel tells every card about the move ✓. The gap around
+            // the card belongs to it ✓, so the pointer can be in the gap ✓.
+            let top = bounds.origin.y - px(super::CARD_GAP);
+            let bottom = bounds.origin.y + bounds.size.height + px(super::CARD_GAP);
+            if position.y < top || position.y >= bottom {
                 return;
             }
             let Some(drag) = event.dragged_item().downcast_ref::<GroupDrag>() else {
@@ -238,6 +246,7 @@ fn group_card(
                     // changes nothing ✓.
                     if drag.id == drag_id {
                         app.node_groups.drag_target = Some(dragged);
+                        app.node_groups.drag_index = Some(dragged);
                         return;
                     }
                     // The pointer in the upper half of the card means the
@@ -246,6 +255,7 @@ fn group_card(
                     let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
                     let target = super::drop_index(index, dragged, before, count);
                     app.node_groups.drag_target = Some(target);
+                    app.node_groups.drag_index = Some(dragged);
                 });
             }
         })
@@ -258,6 +268,7 @@ fn group_card(
                         app.move_node_group(&drag.id, target, cx);
                     }
                     app.node_groups.drag_target = None;
+                    app.node_groups.drag_index = None;
                 });
             }
         })
@@ -365,6 +376,11 @@ fn group_card(
                     kind: group.kind,
                     manual_nodes: !group.nodes.is_empty(),
                 },
+                // The core says which node the group points at ✓.
+                app.policy_groups
+                    .selections
+                    .get(&group.name)
+                    .map(String::as_str),
                 window,
                 cx,
             ))
@@ -381,6 +397,7 @@ pub(crate) fn member_cards(
     app: &App,
     members: &[String],
     owner: &MemberOwner,
+    active_member: Option<&str>,
     window: &mut Window,
     cx: &mut Context<App>,
 ) -> AnyElement {
@@ -409,6 +426,7 @@ pub(crate) fn member_cards(
                 caps,
                 latency: &latency,
                 testing,
+                active: active_member == Some(name),
             },
             super::pick_member(Some(&owner.name), name, owner.kind, owner.manual_nodes),
             cx,

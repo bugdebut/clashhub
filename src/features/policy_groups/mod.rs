@@ -70,6 +70,12 @@ pub fn is_default_group(group: &PolicyGroup) -> bool {
     group.id == DEFAULT_GROUP_ID
 }
 
+/// Whether the group is the built-in one the traffic that matches no rule
+/// goes through.
+pub fn is_fallback_group(group: &PolicyGroup) -> bool {
+    group.id == crate::features::node_groups::FALLBACK_EXIT_ID
+}
+
 /// Leaves out the members that are gone.
 ///
 /// A member that points at an exit group that is not there any more is left
@@ -92,7 +98,10 @@ pub fn existing_members(
         .iter()
         .filter(|member| match member {
             PolicyMember::Group { id } => {
-                id == DEFAULT_GROUP_ID || exit_ids.is_none_or(|ids| ids.contains(id))
+                // The built-in groups are always there ✓.
+                id == DEFAULT_GROUP_ID
+                    || id == crate::features::node_groups::FALLBACK_EXIT_ID
+                    || exit_ids.is_none_or(|ids| ids.contains(id))
             }
             PolicyMember::Node { id } => node_ids.is_none_or(|ids| ids.contains(id)),
         })
@@ -193,12 +202,23 @@ impl PolicyGroup {
 pub struct PolicyGroupsState {
     /// The saved groups.
     pub groups: Vec<PolicyGroup>,
+    /// The built-in group 漏网之鱼: the members the user picked ✓.
+    ///
+    /// It is not one of the policy groups of the list ✓: it is the group the
+    /// traffic that matches no rule goes through ✓, and it is always the last
+    /// card of the page ✓.
+    pub fallback: Option<PolicyGroup>,
     /// Why the groups could not be read, written or validated.
     pub error: Option<String>,
     /// The group whose members are shown.
     pub expanded: Vec<String>,
     /// Where the dragged group would be dropped.
     pub drag_target: Option<usize>,
+    /// Which group is being dragged ✓.
+    ///
+    /// The line that shows where it goes ✓ is drawn between the cards ✓, so
+    /// the place of the dragged card matters ✓.
+    pub drag_index: Option<usize>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
     /// view.

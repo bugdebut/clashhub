@@ -65,6 +65,11 @@ pub struct RuntimeInputs {
     pub policies: Vec<crate::features::policy_groups::PolicyGroup>,
     /// The routing rules.
     pub rules: Vec<crate::features::routing_rules::RoutingRule>,
+    /// The built-in group 漏网之鱼: the members the user picked ✓.
+    ///
+    /// It is not a policy group ✓: it is the group the traffic that matches
+    /// no rule goes through ✓.
+    pub fallback: Option<crate::features::policy_groups::PolicyGroup>,
 }
 
 /// The runtime configuration a change to the groups would produce.
@@ -78,6 +83,7 @@ pub fn candidate_runtime(
     groups: Option<&[crate::features::node_groups::NodeGroup]>,
     policies: Option<&[crate::features::policy_groups::PolicyGroup]>,
     rules: Option<&[crate::features::routing_rules::RoutingRule]>,
+    fallback: Option<&crate::features::policy_groups::PolicyGroup>,
     health_check: &ProviderHealthCheck,
 ) -> Result<Value, String> {
     let (mut inputs, problems) = read_inputs(store, now_seconds());
@@ -93,12 +99,16 @@ pub fn candidate_runtime(
     if let Some(rules) = rules {
         inputs.rules = rules.to_vec();
     }
+    if let Some(fallback) = fallback {
+        inputs.fallback = Some(fallback.clone());
+    }
     Ok(build_runtime(
         custom,
         &inputs.profiles,
         &inputs.groups,
         &inputs.policies,
         &inputs.rules,
+        inputs.fallback.as_ref(),
         health_check,
     )?
     .value)
@@ -152,11 +162,24 @@ pub fn read_inputs(store: &SubscriptionStore, now: u64) -> (RuntimeInputs, Vec<S
         }
     };
     // The policy groups become proxy groups of the core as well.
-    let policies = match crate::features::policy_groups::store::load(store) {
-        Ok(policies) => policies,
+    let (policies, fallback) = match crate::features::policy_groups::store::load(store) {
+        Ok(policies) => {
+            // The built-in group 漏网之鱼 is not a policy group ✓: it is the
+            // group the traffic that matches no rule goes through ✓.
+            let mut fallback = None;
+            let mut list = Vec::new();
+            for group in policies {
+                if crate::features::policy_groups::is_fallback_group(&group) {
+                    fallback = Some(group);
+                } else {
+                    list.push(group);
+                }
+            }
+            (list, fallback)
+        }
         Err(error) => {
             problems.push(format!("读取策略组失败：{error}"));
-            Vec::new()
+            (Vec::new(), None)
         }
     };
     // The routing rules send the traffic they match to a policy group.
@@ -173,6 +196,7 @@ pub fn read_inputs(store: &SubscriptionStore, now: u64) -> (RuntimeInputs, Vec<S
             groups,
             policies,
             rules,
+            fallback,
         },
         problems,
     )
@@ -190,6 +214,7 @@ pub fn build_runtime(
     groups: &[crate::features::node_groups::NodeGroup],
     policies: &[crate::features::policy_groups::PolicyGroup],
     rules: &[crate::features::routing_rules::RoutingRule],
+    fallback: Option<&crate::features::policy_groups::PolicyGroup>,
     health_check: &ProviderHealthCheck,
 ) -> Result<RuntimeConfig, String> {
     let custom = custom
@@ -294,7 +319,6 @@ pub fn build_runtime(
     // policy group. It belongs to the exit layer, so it is written before the
     // policy groups that may point at it. Its name is taken first, so a policy
     // group of the user's own cannot have it.
-    let exit_names = taken.clone();
     taken.push(crate::features::node_groups::FALLBACK_EXIT_NAME.to_string());
     // The names of the policy groups are worked out first: the fallback holds
     // the built-in policy group, so the name the core knows it by has to be
@@ -319,8 +343,14 @@ pub fn build_runtime(
                 })
         })
         .unwrap_or(false);
+    // The members the user picked for the built-in group ✓.
+    let fallback_members: Vec<crate::features::policy_groups::PolicyMember> = fallback
+        .as_ref()
+        .map(|group| group.members.clone())
+        .unwrap_or_default();
     let fallback = build_fallback_exit(
-        &exit_names,
+        &fallback_members,
+        &group_proxies,
         default_name
             .as_deref()
             .filter(|_| !default_holds_the_fallback),
@@ -525,25 +555,41 @@ fn build_exit_groups(
 /// that matches no rule goes out through an exit group ✓, and the user can
 /// still pick `DIRECT` or `REJECT` by hand ✓.
 fn build_fallback_exit(
-    exit_names: &[String],
+    picked: &[crate::features::policy_groups::PolicyMember],
+    group_proxies: &std::collections::HashMap<String, String>,
     default_group: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Option<Value> {
     use crate::features::node_groups::FALLBACK_EXIT_NAME;
     use crate::features::policy_groups::{DIRECT, REJECT};
-    if exit_names.iter().any(|name| name == FALLBACK_EXIT_NAME) {
+    if group_proxies
+        .values()
+        .any(|name| name == FALLBACK_EXIT_NAME)
+    {
         warnings.push("内置的漏网之鱼分组的名称与其他代理组重名，未生成代理组".to_string());
         return None;
     }
     let mut members: Vec<String> = Vec::new();
-    // The built-in policy group with the exit groups ✓.
-    if let Some(name) = default_group {
-        members.push(name.to_string());
-    }
-    // The exit groups ✓.
-    for name in exit_names {
+    // The members the user picked ✓: the exit groups ✓ and the built-in
+    // policy group ✓.
+    for member in picked {
+        let name = match member {
+            crate::features::policy_groups::PolicyMember::Group { id }
+                if id == crate::features::policy_groups::DEFAULT_GROUP_ID =>
+            {
+                default_group
+            }
+            crate::features::policy_groups::PolicyMember::Group { id } => {
+                group_proxies.get(id).map(String::as_str)
+            }
+            // The built-in group holds groups ✓, not nodes ✓.
+            crate::features::policy_groups::PolicyMember::Node { .. } => None,
+        };
+        let Some(name) = name else {
+            continue;
+        };
         if !members.iter().any(|member| member == name) {
-            members.push(name.clone());
+            members.push(name.to_string());
         }
     }
     // The core's own way out and way to block are always in the fallback, so
@@ -1066,6 +1112,7 @@ pub fn regenerate(
         &inputs.groups,
         &inputs.policies,
         &inputs.rules,
+        inputs.fallback.as_ref(),
         health_check,
     );
     match built {
@@ -1130,8 +1177,21 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
+    }
+
+    /// The built-in fallback with the members it holds.
+    fn fallback(
+        members: Vec<crate::features::policy_groups::PolicyMember>,
+    ) -> crate::features::policy_groups::PolicyGroup {
+        let mut group = crate::features::policy_groups::PolicyGroup::new(
+            crate::features::node_groups::FALLBACK_EXIT_NAME.to_string(),
+        );
+        group.id = crate::features::node_groups::FALLBACK_EXIT_ID.to_string();
+        group.members = members;
+        group
     }
 
     /// The names of the proxy groups of the core.
@@ -1249,6 +1309,7 @@ mod tests {
             &[group],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1289,6 +1350,7 @@ mod tests {
             &[group],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1323,6 +1385,7 @@ mod tests {
             &[group],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1369,6 +1432,7 @@ mod tests {
             &[group],
             &[policy],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1406,6 +1470,7 @@ mod tests {
             )],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1430,6 +1495,7 @@ mod tests {
             )],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1454,6 +1520,7 @@ mod tests {
             )],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1479,6 +1546,7 @@ mod tests {
             &[group],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1530,6 +1598,7 @@ mod tests {
                 }],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1559,6 +1628,7 @@ mod tests {
                 ],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1596,6 +1666,7 @@ mod tests {
                 ],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1626,6 +1697,7 @@ mod tests {
                 }],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1654,6 +1726,7 @@ mod tests {
                 "example.com",
                 "p-01",
             )],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1689,6 +1762,7 @@ mod tests {
                 }],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1742,12 +1816,24 @@ mod tests {
                 },
             ],
         );
+        // The built-in fallback ✓, with the built-in policy group and the
+        // exit groups ✓.
+        let fallback = fallback(vec![
+            crate::features::policy_groups::default_member(),
+            PolicyMember::Group {
+                id: "g-hk".to_string(),
+            },
+            PolicyMember::Group {
+                id: "g-tw".to_string(),
+            },
+        ]);
         let runtime = build_runtime(
             &custom("mode: rule\n"),
             &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
             &[hong, taiwan],
             &[default, media],
             &[],
+            Some(&fallback),
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1789,20 +1875,23 @@ mod tests {
             "01",
         );
         hong.id = "g-hk".to_string();
+        // The built-in fallback holds the built-in policy group ✓.
+        let fallback = fallback(vec![crate::features::policy_groups::default_member()]);
         let runtime = build_runtime(
             &custom("mode: rule\n"),
             &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
             &[hong],
             &[default],
             &[],
+            Some(&fallback),
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        // The fallback holds the exit groups ✓, but not the built-in policy
-        // group ✓.
+        // The fallback does not hold the built-in policy group ✓, because
+        // that one holds the fallback ✓.
         assert_eq!(
             proxy_group_members(&runtime, "漏网之鱼"),
-            ["HK香港", "DIRECT", "REJECT"]
+            ["DIRECT", "REJECT"]
         );
         // The built-in policy group holds the fallback ✓.
         assert_eq!(
@@ -1825,6 +1914,10 @@ mod tests {
             crate::features::node_groups::GroupKind::Select,
             "01",
         );
+        // The built-in fallback holds the exit group ✓.
+        let fallback = fallback(vec![crate::features::policy_groups::PolicyMember::Group {
+            id: "g1".to_string(),
+        }]);
         let runtime = build_runtime(
             &custom("mode: rule\n"),
             &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
@@ -1836,6 +1929,7 @@ mod tests {
                 }],
             )],
             &[],
+            Some(&fallback),
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1859,6 +1953,7 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1880,6 +1975,7 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1898,6 +1994,7 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1926,6 +2023,7 @@ mod tests {
             &[],
             &[policy],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -1945,6 +2043,7 @@ mod tests {
                 }],
             )],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2002,6 +2101,7 @@ mod tests {
                 "google.com",
                 "p-我的策略",
             )],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2027,6 +2127,7 @@ mod tests {
                     "REJECT",
                 ),
             ],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2047,6 +2148,7 @@ mod tests {
             &[],
             &[],
             &[disabled],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2065,6 +2167,7 @@ mod tests {
                 "example.com",
                 "gone",
             )],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2103,6 +2206,7 @@ mod tests {
                     "DIRECT",
                 ),
             ],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2135,6 +2239,7 @@ mod tests {
                 "example.com",
                 "p-我的策略",
             )],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2167,6 +2272,7 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &check,
         )
         .unwrap();
@@ -2556,6 +2662,7 @@ mod tests {
             None,
             Some(&[policy]),
             None,
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2600,6 +2707,7 @@ mod tests {
             Some(&groups),
             None,
             None,
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2638,6 +2746,7 @@ mod tests {
             None,
             Some(&[policy]),
             Some(&[rule]),
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2666,6 +2775,7 @@ mod tests {
             None,
             None,
             Some(&[rule]),
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2712,6 +2822,7 @@ mod tests {
             None,
             Some(&[policy]),
             Some(&[rule]),
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2744,6 +2855,7 @@ mod tests {
             None,
             None,
             Some(&[rule]),
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2818,6 +2930,7 @@ mod tests {
             &[],
             &[policy],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2863,6 +2976,7 @@ mod tests {
             &[exit],
             &[other, default],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2910,6 +3024,7 @@ mod tests {
             &[exit],
             &[default, other],
             &[],
+            None,
             &ProviderHealthCheck::default(),
         )
         .unwrap();
@@ -2957,6 +3072,7 @@ mod tests {
                 None,
                 None,
                 Some(&[rule]),
+                None,
                 &ProviderHealthCheck::default(),
             )
             .unwrap();
@@ -3026,6 +3142,7 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
             &ProviderHealthCheck::default()
         )
         .is_err());

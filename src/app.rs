@@ -148,6 +148,9 @@ enum RuntimeChange {
         rule: RoutingRule,
         rules: Vec<RoutingRule>,
     },
+    /// The built-in group 漏网之鱼, with the group as it would be after the
+    /// change.
+    Fallback { group: PolicyGroup },
     /// A whole configuration of the policy: the exit groups, the policy groups
     /// and the rules, as they would be after the change.
     PolicyConfig {
@@ -2568,6 +2571,7 @@ impl App {
                 Some(groups),
                 None,
                 None,
+                self.policy_groups.fallback.as_ref(),
                 health_check,
             ),
             RuntimeChange::PolicyGroup { policies, .. } => runtime_config::candidate_runtime(
@@ -2576,6 +2580,7 @@ impl App {
                 None,
                 Some(policies),
                 None,
+                self.policy_groups.fallback.as_ref(),
                 health_check,
             ),
             RuntimeChange::RoutingRule { rules, .. } => runtime_config::candidate_runtime(
@@ -2584,6 +2589,16 @@ impl App {
                 None,
                 None,
                 Some(rules),
+                self.policy_groups.fallback.as_ref(),
+                health_check,
+            ),
+            RuntimeChange::Fallback { group } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                None,
+                None,
+                None,
+                Some(group),
                 health_check,
             ),
             RuntimeChange::PolicyConfig {
@@ -2597,6 +2612,7 @@ impl App {
                 Some(exit_groups),
                 Some(policy_groups),
                 Some(rules),
+                self.policy_groups.fallback.as_ref(),
                 health_check,
             ),
         }
@@ -2632,6 +2648,18 @@ impl App {
                         self.policy_groups.error = None;
                         // The policy groups become the proxy groups of the core,
                         // so the runtime configuration has to follow the change.
+                        self.regenerate_runtime(cx);
+                    }
+                    Err(error) => self.policy_groups.error = Some(error),
+                }
+            }
+            RuntimeChange::Fallback { group } => {
+                match policy_groups::store::save(&store, group) {
+                    Ok(()) => {
+                        self.policy_groups.fallback = Some(group.clone());
+                        self.policy_groups.error = None;
+                        // The built-in group is part of the runtime
+                        // configuration, so it has to follow the change.
                         self.regenerate_runtime(cx);
                     }
                     Err(error) => self.policy_groups.error = Some(error),
@@ -3313,12 +3341,43 @@ impl App {
         };
         match policy_groups::store::load(&store) {
             Ok(groups) => {
-                self.policy_groups.groups = groups;
+                // The built-in group 漏网之鱼 is not one of the policy groups
+                // of the list ✓: it is the group the traffic that matches no
+                // rule goes through ✓.
+                let mut fallback = None;
+                let mut list = Vec::new();
+                for group in groups {
+                    if policy_groups::is_fallback_group(&group) {
+                        fallback = Some(group);
+                    } else {
+                        list.push(group);
+                    }
+                }
+                self.policy_groups.groups = list;
+                self.policy_groups.fallback = fallback;
                 self.policy_groups.error = None;
                 self.ensure_default_group(&store);
             }
             Err(error) => self.policy_groups.error = Some(error),
         }
+    }
+
+    /// Saves the built-in group 漏网之鱼.
+    ///
+    /// The group is checked before it is written ✓: the core is asked whether
+    /// it accepts the runtime configuration the change would produce ✓. The
+    /// check runs on a worker thread ✓, so the page stays responsive ✓.
+    pub fn save_fallback_group(
+        &mut self,
+        group: PolicyGroup,
+        on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.group_check_running {
+            return;
+        }
+        let change = RuntimeChange::Fallback { group };
+        self.check_runtime_change(change, on_result, cx);
     }
 
     /// Adds an exit group to the built-in group with the exit groups.
@@ -3394,6 +3453,30 @@ impl App {
                 group.position = position as i64;
             }
         }
+        // The built-in group 漏网之鱼 holds the exit groups and the built-in
+        // policy group ✓, so the traffic that matches no rule has a way out ✓.
+        if self.policy_groups.fallback.is_none() {
+            let exit_groups = node_groups::store::load(store).unwrap_or_default();
+            let mut members = vec![policy_groups::PolicyMember::Group {
+                id: policy_groups::DEFAULT_GROUP_ID.to_string(),
+            }];
+            members.extend(
+                exit_groups
+                    .iter()
+                    .map(|group| policy_groups::PolicyMember::Group {
+                        id: group.id.clone(),
+                    }),
+            );
+            let mut group =
+                policy_groups::PolicyGroup::new(node_groups::FALLBACK_EXIT_NAME.to_string());
+            group.id = node_groups::FALLBACK_EXIT_ID.to_string();
+            group.members = members;
+            if let Err(error) = policy_groups::store::save(store, &group) {
+                self.policy_groups.error = Some(error);
+                return;
+            }
+            self.policy_groups.fallback = Some(group);
+        }
         // Every other policy group holds the built-in group first ✓, and
         // nobody holds a member that is gone ✓.
         let exit_ids = node_groups::store::load(store).ok().map(|groups| {
@@ -3427,6 +3510,23 @@ impl App {
             if let Err(error) = policy_groups::store::save(store, &group) {
                 self.policy_groups.error = Some(error);
                 return;
+            }
+        }
+        // The built-in group holds no member that is gone ✓ either ✓.
+        if let Some(fallback) = self.policy_groups.fallback.clone() {
+            let members = policy_groups::existing_members(
+                &fallback.members,
+                exit_ids.as_deref(),
+                node_ids.as_deref(),
+            );
+            if members != fallback.members {
+                let mut fallback = fallback;
+                fallback.members = members;
+                if let Err(error) = policy_groups::store::save(store, &fallback) {
+                    self.policy_groups.error = Some(error);
+                    return;
+                }
+                self.policy_groups.fallback = Some(fallback);
             }
         }
     }

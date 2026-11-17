@@ -154,6 +154,12 @@ fn rule_card(
     let drag_text = rule_text(app, rule);
     let enabled = rule.enabled;
 
+    // The line that shows where the dragged card goes ✓.
+    let insertion = super::insertion_line(
+        index,
+        app.routing_rules.drag_target,
+        app.routing_rules.drag_index,
+    );
     div()
         .id(SharedString::from(format!("routing-rule-card-{}", rule.id)))
         .flex()
@@ -162,10 +168,9 @@ fn rule_card(
         .p_4()
         .rounded(cx.theme().radius)
         .border_1()
-        .border_color(if app.routing_rules.drag_target == Some(index) {
-            cx.theme().primary
-        } else {
-            cx.theme().border
+        .border_color(cx.theme().border)
+        .when_some(insertion, |this, insertion| {
+            this.child(super::insertion_bar(insertion, cx))
         })
         .bg(cx.theme().background)
         .opacity(if enabled { 1.0 } else { 0.55 })
@@ -183,8 +188,11 @@ fn rule_card(
             let position = event.event.position;
             let bounds = event.bounds;
             // Only the card under the pointer says where the drop goes ✓:
-            // the kernel tells every card about the move ✓.
-            if !bounds.contains(&position) {
+            // the kernel tells every card about the move ✓. The gap around
+            // the card belongs to it ✓, so the pointer can be in the gap ✓.
+            let top = bounds.origin.y - px(super::CARD_GAP);
+            let bottom = bounds.origin.y + bounds.size.height + px(super::CARD_GAP);
+            if position.y < top || position.y >= bottom {
                 return;
             }
             let Some(drag) = event.dragged_item().downcast_ref::<RuleDrag>() else {
@@ -204,6 +212,7 @@ fn rule_card(
                     // changes nothing ✓.
                     if drag.id == drag_id {
                         app.routing_rules.drag_target = Some(dragged);
+                        app.routing_rules.drag_index = Some(dragged);
                         return;
                     }
                     // The pointer in the upper half of the card means the
@@ -212,6 +221,7 @@ fn rule_card(
                     let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
                     let target = super::drop_index(index, dragged, before, count);
                     app.routing_rules.drag_target = Some(target);
+                    app.routing_rules.drag_index = Some(dragged);
                 });
             }
         })
@@ -224,6 +234,7 @@ fn rule_card(
                         app.move_routing_rule(&drag.id, target, cx);
                     }
                     app.routing_rules.drag_target = None;
+                    app.routing_rules.drag_index = None;
                 });
             }
         })

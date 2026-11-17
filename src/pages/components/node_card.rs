@@ -46,6 +46,15 @@ pub struct Delay {
 /// `None` means the card is only there to look at ✓.
 pub type ClickAction = Option<Box<dyn Fn(&mut Window, &mut gpui_kit::App)>>;
 
+/// What a card does when it is clicked ✓ and whether it is the one the group
+/// points at ✓.
+pub struct CardActions {
+    /// What happens when the card is clicked ✓.
+    pub on_click: ClickAction,
+    /// Whether the card is the one the group has picked ✓.
+    pub active: bool,
+}
+
 /// The identity of a card: the prefix of its element ids and the key that
 /// tells it apart from the other cards.
 #[derive(Clone, Debug)]
@@ -75,6 +84,8 @@ pub struct NodeState<'a> {
     pub latency: &'a Latency,
     /// Whether the node is being tested right now ✓.
     pub testing: bool,
+    /// Whether the group points at this node right now ✓.
+    pub active: bool,
 }
 
 /// The card of one proxy.
@@ -92,6 +103,11 @@ pub struct ProxyCard {
     pub delay: Option<Delay>,
     /// What happens when the card is clicked ✓.
     pub on_click: ClickAction,
+    /// Whether the card is the one the group has picked ✓.
+    ///
+    /// The core says which member every group points at ✓, so the member it
+    /// uses is told apart from the others ✓.
+    pub active: bool,
 }
 
 /// The card of one proxy.
@@ -134,6 +150,7 @@ pub fn proxy_card(id: &CardId, card: ProxyCard, cx: &mut Context<App>) -> AnyEle
     let subtitle = card.subtitle.clone();
     let tags = card.tags;
     let on_click = card.on_click;
+    let active = card.active;
 
     div()
         .id(SharedString::from(format!(
@@ -150,7 +167,12 @@ pub fn proxy_card(id: &CardId, card: ProxyCard, cx: &mut Context<App>) -> AnyEle
         .flex_grow_1()
         .rounded(cx.theme().radius)
         .border_1()
-        .border_color(cx.theme().border)
+        // The member the group uses is told apart ✓.
+        .border_color(if active {
+            cx.theme().primary
+        } else {
+            cx.theme().border
+        })
         .bg(cx.theme().background)
         .child(
             div()
@@ -227,6 +249,7 @@ pub fn node_card(
                 testing: state.testing,
             }),
             on_click,
+            active: state.active,
         },
         cx,
     )
@@ -242,7 +265,7 @@ pub fn group_card(
     icon: Option<&str>,
     kind_label: &str,
     picked: Option<&Delay>,
-    on_click: ClickAction,
+    actions: CardActions,
     cx: &mut Context<App>,
 ) -> AnyElement {
     proxy_card(
@@ -253,7 +276,8 @@ pub fn group_card(
             subtitle: picked.map(|picked| picked.node.clone()),
             tags: vec![Tag::primary().outline().child(kind_label.to_string())],
             delay: picked.cloned(),
-            on_click,
+            on_click: actions.on_click,
+            active: actions.active,
         },
         cx,
     )
@@ -278,6 +302,7 @@ pub fn builtin_card(
             tags: vec![Tag::secondary().outline().child(kind_label.to_string())],
             delay: None,
             on_click: None,
+            active: false,
         },
         cx,
     )
