@@ -395,7 +395,7 @@ fn icon_cell(
     });
 
     div()
-        .id(SharedString::from(format!("icon-cell-{}", name)))
+        .id(SharedString::from(format!("icon-cell-{url}")))
         .w(px(CELL_WIDTH))
         .h(px(CELL_HEIGHT))
         .flex()

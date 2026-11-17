@@ -1,12 +1,13 @@
 //! The icons a group can be given.
 //!
-//! The icons come from the 离歌 icon pack: two JSON files that list the icons
+//! The icons come from three icon packs: the 离歌 pack, the 离歌 Emby pack
+//! and the Qure colour pack. Every pack is a JSON file that lists the icons
 //! and where to fetch them. The files are shipped with the application, so the
 //! picker works without a network, and the picker can update them from the
 //! source.
 //!
-//! The two files are read as one set: the first file comes first, and an icon
-//! the second file has under the same name is left out.
+//! The files are read as one set: the first file comes first, and an icon the
+//! later file has under the same name is left out.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,14 +25,27 @@ pub const LIGE_ICON_URL: &str =
 pub const LIGE_EMBY_ICON_URL: &str =
     "https://raw.githubusercontent.com/lige47/lige_icon/main/lige-emby-icon.json";
 
+/// The icon set of the Qure colour icon pack.
+pub const QURE_ICON_URL: &str =
+    "https://github.com/Koolson/Qure/raw/refs/heads/master/Other/QureColor-All.json";
+
 /// The folder the icons of the pack live in.
 ///
 /// The addresses of the icons all start with it, and the folder below it says
 /// what the icon is.
 const PACK_PATH: &str = "https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/";
 
+/// The folder the icons of the Qure pack live in.
+///
+/// The pack has only one folder, so its icons are told apart by the pack they
+/// come from and not by the folder below the address.
+const QURE_PACK_PATH: &str = "https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/";
+
+/// The group the icons of the Qure pack are shown in.
+const QURE_FOLDER: &str = "qure-color";
+
 /// The icon files that come with the application, in the order they are read.
-const BUNDLED: [(&str, &str); 2] = [
+const BUNDLED: [(&str, &str); 3] = [
     (
         "离歌图标包",
         include_str!("../../config/icons/ligeicon.json"),
@@ -39,6 +53,10 @@ const BUNDLED: [(&str, &str); 2] = [
     (
         "离歌 Emby 图标包",
         include_str!("../../config/icons/lige-emby-icon.json"),
+    ),
+    (
+        "Qure 彩色图标包",
+        include_str!("../../config/icons/QureColor-All.json"),
     ),
 ];
 
@@ -70,6 +88,11 @@ impl Icon {
     /// the icon is (a country, an airport, a program …). The icons that are
     /// directly in the folder of the pack have no folder of their own.
     pub fn folder(&self) -> String {
+        if self.url.starts_with(QURE_PACK_PATH) {
+            // The Qure pack has one folder only, so its icons are told apart
+            // by the pack they come from.
+            return QURE_FOLDER.to_string();
+        }
         let Some(rest) = self.url.strip_prefix(PACK_PATH) else {
             // An address from somewhere else: the icon has no folder of its own.
             return String::new();
@@ -107,6 +130,7 @@ pub fn group_name(folder: &str) -> String {
         "05icon" => "规则图标".to_string(),
         "06jichang" => "机场".to_string(),
         "emby" => "Emby".to_string(),
+        QURE_FOLDER => "Qure 彩色图标".to_string(),
         other => other.to_string(),
     }
 }
@@ -137,8 +161,8 @@ impl Global for IconSet {}
 impl IconSet {
     /// The set that comes with the application.
     ///
-    /// The two files are read as one set: the icons of the first file come
-    /// first, and an icon the second file has under the same name is left out.
+    /// The files are read as one set: the icons of the first file come first,
+    /// and an icon a later file has under the same name is left out.
     pub fn bundled() -> Self {
         let mut icons = Vec::new();
         for content in BUNDLED.iter().map(|(_, content)| *content) {
@@ -227,22 +251,39 @@ fn parse_file(content: &str) -> Result<Vec<Icon>, String> {
         .icons
         .into_iter()
         .filter(|icon| !icon.name.trim().is_empty() && !icon.url.trim().is_empty())
+        .map(|icon| Icon {
+            name: icon_name(&icon.name),
+            url: icon.url,
+        })
         .collect())
+}
+
+/// The name of an icon, without the file extension.
+///
+/// The Qure pack lists the names with the extension (`Proxy.png`), while the
+/// other packs do not, so the extension is taken off.
+fn icon_name(name: &str) -> String {
+    match name.strip_suffix(".png") {
+        Some(stripped) => stripped.to_string(),
+        None => name.to_string(),
+    }
 }
 
 /// Reads the icon files as one set.
 ///
-/// The files come in order, and an icon a later file has under the name of an
-/// earlier one is left out, so the first file wins.
+/// The files come in order, and an icon a later file has under the address of
+/// an earlier one is left out, so the first file wins. The names may be the
+/// same in two packs: the packs have an icon of their own for the same program,
+/// and both are kept, each in the group of its pack.
 fn merge(files: Vec<Vec<Icon>>) -> Vec<Icon> {
     let mut icons = Vec::new();
-    let mut names = Vec::new();
+    let mut addresses: Vec<String> = Vec::new();
     for file in files {
         for icon in file {
-            if names.contains(&icon.name) {
+            if addresses.contains(&icon.url) {
                 continue;
             }
-            names.push(icon.name.clone());
+            addresses.push(icon.url.clone());
             icons.push(icon);
         }
     }
@@ -300,6 +341,7 @@ pub fn fetch() -> Result<IconSet, String> {
     for (name, url) in [
         ("离歌图标包", LIGE_ICON_URL),
         ("离歌 Emby 图标包", LIGE_EMBY_ICON_URL),
+        ("Qure 彩色图标包", QURE_ICON_URL),
     ] {
         let response = client
             .get(url)
@@ -360,15 +402,36 @@ mod tests {
     }
 
     #[test]
-    fn the_two_files_are_read_as_one_set() {
+    fn the_qure_icons_are_in_the_set_of_their_own() {
         let set = IconSet::bundled();
-        let mut names: Vec<&str> = set.icons.iter().map(|icon| icon.name.as_str()).collect();
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count, "every icon has its own name");
+        let qure: Vec<&Icon> = set
+            .icons
+            .iter()
+            .filter(|icon| icon.url.starts_with(QURE_PACK_PATH))
+            .collect();
+        assert!(qure.len() > 300, "the Qure pack has more icons");
+        // The name of the Qure pack has the file extension, which is taken off.
+        assert!(qure.iter().all(|icon| !icon.name.ends_with(".png")));
+        assert!(qure.iter().any(|icon| icon.name == "Proxy"));
+        // The icons of the pack are in a group of their own.
+        assert_eq!(qure[0].folder(), QURE_FOLDER);
+        assert_eq!(group_name(&qure[0].folder()), "Qure 彩色图标");
+        let groups = set.grouped("");
+        assert!(groups
+            .iter()
+            .any(|group| group.folder == QURE_FOLDER && group.icons.len() > 300));
+    }
+
+    #[test]
+    fn the_files_are_read_as_one_set() {
+        let set = IconSet::bundled();
+        let mut addresses: Vec<&str> = set.icons.iter().map(|icon| icon.url.as_str()).collect();
+        let count = addresses.len();
+        addresses.sort_unstable();
+        addresses.dedup();
+        assert_eq!(addresses.len(), count, "every icon has its own address");
         // The first file comes first, so its icons are the ones that are kept
-        // when both files have an icon under the same name.
+        // when two files have an icon under the same address.
         assert_eq!(set.icons[0].name, "lige");
     }
 
@@ -377,7 +440,9 @@ mod tests {
         let set = IconSet::bundled();
         let found = set.search("netflix");
         assert!(!found.is_empty(), "the pack has netflix icons");
-        assert!(found.iter().all(|icon| icon.name.contains("netflix")));
+        assert!(found
+            .iter()
+            .all(|icon| icon.name.to_lowercase().contains("netflix")));
         assert_eq!(set.search("").len(), set.icons.len());
         assert!(set.search("no-such-icon-anywhere").is_empty());
     }
