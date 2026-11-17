@@ -219,6 +219,27 @@ pub fn init(cx: &mut App) {
     }
 }
 
+/// Opens the log of the core ✓, so the output of the core can be written into
+/// it ✓.
+///
+/// The service that runs the core as root ✓ uses this ✓: it has no program
+/// around it ✓, so it opens the log itself ✓.
+pub fn init_core_writer() {
+    let directory = match log_directory() {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!("无法确定日志目录，内核的输出没有地方写：{error}");
+            return;
+        }
+    };
+    match writer::LogWriter::open(&directory, core_manager::CORE_LOG_NAME, Default::default()) {
+        Ok(writer) => {
+            let _ = CORE_WRITER.set(Mutex::new(Some(writer)));
+        }
+        Err(error) => eprintln!("{error}"),
+    }
+}
+
 /// Writes what the program does into the program's log.
 ///
 /// The scope is the part of the program the line is about; it is the target of

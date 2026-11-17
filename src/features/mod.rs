@@ -7,6 +7,7 @@ pub mod config_support;
 pub mod core_check;
 pub mod core_logs;
 pub mod core_manager;
+pub mod core_service;
 pub mod core_stats;
 pub mod core_ws;
 pub mod exit_check;

@@ -24,6 +24,7 @@ use crate::{
         process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
         DownloadProgress, InitializationState,
     },
+    features::core_service,
     features::core_stats,
     features::exit_check,
     features::logging,
@@ -84,6 +85,45 @@ fn auto_update_interval(hours: f64) -> Duration {
 }
 
 /// The current time in seconds since the epoch.
+/// Starts the core ✓, with the rights it needs ✓.
+///
+/// The TUN interface can only be made by an administrator ✓, so a core with
+/// the TUN on ✓ is started by the service ✓ (which runs as root ✓ ✓). The
+/// service is installed the first time ✓ — the system asks for the password
+/// then ✓ and remembers it afterwards ✓ ✓.
+///
+/// The service writes the PID file ✓, so the pid is read from there ✓.
+fn start_core_with_elevation(
+    executable: &std::path::Path,
+    data_dir: &std::path::Path,
+    config: &std::path::Path,
+    pid_path: &std::path::Path,
+    log_path: &std::path::Path,
+    needs_root: bool,
+) -> Result<u32, String> {
+    if !needs_root {
+        return start_managed(executable, data_dir, config, pid_path, log_path);
+    }
+    if !core_service::is_running(data_dir) {
+        // The service is not there yet ✓: the system asks for the password ✓
+        // and remembers it afterwards ✓ ✓.
+        core_service::install(data_dir)?;
+        // The service takes a moment to come up ✓.
+        for _ in 0..100 {
+            if core_service::is_running(data_dir) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    core_service::send(data_dir, "start")?;
+    // The service wrote the PID file ✓.
+    match core_manager::process::probe_recorded(executable, pid_path, log_path) {
+        CoreRunState::Running { pid } => Ok(pid),
+        _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
+    }
+}
+
 fn now_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1903,6 +1943,15 @@ impl App {
         self.core_run = CoreRunState::Starting { geodata: None };
         cx.notify();
 
+        // The TUN interface can only be made by an administrator ✓, so a core
+        // with the TUN on ✓ has to be started by the service ✓.
+        let needs_root = core_service::needs_root(&custom);
+        if needs_root {
+            crate::features::logging::info(
+                "core",
+                "内核开着 TUN，需要管理员权限：内核由系统服务来起",
+            );
+        }
         let geodata_progress = Arc::new(RwLock::new(GeodataProgress::default()));
         let geodata_for_worker = Arc::clone(&geodata_progress);
         let (tx, rx) = channel::<Result<u32, String>>();
@@ -1922,7 +1971,14 @@ impl App {
                                 crate::features::logging::warn("core", &warning);
                             }
                         }
-                        start_managed(&executable, &data_dir, &config, &pid_path, &log_path)
+                        start_core_with_elevation(
+                            &executable,
+                            &data_dir,
+                            &config,
+                            &pid_path,
+                            &log_path,
+                            needs_root,
+                        )
                     }
                     Err(problem) => Err(problem),
                 },
@@ -2017,7 +2073,17 @@ impl App {
 
         let (tx, rx) = channel::<Result<bool, String>>();
         std::thread::spawn(move || {
-            let result = stop_recorded(&executable, &pid_path, std::time::Duration::from_secs(5));
+            // A core the service runs ✓ is of root ✓, so the program cannot
+            // stop it ✓ — the service does ✓.
+            let result = match core_manager::app_data_dir() {
+                Ok(data_dir) if core_service::is_running(&data_dir) => {
+                    match core_service::send(&data_dir, "stop") {
+                        Ok(()) => Ok(true),
+                        Err(error) => Err(error),
+                    }
+                }
+                _ => stop_recorded(&executable, &pid_path, std::time::Duration::from_secs(5)),
+            };
             let _ = tx.send(result);
         });
 

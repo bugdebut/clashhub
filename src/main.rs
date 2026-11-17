@@ -38,6 +38,16 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
+    // The service that runs the core as root ✓: launchd starts the program
+    // with this argument ✓, and the program becomes the service ✓ instead of
+    // the window ✓.
+    if let Some(data_dir) = service_data_dir() {
+        if let Err(error) = features::core_service::service::run(&data_dir) {
+            eprintln!("内核服务起不来：{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     application().with_assets(AppAssets).run(|cx| {
         init(cx);
         features::application_config::init(cx);
@@ -56,6 +66,19 @@ fn main() {
         }
         tray::open_main_window(cx);
     });
+}
+
+/// The data directory the service was started for ✓.
+///
+/// `None` means the program is the program ✓ and not the service ✓.
+fn service_data_dir() -> Option<std::path::PathBuf> {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        if argument == "--core-service" {
+            return arguments.next().map(std::path::PathBuf::from);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
