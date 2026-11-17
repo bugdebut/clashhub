@@ -496,7 +496,7 @@ impl ServiceDelegate {
                 .map(|verdict| verdict.how.name().to_string())
                 .unwrap_or_default(),
             "elapsed" => verdict
-                .map(|verdict| format!("{}ms", time_of(verdict).as_millis()))
+                .map(|verdict| format!("{}ms", verdict.elapsed.as_millis()))
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -641,17 +641,14 @@ fn how_of(row: &Row) -> String {
         .unwrap_or_default()
 }
 
-/// How long the round trip to the service took.
-///
-/// This is the time the path needs ✓; when it could not be measured ✓, the
-/// time the request took is shown ✓.
-fn time_of(verdict: &unlock_check::Verdict) -> std::time::Duration {
-    verdict.rtt.unwrap_or(verdict.elapsed)
-}
-
 /// The time the column shows, for the order of the rows.
+///
+/// It is the time until the first byte of the answer came ✓.
 fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.verdict.as_ref().map(time_of).unwrap_or_default()
+    row.verdict
+        .as_ref()
+        .map(|verdict| verdict.elapsed)
+        .unwrap_or_default()
 }
 
 impl TableDelegate for ServiceDelegate {
@@ -771,7 +768,7 @@ impl TableDelegate for ServiceDelegate {
                 match self.rows[row].verdict.as_ref() {
                     Some(verdict) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(time_of(verdict), cx))
+                        .text_color(super::delay_color(verdict.elapsed, cx))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -779,7 +776,7 @@ impl TableDelegate for ServiceDelegate {
                     }
                     Some(verdict) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(time_of(verdict), cx))
+                        .text_color(super::delay_color(verdict.elapsed, cx))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),

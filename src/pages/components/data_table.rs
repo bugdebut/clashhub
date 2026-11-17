@@ -19,6 +19,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{
     Column, ColumnFixed, ColumnSort, TableDelegate, TableEvent, TableState,
 };
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -71,6 +72,51 @@ impl TableColumn {
     pub fn right(mut self) -> Self {
         self.right = true;
         self
+    }
+}
+
+/// The colour of the text of a button of the group filter.
+///
+/// The button of a level of the log is the colour of that level ✓, so the
+/// reader sees what the button filters by ✓.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupColor {
+    /// The colour of an error.
+    Danger,
+    /// The colour of a warning.
+    Warning,
+    /// The colour of something that is only read when looking for it.
+    Muted,
+}
+
+/// One button of the group filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupButton {
+    /// The text on the button.
+    pub label: &'static str,
+    /// The value the button filters by; an empty value means "everything".
+    pub value: &'static str,
+    /// The colour of the text on the button, when it has one of its own.
+    pub color: Option<GroupColor>,
+}
+
+impl GroupButton {
+    /// A button whose text has the colour of the page.
+    pub const fn new(label: &'static str, value: &'static str) -> Self {
+        Self {
+            label,
+            value,
+            color: None,
+        }
+    }
+
+    /// A button whose text has a colour of its own.
+    pub const fn colored(label: &'static str, value: &'static str, color: GroupColor) -> Self {
+        Self {
+            label,
+            value,
+            color: Some(color),
+        }
     }
 }
 
@@ -290,9 +336,8 @@ pub struct TableControls<D: ShellDelegate> {
     input: Entity<InputState>,
     /// The table the controls belong to.
     table: Entity<TableState<D>>,
-    /// The buttons of the group filter: the text on the button and the value
-    /// it filters by.
-    groups: Vec<(String, String)>,
+    /// The buttons of the group filter.
+    groups: Vec<GroupButton>,
     /// The prefix of the names of the buttons, so two tables on one page do
     /// not share them.
     prefix: &'static str,
@@ -313,7 +358,7 @@ impl<D: ShellDelegate> TableControls<D> {
         cx: &mut Context<Self>,
         table: Entity<TableState<D>>,
         prefix: &'static str,
-        groups: &[(&str, &str)],
+        groups: &[GroupButton],
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("按关键字筛选"));
 
@@ -362,10 +407,7 @@ impl<D: ShellDelegate> TableControls<D> {
         Self {
             input,
             table,
-            groups: groups
-                .iter()
-                .map(|(label, value)| (label.to_string(), value.to_string()))
-                .collect(),
+            groups: groups.to_vec(),
             prefix,
             _input_subscription: input_subscription,
             _table_subscription: table_subscription,
@@ -377,15 +419,26 @@ impl<D: ShellDelegate> TableControls<D> {
     /// The button of the group that is on is drawn as pressed. The controls
     /// are told to draw themselves again after a click, so the button that is
     /// on is the one the user picked.
-    fn group_buttons(&self, current: Option<&str>, entity_id: EntityId) -> Vec<AnyElement> {
+    fn group_buttons(
+        &self,
+        current: Option<&str>,
+        entity_id: EntityId,
+        theme: &gpui_kit::component::Theme,
+    ) -> Vec<AnyElement> {
         self.groups
             .iter()
-            .map(|(label, value)| {
+            .map(|group| {
                 let table = self.table.clone();
-                let value = value.clone();
+                let value = group.value.to_string();
                 let on = current == Some(value.as_str());
+                let color = group.color.map(|color| match color {
+                    GroupColor::Danger => theme.danger,
+                    GroupColor::Warning => theme.warning,
+                    GroupColor::Muted => theme.muted_foreground,
+                });
                 Toggle::new(format!("{}-group-{value}", self.prefix))
-                    .label(label.clone())
+                    .label(group.label)
+                    .when_some(color, |this, color| this.text_color(color))
                     .checked(on)
                     .on_click(move |_, _, cx| {
                         table.update(cx, |table, cx| {
@@ -419,16 +472,19 @@ impl<D: ShellDelegate> Render for TableControls<D> {
             .first()
             .cloned();
         let input = self.input.clone();
-        let groups = self.group_buttons(current.as_deref(), cx.entity_id());
+        let theme = cx.theme();
+        let groups = self.group_buttons(current.as_deref(), cx.entity_id(), theme);
 
         div()
             .flex()
             .items_center()
             .gap_2()
-            .child(Input::new(&input).aria_label("按关键字筛选").w(px(240.)))
+            // The buttons of the filter come first ✓, so the reader sees what
+            // is filtered by before the box he types in ✓.
             .when(!groups.is_empty(), |this| {
                 this.child(div().flex().items_center().gap_1().children(groups))
             })
+            .child(Input::new(&input).aria_label("按关键字筛选").w(px(240.)))
     }
 }
 

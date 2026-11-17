@@ -151,14 +151,12 @@ pub struct Answer {
     pub ip: Option<String>,
     /// Why the request failed.
     pub error: Option<String>,
-    /// How long the request took.
-    pub elapsed: Duration,
-    /// How long the round trip to the service took.
+    /// How long the first byte of the answer took.
     ///
-    /// This is the time the path needs ✓: the service is asked the first
-    /// question of a handshake ✓ and its answer is waited for ✓, so the time
-    /// the service takes to answer itself is not in it ✓.
-    pub rtt: Option<Duration>,
+    /// This is the time the request was sent and the answer began to come
+    /// back ✓: the tunnel ✓, the handshake ✓ and the service beginning to
+    /// answer ✓ are in it ✓, but the rest of the answer is not ✓.
+    pub elapsed: Duration,
 }
 
 /// What the check says about a service.
@@ -236,10 +234,8 @@ pub struct Verdict {
     pub cc: Option<String>,
     /// How the answer was got.
     pub how: How,
-    /// How long the request took.
+    /// How long the first byte of the answer took.
     pub elapsed: Duration,
-    /// How long the round trip to the service took.
-    pub rtt: Option<Duration>,
     /// Why the request failed, when it did.
     pub reason: Option<String>,
 }
@@ -390,7 +386,6 @@ pub fn judge(service: &Service, answer: &Answer, guess: Option<&str>) -> Verdict
         cc,
         how,
         elapsed: answer.elapsed,
-        rtt: answer.rtt,
         reason: answer.error.clone(),
     }
 }
@@ -436,7 +431,6 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
                     cc: None,
                     how: How::Api,
                     elapsed: Duration::ZERO,
-                    rtt: None,
                     reason: Some("请求无法发出".to_string()),
                 }));
             }
@@ -455,7 +449,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     let mut countries: Vec<String> = Vec::new();
     let mut answers: Vec<(&'static Service, Answer)> = Vec::new();
     let client = Arc::new(client);
-    for (service, answer) in ask(client.clone(), proxy, &traces) {
+    for (service, answer) in ask(client.clone(), &traces) {
         if let Some(country) = &answer.cc {
             countries.push(country.clone());
         }
@@ -468,7 +462,7 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
     }
 
     // The rest is asked and the answers go out as they come in.
-    for (service, answer) in ask(client.clone(), proxy, &others) {
+    for (service, answer) in ask(client.clone(), &others) {
         let verdict = judge(service, &answer, guess.as_deref());
         let _ = tx.send(Message::Verdict(verdict));
     }
@@ -481,7 +475,6 @@ pub fn run(targets: Vec<&'static Service>, proxy: Option<&str>, tx: Sender<Messa
 /// the check is running ✓.
 fn ask(
     client: Arc<reqwest::blocking::Client>,
-    proxy: Option<&str>,
     services: &[&'static Service],
 ) -> Receiver<(&'static Service, Answer)> {
     let (tx, rx) = channel();
@@ -492,8 +485,6 @@ fn ask(
         let tx = tx.clone();
         let client = client.clone();
         let services = services.to_vec();
-        // The address of the proxy is copied ✓, so the thread owns it ✓.
-        let proxy = proxy.map(str::to_string);
         std::thread::spawn(move || loop {
             let index = next.fetch_add(1, Ordering::SeqCst);
             let Some(&service) = services.get(index) else {
@@ -502,7 +493,7 @@ fn ask(
             // One service is asked for five seconds in all: the service may
             // be asked several times, and the reader waits for one answer.
             let deadline = Instant::now() + TIMEOUT;
-            let answer = ask_one(&client, proxy.as_deref(), service, deadline);
+            let answer = ask_one(&client, service, deadline);
             let _ = tx.send((service, answer));
         });
     }
@@ -519,12 +510,13 @@ fn ask(
 /// does not wait longer than the timeout ✓.
 fn ask_one(
     client: &reqwest::blocking::Client,
-    proxy: Option<&str>,
     service: &'static Service,
     deadline: Instant,
 ) -> Answer {
     let started = Instant::now();
     let mut answer = Answer::default();
+    // The first answer is the one whose first byte is counted ✓.
+    let mut first: Option<Duration> = None;
     match &service.probe {
         Probe::Api {
             url,
@@ -532,7 +524,7 @@ fn ask_one(
             init,
             edge,
         } => {
-            match send(client, url, init.as_ref(), deadline) {
+            match send(client, url, init.as_ref(), deadline, &mut first) {
                 Err(error) => {
                     answer.error = Some(error);
                     if let Some(edge) = edge {
@@ -558,6 +550,7 @@ fn ask_one(
                 answer.reach = Some(false);
             }
             Ok(response) => {
+                first.get_or_insert_with(|| started.elapsed());
                 let body = response.text().unwrap_or_default();
                 answer.cc = trace_country(&body);
                 answer.reach = Some(true);
@@ -569,6 +562,7 @@ fn ask_one(
         Probe::Jsonp { url, read } => match client.get(*url).timeout(left(deadline)).send() {
             Err(error) => answer.error = Some(reason_of(&error)),
             Ok(response) => {
+                first.get_or_insert_with(|| started.elapsed());
                 let status = response.status().as_u16();
                 let body = response.text().unwrap_or_default();
                 let body = strip_jsonp(&body);
@@ -579,7 +573,7 @@ fn ask_one(
             }
         },
         Probe::Hops { url, .. } => {
-            let (hops, status) = count_hops(client, url, deadline);
+            let (hops, status) = count_hops(client, url, deadline, &mut first);
             answer.hops = Some(hops);
             answer.reach = Some(status != 0);
             if status == 0 {
@@ -587,7 +581,7 @@ fn ask_one(
             }
         }
         Probe::Netflix => {
-            let (country, status) = netflix_region(client, deadline);
+            let (country, status) = netflix_region(client, deadline, &mut first);
             answer.cc = country;
             answer.reach = Some(status != 0);
             if status == 0 {
@@ -600,6 +594,7 @@ fn ask_one(
                 answer.reach = Some(false);
             }
             Ok(response) => {
+                first.get_or_insert_with(|| started.elapsed());
                 answer.reach = Some(true);
                 answer.ok = Some(response.status().is_success());
             }
@@ -619,29 +614,10 @@ fn ask_one(
             }
         }
     }
-    answer.elapsed = started.elapsed();
-    // The round trip to the service is measured on its own ✓, so the table
-    // can say how far the route is ✓.
-    answer.rtt =
-        service_host(service).and_then(|host| crate::features::rtt::round_trip(proxy, host, 443));
+    // The time of the first byte ✓; when no answer came at all ✓, the time
+    // the asking took is shown ✓.
+    answer.elapsed = first.unwrap_or_else(|| started.elapsed());
     answer
-}
-
-/// The host a service is asked at.
-///
-/// The round trip is measured to the host of the service ✓, so the address
-/// the service is asked at is needed ✓.
-fn service_host(service: &Service) -> Option<&'static str> {
-    let url = match &service.probe {
-        Probe::Api { url, .. } => *url,
-        Probe::Trace { url } => *url,
-        Probe::Jsonp { url, .. } => *url,
-        Probe::Hops { url, .. } => *url,
-        Probe::Reach { url } => *url,
-        Probe::Netflix => "https://www.netflix.com/",
-    };
-    crate::features::rtt::host_of(url)
-        .or_else(|| service.fallback.and_then(crate::features::rtt::host_of))
 }
 
 /// The time that is left before the deadline.
@@ -676,6 +652,7 @@ fn send(
     url: &str,
     init: Option<&Init>,
     deadline: Instant,
+    first: &mut Option<Duration>,
 ) -> Result<(u16, String), String> {
     // A place the browser fills in cannot be filled in here, so the service
     // cannot be asked.
@@ -689,9 +666,12 @@ fn send(
             .body(init.body.to_string()),
         None => client.get(url),
     };
+    let started = Instant::now();
     match request.timeout(left(deadline)).send() {
         Err(error) => Err(reason_of(&error)),
         Ok(response) => {
+            // The head of the answer has come ✓, so the first byte is here ✓.
+            first.get_or_insert_with(|| started.elapsed());
             let status = response.status().as_u16();
             let body = response.text().unwrap_or_default();
             Ok((status, body))
@@ -702,14 +682,21 @@ fn send(
 /// Counts the redirects the service adds.
 ///
 /// The redirects are not followed automatically, so they are counted here.
-fn count_hops(client: &reqwest::blocking::Client, url: &str, deadline: Instant) -> (usize, u16) {
+fn count_hops(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    deadline: Instant,
+    first: &mut Option<Duration>,
+) -> (usize, u16) {
     let mut hops = 0;
     let mut current = url.to_string();
     let mut status = 0;
     for _ in 0..10 {
+        let started = Instant::now();
         let Ok(response) = client.get(&current).timeout(left(deadline)).send() else {
             return (hops, status);
         };
+        first.get_or_insert_with(|| started.elapsed());
         status = response.status().as_u16();
         if (300..400).contains(&status) {
             let Some(location) = response.headers().get("location") else {
@@ -739,10 +726,14 @@ fn count_hops(client: &reqwest::blocking::Client, url: &str, deadline: Instant) 
 ///
 /// Netflix answers only its own country's path directly, so the countries are
 /// tried one after another.
-fn netflix_region(client: &reqwest::blocking::Client, deadline: Instant) -> (Option<String>, u16) {
+fn netflix_region(
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    first: &mut Option<Duration>,
+) -> (Option<String>, u16) {
     for country in NETFLIX_TRY.split_whitespace() {
         let url = format!("https://www.netflix.com/{country}/");
-        let (hops, status) = count_hops(client, &url, deadline);
+        let (hops, status) = count_hops(client, &url, deadline, first);
         if status == 200 && hops == 0 {
             return (Some(country.to_string()), status);
         }

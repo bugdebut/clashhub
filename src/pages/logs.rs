@@ -21,7 +21,9 @@ use gpui_kit::*;
 use crate::app::{App, CORE_LOG_TAB, PROGRAM_LOG_TAB};
 use crate::features::core_logs;
 use crate::features::logging::{self, LogRow};
-use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
+use crate::pages::components::data_table::{
+    GroupButton, GroupColor, ShellDelegate, TableColumn, TableControls, TableShell,
+};
 use crate::pages::settings::app_entity;
 
 /// The tabs of the page.
@@ -38,14 +40,17 @@ const COLUMNS: [(&str, &str, f32); 4] = [
     ("message", "内容", 600.),
 ];
 
-/// The buttons of the level filter: the text on the button and the group of
-/// the lines it keeps.
-const LEVELS: [(&str, &str); 5] = [
-    ("全部", ""),
-    ("错误", "error"),
-    ("警告", "warn"),
-    ("信息", "info"),
-    ("调试", "debug"),
+/// The buttons of the level filter: the text on the button, the group of the
+/// lines it keeps, and the colour of that level.
+///
+/// The text of a button is the colour of the level it stands for ✓, so the
+/// reader sees what the button filters by ✓.
+const LEVELS: [GroupButton; 5] = [
+    GroupButton::new("全部", ""),
+    GroupButton::colored("错误", "error", GroupColor::Danger),
+    GroupButton::colored("警告", "warn", GroupColor::Warning),
+    GroupButton::new("信息", "info"),
+    GroupButton::colored("调试", "debug", GroupColor::Muted),
 ];
 
 /// Page ID: page.logs

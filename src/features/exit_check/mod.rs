@@ -471,14 +471,12 @@ pub struct Probe {
     pub colo: Option<String>,
     /// Why the site did not answer, when it did not.
     pub reason: Option<String>,
-    /// How long the request took.
-    pub elapsed: Duration,
-    /// How long the round trip to the site took.
+    /// How long the first byte of the answer took.
     ///
-    /// This is the time the path needs ✓: the site is asked the first
-    /// question of a handshake ✓ and its answer is waited for ✓, so the time
-    /// the site takes to answer itself is not in it ✓.
-    pub rtt: Option<Duration>,
+    /// This is the time the request was sent and the answer began to come
+    /// back ✓: the tunnel ✓, the handshake ✓ and the site beginning to
+    /// answer ✓ are in it ✓, but the rest of the answer is not ✓.
+    pub elapsed: Duration,
 }
 
 impl Probe {
@@ -608,7 +606,6 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                     colo: None,
                     reason: Some("请求无法发出".to_string()),
                     elapsed: Duration::ZERO,
-                    rtt: None,
                 }));
             }
             return;
@@ -624,7 +621,7 @@ pub fn run(targets: &[Target], proxy: Option<&str>, tx: Sender<Message>) {
                 let Some(target) = targets.get(index) else {
                     break;
                 };
-                let probe = probe(&client, proxy, target);
+                let probe = probe(&client, target);
                 let _ = tx.send(Message::Probe(probe));
             });
         }
@@ -649,7 +646,7 @@ fn client(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
 }
 
 /// Asks one site which address it sees.
-fn probe(client: &reqwest::blocking::Client, proxy: Option<&str>, target: &Target) -> Probe {
+fn probe(client: &reqwest::blocking::Client, target: &Target) -> Probe {
     let started = Instant::now();
     let url = target.url();
     let mut probe = Probe {
@@ -661,13 +658,16 @@ fn probe(client: &reqwest::blocking::Client, proxy: Option<&str>, target: &Targe
         colo: None,
         reason: None,
         elapsed: Duration::ZERO,
-        rtt: None,
     };
+    // The answer begins when the head of it comes ✓, so the time is read
+    // there ✓: what the site says afterwards is not part of it ✓.
     match client.get(&url).send() {
         Err(error) => {
+            probe.elapsed = started.elapsed();
             probe.reason = Some(reason_of(&error));
         }
         Ok(response) => {
+            probe.elapsed = started.elapsed();
             let code = response.status().as_u16();
             let success = response.status().is_success();
             let body = response.text().unwrap_or_default();
@@ -685,10 +685,6 @@ fn probe(client: &reqwest::blocking::Client, proxy: Option<&str>, target: &Targe
             }
         }
     }
-    probe.elapsed = started.elapsed();
-    // The round trip to the site is measured on its own ✓, so the table can
-    // say how far the route is ✓.
-    probe.rtt = crate::features::rtt::round_trip(proxy, target.host, 443);
     probe
 }
 
@@ -805,7 +801,6 @@ mod tests {
             colo: Some("HKG".to_string()),
             reason: None,
             elapsed: std::time::Duration::ZERO,
-            rtt: None,
         });
         report.put(super::Probe {
             name: "b".to_string(),
@@ -816,7 +811,6 @@ mod tests {
             colo: Some("HKG".to_string()),
             reason: None,
             elapsed: std::time::Duration::ZERO,
-            rtt: None,
         });
         report.put(super::Probe {
             name: "c".to_string(),
@@ -827,7 +821,6 @@ mod tests {
             colo: None,
             reason: Some("请求超时".to_string()),
             elapsed: std::time::Duration::ZERO,
-            rtt: None,
         });
         assert_eq!(report.ok_count(), 2);
         assert_eq!(report.fail_count(), 1);
@@ -848,7 +841,6 @@ mod tests {
                 colo: None,
                 reason: None,
                 elapsed: std::time::Duration::ZERO,
-                rtt: None,
             });
         }
         assert_eq!(report.probes.len(), 1);
@@ -867,7 +859,6 @@ mod tests {
                 colo: None,
                 reason: None,
                 elapsed: std::time::Duration::ZERO,
-                rtt: None,
             });
         }
         assert_eq!(report.exits().len(), 2);

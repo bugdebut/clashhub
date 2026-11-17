@@ -492,7 +492,7 @@ impl ProbeDelegate {
             "ip" => probe.ip.clone().unwrap_or_default(),
             "loc" => probe.loc.clone().unwrap_or_default(),
             "colo" => probe.colo.clone().unwrap_or_default(),
-            "elapsed" => format!("{}ms", time_of(probe).as_millis()),
+            "elapsed" => format!("{}ms", probe.elapsed.as_millis()),
             "outcome" => probe.outcome(),
             _ => String::new(),
         }
@@ -626,17 +626,14 @@ fn colo_of(row: &Row) -> String {
         .unwrap_or_default()
 }
 
-/// How long the round trip to the site took.
-///
-/// This is the time the path needs ✓; when it could not be measured ✓, the
-/// time the request took is shown ✓.
-fn time_of(probe: &exit_check::Probe) -> std::time::Duration {
-    probe.rtt.unwrap_or(probe.elapsed)
-}
-
 /// The time the column shows, for the order of the rows.
+///
+/// It is the time until the first byte of the answer came ✓.
 fn elapsed_of(row: &Row) -> std::time::Duration {
-    row.result.as_ref().map(time_of).unwrap_or_default()
+    row.result
+        .as_ref()
+        .map(|probe| probe.elapsed)
+        .unwrap_or_default()
 }
 
 /// What the site answered.
@@ -756,7 +753,7 @@ impl TableDelegate for ProbeDelegate {
                 match self.rows[row].result.as_ref() {
                     Some(probe) if !asked => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(time_of(probe), cx))
+                        .text_color(super::delay_color(probe.elapsed, cx))
                         .child(text)
                         .into_any_element(),
                     _ if asked || self.running => {
@@ -764,7 +761,7 @@ impl TableDelegate for ProbeDelegate {
                     }
                     Some(probe) => div()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(time_of(probe), cx))
+                        .text_color(super::delay_color(probe.elapsed, cx))
                         .child(text)
                         .into_any_element(),
                     None => div().into_any_element(),
