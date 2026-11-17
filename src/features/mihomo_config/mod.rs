@@ -417,12 +417,17 @@ fn regenerate_runtime(cx: &mut App) {
         ),
     };
     let problem = match SubscriptionStore::from_app_data() {
-        Ok(store) => runtime_config::regenerate(
+        Ok(store) => match runtime_config::regenerate(
             &custom,
             &store,
             &directory.join("runtime.yaml"),
             &health_check,
-        ),
+        ) {
+            // The warnings are not a failure ✓: the configuration is written ✓.
+            Ok(warnings) if !warnings.is_empty() => Some(warnings.join("；")),
+            Ok(_) => None,
+            Err(problem) => Some(problem),
+        },
         Err(error) => Some(format!("生成运行时配置失败：{error}")),
     };
     if let Some(problem) = problem {

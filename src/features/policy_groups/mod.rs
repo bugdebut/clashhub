@@ -70,6 +70,35 @@ pub fn is_default_group(group: &PolicyGroup) -> bool {
     group.id == DEFAULT_GROUP_ID
 }
 
+/// Leaves out the members that are gone.
+///
+/// A member that points at an exit group that is not there any more is left
+/// out ✓, and so is a member that points at a node that is not there any
+/// more ✓. The built-in group is always there ✓, so it stays ✓.
+///
+/// The ids that are not known (`None`) ✓ mean that the caller could not read
+/// them ✓: nothing is left out then ✓, because a member that is there may
+/// look like one that is gone ✓.
+///
+/// A node of a subscription that is off is not gone ✓, as long as the caller
+/// counts the nodes of every subscription ✓.
+pub fn existing_members(
+    members: &[PolicyMember],
+    exit_ids: Option<&[String]>,
+    node_ids: Option<&[String]>,
+) -> Vec<PolicyMember> {
+    members
+        .iter()
+        .filter(|member| match member {
+            PolicyMember::Group { id } => {
+                id == DEFAULT_GROUP_ID || exit_ids.is_none_or(|ids| ids.contains(id))
+            }
+            PolicyMember::Node { id } => node_ids.is_none_or(|ids| ids.contains(id)),
+        })
+        .cloned()
+        .collect()
+}
+
 /// What a policy group picks as a member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -310,6 +339,50 @@ mod tests {
             default_group: None,
             node_names,
         }
+    }
+
+    #[test]
+    fn a_member_that_is_gone_is_left_out() {
+        let members = vec![
+            default_member(),
+            PolicyMember::Group {
+                id: "g1".to_string(),
+            },
+            PolicyMember::Group {
+                id: "g-gone".to_string(),
+            },
+            PolicyMember::Node {
+                id: "sub/01".to_string(),
+            },
+            PolicyMember::Node {
+                id: "sub/gone".to_string(),
+            },
+        ];
+        let kept = existing_members(
+            &members,
+            Some(&["g1".to_string()]),
+            Some(&["sub/01".to_string()]),
+        );
+        // The built-in group stays ✓, the ones that are gone are left out ✓.
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0], default_member());
+        assert_eq!(kept[1], members[1]);
+        assert_eq!(kept[2], members[3]);
+    }
+
+    #[test]
+    fn a_member_stays_when_the_ids_are_not_known() {
+        let members = vec![
+            PolicyMember::Group {
+                id: "g1".to_string(),
+            },
+            PolicyMember::Node {
+                id: "sub/01".to_string(),
+            },
+        ];
+        // The ids could not be read ✓, so nothing is left out ✓.
+        let kept = existing_members(&members, None, None);
+        assert_eq!(kept, members);
     }
 
     #[test]

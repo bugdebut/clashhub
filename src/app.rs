@@ -1179,8 +1179,14 @@ impl App {
             }
         };
         let health_check = provider_health_check(cx);
-        if let Some(problem) = regenerate(&custom, store, &path, &health_check) {
-            self.subscriptions.page_problem = Some(problem);
+        match regenerate(&custom, store, &path, &health_check) {
+            // The warnings are not a failure ✓: the configuration is written ✓
+            // and the core can start ✓.
+            Ok(warnings) if !warnings.is_empty() => {
+                self.subscriptions.page_problem = Some(warnings.join("；"));
+            }
+            Ok(_) => {}
+            Err(problem) => self.subscriptions.page_problem = Some(problem),
         }
     }
 
@@ -1891,8 +1897,21 @@ impl App {
             let result = match geodata::download_missing(&data_dir, &geodata_for_worker) {
                 Err(problem) => Err(problem),
                 Ok(()) => match regenerate(&custom, &store, &config, &health_check) {
-                    Some(problem) => Err(problem),
-                    None => start_managed(&executable, &data_dir, &config, &pid_path, &log_path),
+                    // The warnings are not a failure ✓: the configuration is
+                    // written ✓, so the core starts ✓.
+                    Ok(warnings) => {
+                        if !warnings.is_empty() {
+                            crate::features::logging::warn(
+                                "core",
+                                &format!("运行时配置有 {} 条提醒", warnings.len()),
+                            );
+                            for warning in warnings {
+                                crate::features::logging::warn("core", &warning);
+                            }
+                        }
+                        start_managed(&executable, &data_dir, &config, &pid_path, &log_path)
+                    }
+                    Err(problem) => Err(problem),
                 },
             };
             let _ = tx.send(result);
@@ -2654,20 +2673,42 @@ impl App {
     /// The exit groups become the proxy groups of the core, and a policy group
     /// may point at one, so the runtime configuration has to follow the change.
     pub fn delete_node_group(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(store) = &self.subscription_store else {
+        let Some(store) = self.subscription_store.clone() else {
             self.node_groups.error = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
         };
-        if let Err(error) = node_groups::store::delete(store, id) {
+        if let Err(error) = node_groups::store::delete(&store, id) {
             self.node_groups.error = Some(error);
             cx.notify();
             return;
         }
         self.node_groups.groups.retain(|group| group.id != id);
         self.node_groups.error = None;
+        // The policy groups that held it do not hold it any more ✓, so the
+        // runtime configuration has no member that is gone ✓.
+        self.remove_exit_group_from_policy_groups(&store, id);
         self.regenerate_runtime(cx);
         cx.notify();
+    }
+
+    /// Takes an exit group out of the policy groups that held it.
+    fn remove_exit_group_from_policy_groups(&mut self, store: &SubscriptionStore, id: &str) {
+        let member = policy_groups::PolicyMember::Group { id: id.to_string() };
+        let mut changed = Vec::new();
+        for group in self.policy_groups.groups.iter_mut() {
+            if !group.members.contains(&member) {
+                continue;
+            }
+            group.members.retain(|picked| picked != &member);
+            changed.push(group.clone());
+        }
+        for group in changed {
+            if let Err(error) = policy_groups::store::save(store, &group) {
+                self.policy_groups.error = Some(error);
+                return;
+            }
+        }
     }
 
     /// Enables or disables an exit group.
@@ -3343,13 +3384,30 @@ impl App {
                 group.position = position as i64;
             }
         }
-        // Every other policy group holds the built-in group first ✓.
+        // Every other policy group holds the built-in group first ✓, and
+        // nobody holds a member that is gone ✓.
+        let exit_ids = node_groups::store::load(store).ok().map(|groups| {
+            groups
+                .iter()
+                .map(|group| group.id.clone())
+                .collect::<Vec<String>>()
+        });
+        // The nodes of every subscription are counted ✓, not only the ones
+        // that take part right now ✓: a subscription that is off does not
+        // make its nodes disappear ✓.
+        let node_ids = node_ids_in_database(store);
         let mut changed = Vec::new();
         for group in self.policy_groups.groups.iter_mut() {
-            if policy_groups::is_default_group(group) {
-                continue;
-            }
-            let members = policy_groups::with_default_member(group.members.clone());
+            let members = policy_groups::existing_members(
+                &group.members,
+                exit_ids.as_deref(),
+                node_ids.as_deref(),
+            );
+            let members = if policy_groups::is_default_group(group) {
+                members
+            } else {
+                policy_groups::with_default_member(members)
+            };
             if members != group.members {
                 group.members = members;
                 changed.push(group.clone());
@@ -4288,6 +4346,25 @@ impl App {
         self.core_run = probe_recorded(&executable, &pid_path, &log_path);
         cx.notify();
     }
+}
+
+/// The ids of the nodes the database holds.
+///
+/// Every subscription is counted ✓, not only the ones that take part right
+/// now ✓: a subscription that is off keeps its nodes ✓, so a policy group
+/// that holds one of them does not lose it ✓.
+///
+/// `None` means that the ids could not be read ✓: the caller then leaves the
+/// members alone ✓, because a member that is there may look like one that is
+/// gone ✓.
+fn node_ids_in_database(store: &SubscriptionStore) -> Option<Vec<String>> {
+    let subscriptions = store.list().ok()?;
+    let ids: Vec<String> = subscriptions
+        .into_iter()
+        .map(|subscription| subscription.id)
+        .collect();
+    let records = store.list_nodes(&ids).ok()?;
+    Some(records.into_iter().map(|record| record.id).collect())
 }
 
 fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {

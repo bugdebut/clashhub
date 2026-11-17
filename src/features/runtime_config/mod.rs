@@ -584,19 +584,55 @@ fn build_policy_groups(
         default_group: None,
     };
 
-    let mut built = Vec::new();
     // The name of every policy group that became a proxy group, by the group's
     // id. A routing rule may only point at one of these.
     let mut policy_names = std::collections::HashMap::new();
     let mut names: Vec<String> = taken.to_vec();
+    // The groups that really became a proxy group ✓, in the order they were
+    // built ✓.
+    let mut built_policies: Vec<&crate::features::policy_groups::PolicyGroup> = Vec::new();
     for policy in policies {
         if !policy.enabled {
             continue;
         }
+        if RESERVED.contains(&policy.name.as_str())
+            || all_nodes
+                .iter()
+                .any(|node| node.get("name").and_then(Value::as_str) == Some(policy.name.as_str()))
+            || names.contains(&policy.name)
+        {
+            warnings.push(format!(
+                "策略「{}」的名称与节点、内置项或其他策略重名，未生成代理组",
+                policy.name
+            ));
+            continue;
+        }
+        names.push(policy.name.clone());
+        policy_names.insert(policy.id.clone(), policy.name.clone());
+        built_policies.push(policy);
+    }
+    // The built-in group is a proxy group of the core ✓, so the groups that
+    // hold it know the name the core knows it by ✓. The name is known before
+    // the members are looked at ✓, so the order of the groups does not
+    // matter ✓.
+    members.default_group = built_policies
+        .iter()
+        .find(|policy| crate::features::policy_groups::is_default_group(policy))
+        .map(|policy| policy.name.clone());
+
+    let mut built = Vec::new();
+    for policy in built_policies {
         // A member that points at something the core does not have cannot be
         // named, so it is left out.
         for member in &policy.members {
             let missing = match member {
+                // The built-in group is a policy group ✓, so the core knows it
+                // by its own name ✓.
+                crate::features::policy_groups::PolicyMember::Group { id }
+                    if id == crate::features::policy_groups::DEFAULT_GROUP_ID =>
+                {
+                    members.default_group.is_none()
+                }
                 crate::features::policy_groups::PolicyMember::Group { id } => {
                     !group_proxies.contains_key(id)
                 }
@@ -612,25 +648,6 @@ fn build_policy_groups(
             }
         }
         let proxies = members.proxies(policy);
-        if RESERVED.contains(&policy.name.as_str())
-            || all_nodes
-                .iter()
-                .any(|node| node.get("name").and_then(Value::as_str) == Some(policy.name.as_str()))
-            || names.contains(&policy.name)
-        {
-            warnings.push(format!(
-                "策略「{}」的名称与节点、内置项或其他策略重名，未生成代理组",
-                policy.name
-            ));
-            continue;
-        }
-        names.push(policy.name.clone());
-        policy_names.insert(policy.id.clone(), policy.name.clone());
-        // The built-in group is the first one ✓, so the groups after it know
-        // the name of the core's proxy group ✓.
-        if crate::features::policy_groups::is_default_group(policy) {
-            members.default_group = Some(policy.name.clone());
-        }
         built.push(proxy_group_value(
             &policy.name,
             policy.kind,
@@ -984,29 +1001,37 @@ fn now_seconds() -> u64 {
         .unwrap_or_default()
 }
 
+/// Writes the runtime configuration.
+///
+/// The warnings are what is not quite right ✓ (a member that is gone ✓, a
+/// node that cannot be parsed ✓); the configuration is written anyway ✓, so
+/// the core can start ✓. Only a configuration that cannot be written is an
+/// error ✓.
 pub fn regenerate(
     custom: &Value,
     store: &SubscriptionStore,
     path: &Path,
     health_check: &ProviderHealthCheck,
-) -> Option<String> {
+) -> Result<Vec<String>, String> {
     let (inputs, mut problems) = read_inputs(store, now_seconds());
-    match build_runtime(
+    let built = build_runtime(
         custom,
         &inputs.profiles,
         &inputs.groups,
         &inputs.policies,
         &inputs.rules,
         health_check,
-    )
-    .and_then(|runtime| {
-        write_runtime(path, &runtime.value)?;
-        Ok(runtime.warnings)
-    }) {
-        Ok(warnings) => problems.extend(warnings),
-        Err(error) => problems.push(format!("生成运行时配置失败：{error}")),
+    );
+    match built {
+        Ok(runtime) => {
+            if let Err(error) = write_runtime(path, &runtime.value) {
+                return Err(format!("生成运行时配置失败：{error}"));
+            }
+            problems.extend(runtime.warnings);
+            Ok(problems)
+        }
+        Err(error) => Err(format!("生成运行时配置失败：{error}")),
     }
-    (!problems.is_empty()).then(|| problems.join("；"))
 }
 
 #[cfg(test)]
@@ -2603,6 +2628,86 @@ mod tests {
     /// The kinds are checked one by one, because the core refuses a rule it
     /// does not know. A kind the core refuses is a kind the page must not
     /// offer.
+    #[test]
+    fn a_member_that_is_gone_is_left_out() {
+        // The policy group holds an exit group that is not there any more ✓.
+        let policy = policy(
+            "媒体",
+            vec![crate::features::policy_groups::PolicyMember::Group {
+                id: "g-gone".to_string(),
+            }],
+        );
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile(
+                "白月光",
+                "proxies:\n  - name: 香港 01\n    type: vless\n",
+            )],
+            &[],
+            &[policy],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        let media = groups
+            .iter()
+            .find(|group| group["name"] == "媒体")
+            .expect("the policy group is a proxy group");
+        // The member that is gone is not in the group ✓, so the core can start ✓.
+        let proxies = media["proxies"].as_sequence().unwrap();
+        assert!(!proxies.iter().any(|proxy| proxy == "g-gone"));
+    }
+
+    #[test]
+    fn the_built_in_group_is_found_wherever_it_is() {
+        // The built-in group is not the first one ✓.
+        let mut default = policy(
+            "默认节点",
+            vec![crate::features::policy_groups::PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        // Another policy group ✓, which holds the built-in one ✓.
+        let other = policy(
+            "媒体",
+            vec![crate::features::policy_groups::default_member()],
+        );
+        let exit = group(
+            "香港",
+            crate::features::node_groups::GroupKind::Select,
+            "香港",
+        );
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile(
+                "白月光",
+                "proxies:\n  - name: 香港 01\n    type: vless\n",
+            )],
+            &[exit],
+            &[other, default],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        // The built-in group is there ✓, so there is nothing missing ✓.
+        assert!(runtime.warnings.is_empty(), "{:?}", runtime.warnings);
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        let media = groups
+            .iter()
+            .find(|group| group["name"] == "媒体")
+            .expect("the other group is a proxy group");
+        // The built-in group is its first member ✓.
+        assert_eq!(media["proxies"][0], "默认节点");
+    }
+
     #[test]
     fn a_policy_group_holds_the_built_in_group_first() {
         // The built-in group with the exit groups ✓.
