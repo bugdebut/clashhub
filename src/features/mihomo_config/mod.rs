@@ -858,7 +858,7 @@ mod tests {
         assert!(value_at(&runtime, "external-ui").is_none());
         assert!(value_at(&runtime, "dns.nameserver").is_none());
         assert_eq!(value_at(&runtime, "allow-lan"), Some(&Value::from(false)));
-        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(0)));
+        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(6666)));
 
         let yaml = settings.runtime_yaml().unwrap();
         let runtime_document: Value = serde_yaml::from_str(&yaml).unwrap();
@@ -926,8 +926,20 @@ mod tests {
         // default is still there ✓.
         assert_eq!(
             value_at(dns, "proxy-server-nameserver"),
-            Some(&Value::Sequence(Vec::new()))
+            Some(&Value::Sequence(vec![
+                Value::from("https://doh.pub/dns-query"),
+                Value::from("https://dns.alidns.com/dns-query"),
+            ]))
         );
+    }
+
+    #[test]
+    fn the_rule_sets_the_configuration_names_are_found() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let names = settings.rule_provider_names();
+        assert!(names.contains(&"hk-media".to_string()));
+        assert!(names.contains(&"AWAvenue".to_string()));
+        assert_eq!(names.len(), 5, "the default has five rule sets");
     }
 
     #[test]

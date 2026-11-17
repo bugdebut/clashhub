@@ -10,6 +10,7 @@ pub mod core_manager;
 pub mod core_service;
 pub mod core_stats;
 pub mod core_ws;
+pub mod default_policy;
 pub mod exit_check;
 pub mod flags;
 pub mod handshake;

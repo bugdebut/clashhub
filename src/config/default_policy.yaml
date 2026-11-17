@@ -1,0 +1,324 @@
+# 新的安装默认带的策略分组和路由规则。
+#
+# 这里存的是 mihomo 的格式：程序从 `proxy-groups` 里**只取分组配置**（名字、类型、测速地址、
+# 间隔、懒惰模式、图标），里面的成员由程序自己生成；`rules` 里的每一行是
+# `类型,内容,目标[,no-resolve]`，目标按名字对上号（直连 / 拒绝 / 默认节点 / 漏网之鱼 /
+# 别的分组）。
+#
+# 两个内置的分组不在这里：「默认节点」和「漏网之鱼」是程序自己建的。
+
+proxy-groups:
+  - name: 默认节点
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Proxy.png
+    type: select
+    proxies:
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 国外AI
+    url: https://chat.openai.com/cdn-cgi/trace
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/ChatGPT.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 华语媒体
+    url: https://viu.tv/
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/HKMTMedia.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 海外娱乐
+    url: https://www.youtube.com/s/desktop/494dd881/img/favicon.ico
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Music_Enhance.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 海淘电商
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Amazon.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 国际社交
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Heart.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 游戏专线
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Game.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: DMCA审计
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Mouse.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 广告拦截
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Advertising.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 国内网站
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/StreamingCN.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 日本网站
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/JP.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+  - name: 漏网之鱼
+    url: https://www.gstatic.com/generate_204
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Streaming!CN.png
+    type: select
+    proxies:
+      - 默认节点
+      - CN中国大陆
+      - DE德国
+      - GB英国
+      - HK香港
+      - JP日本
+      - KR韩国
+      - SG新加坡
+      - TK土耳其
+      - TW台湾省
+      - US美国
+      - 其他节点
+      - 直连
+      - 拒绝
+    interval: 300
+    timeout: 3000
+    lazy: true
+    hidden: false
+
+rules:
+  - DST-PORT,22,直连
+  - DST-PORT,3389,直连
+  - DST-PORT,5938,直连
+  - DST-PORT,7070,直连
+  - DST-PORT,19966,直连
+  - DST-PORT,21114-21119,直连
+  - DST-PORT,4118,直连
+  - DST-PORT,7654,直连
+  - DST-PORT,9118,直连
+  - DST-PORT,50000-50100,直连
+  - DST-PORT,5353,直连
+  - PROCESS-NAME,NodeBabyLinkService,直连
+  - PROCESS-NAME,NodeBabyLinkService.exe,直连
+  - GEOSITE,private,直连
+  - GEOSITE,category-container,默认节点
+  - GEOSITE,category-ai-!cn,国外AI
+  - GEOSITE,category-ai-chat-!cn,国外AI
+  - RULE-SET,hk-media,华语媒体
+  - RULE-SET,tw-media,华语媒体
+  - RULE-SET,biliintl-media,华语媒体
+  - GEOSITE,category-entertainment,海外娱乐
+  - GEOSITE,category-ecommerce,海淘电商
+  - GEOSITE,paypal,海淘电商
+  - GEOSITE,category-communication,国际社交
+  - GEOSITE,category-social-media-!cn,国际社交
+  - GEOSITE,category-game-accelerator-cn,直连
+  - GEOSITE,category-games-!cn,游戏专线
+  - RULE-SET,dmca,DMCA审计
+  - GEOSITE,category-ads,广告拦截
+  - RULE-SET,AWAvenue,广告拦截
+  - GEOSITE,cn,国内网站
+  - GEOSITE,geolocation-cn@cn,国内网站
+  - GEOSITE,apple@cn,国内网站
+  - GEOSITE,microsoft@cn,国内网站
+  - GEOIP,jp,日本网站,no-resolve
+  - GEOSITE,category-bank-jp,日本网站
+  - DOMAIN-SUFFIX,jp,日本网站
+  - MATCH,漏网之鱼

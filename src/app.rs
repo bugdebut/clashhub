@@ -26,6 +26,7 @@ use crate::{
     },
     features::core_service,
     features::core_stats,
+    features::default_policy,
     features::exit_check,
     features::logging,
     features::mihomo_config::MihomoSettings,
@@ -489,6 +490,7 @@ impl Default for App {
         };
         // The nodes of the subscriptions that were added before the database
         // held them are written now.
+        app.seed_default_policy();
         app.sync_stored_nodes();
         app.import_legacy_groups();
         app.load_node_catalog();
@@ -2396,6 +2398,22 @@ impl App {
             }
         }
         let _ = std::fs::rename(&path, path.with_extension("yaml.migrated"));
+    }
+
+    /// Writes the default groups and rules into the database, when it is empty.
+    ///
+    /// A new installation has no groups and no rules of its own, so it starts
+    /// with the ones of the default file. A database that holds something
+    /// already is the user's, and it is left alone.
+    fn seed_default_policy(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        match default_policy::seed(store) {
+            Ok(true) => logging::info("app", "已写入默认的策略分组和路由规则"),
+            Ok(false) => {}
+            Err(error) => logging::error("app", &format!("写入默认策略失败：{error}")),
+        }
     }
 
     /// Writes the nodes of the subscriptions that have none in the database.
