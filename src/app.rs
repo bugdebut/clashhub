@@ -1382,6 +1382,10 @@ impl App {
                                     }
                                 }
                                 app.refresh_subscriptions();
+                                // The nodes of the subscription changed ✓, so
+                                // the members that point at the ones that are
+                                // gone are left out ✓.
+                                app.tidy_policy_groups();
                                 app.regenerate_runtime(cx);
                                 cx.notify();
                             })
@@ -1759,6 +1763,9 @@ impl App {
             }
         }
         self.refresh_subscriptions();
+        // A subscription that is off does not give its nodes to the core ✓,
+        // so the members that point at them are left out ✓.
+        self.tidy_policy_groups();
         self.regenerate_runtime(cx);
         cx.notify();
     }
@@ -1839,6 +1846,9 @@ impl App {
             self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
         }
         self.refresh_subscriptions();
+        // The nodes of the subscription are gone ✓, so the members that
+        // point at them are left out ✓.
+        self.tidy_policy_groups();
         self.regenerate_runtime(cx);
         self.close_delete_subscription_dialog(cx);
         cx.notify();
@@ -3392,10 +3402,10 @@ impl App {
                 .map(|group| group.id.clone())
                 .collect::<Vec<String>>()
         });
-        // The nodes of every subscription are counted ✓, not only the ones
-        // that take part right now ✓: a subscription that is off does not
-        // make its nodes disappear ✓.
-        let node_ids = node_ids_in_database(store);
+        // The nodes the core knows ✓: a subscription that is off does not
+        // give its nodes to the core ✓, so the members that point at them
+        // are left out ✓.
+        let node_ids = node_ids_the_core_knows(store);
         let mut changed = Vec::new();
         for group in self.policy_groups.groups.iter_mut() {
             let members = policy_groups::existing_members(
@@ -3419,6 +3429,19 @@ impl App {
                 return;
             }
         }
+    }
+
+    /// Cleans the policy groups up: the members that are gone are left out.
+    ///
+    /// The members that point at an exit group or a node that is not there
+    /// any more are left out ✓, and the change is written ✓. The built-in
+    /// group is made if it is not there ✓, and every other group holds it
+    /// first ✓.
+    fn tidy_policy_groups(&mut self) {
+        let Some(store) = self.subscription_store.clone() else {
+            return;
+        };
+        self.ensure_default_group(&store);
     }
 
     /// Reads the member every group of the running core points at.
@@ -4348,20 +4371,24 @@ impl App {
     }
 }
 
-/// The ids of the nodes the database holds.
+/// The ids of the nodes the core knows.
 ///
-/// Every subscription is counted ✓, not only the ones that take part right
-/// now ✓: a subscription that is off keeps its nodes ✓, so a policy group
-/// that holds one of them does not lose it ✓.
+/// Only the subscriptions that are on are counted ✓: a subscription that is
+/// off does not give its nodes to the core ✓, so a member that points at one
+/// of them points at nothing ✓ and is left out ✓.
+///
+/// A subscription that is on but whose traffic is used up keeps its nodes ✓,
+/// because it may come back ✓.
 ///
 /// `None` means that the ids could not be read ✓: the caller then leaves the
 /// members alone ✓, because a member that is there may look like one that is
 /// gone ✓.
-fn node_ids_in_database(store: &SubscriptionStore) -> Option<Vec<String>> {
+fn node_ids_the_core_knows(store: &SubscriptionStore) -> Option<Vec<String>> {
     let subscriptions = store.list().ok()?;
     let ids: Vec<String> = subscriptions
-        .into_iter()
-        .map(|subscription| subscription.id)
+        .iter()
+        .filter(|subscription| subscription.enabled)
+        .map(|subscription| subscription.id.clone())
         .collect();
     let records = store.list_nodes(&ids).ok()?;
     Some(records.into_iter().map(|record| record.id).collect())
@@ -4464,6 +4491,80 @@ mod subscription_log_tests {
         let message = App::subscription_failed_message("白月光", "下载订阅失败：HTTP 500");
         assert!(message.contains("白月光"), "{message}");
         assert!(message.contains("下载订阅失败"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod node_ids_tests {
+    use super::node_ids_the_core_knows;
+    use crate::features::subscription_manager::model::{
+        SubscriptionPayload, SubscriptionSettingsPatch, SubscriptionUsage,
+    };
+    use crate::features::subscription_manager::store::SubscriptionStore;
+
+    /// A store with two subscriptions: one is on, the other one is off.
+    fn store_with_an_off_subscription() -> (SubscriptionStore, std::path::PathBuf) {
+        // The name has to be unique for every call: two tests that run at the
+        // same time would otherwise open the same database.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "yanet-clash-node-ids-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        let store =
+            SubscriptionStore::new(root.join("subscriptions.sqlite3"), root.join("subscribes"))
+                .unwrap();
+        let payload = SubscriptionPayload {
+            name: Some("测试订阅".to_string()),
+            usage: SubscriptionUsage {
+                upload: 0,
+                download: 0,
+                total: 0,
+                expire: None,
+            },
+            profile_text: "proxies:\n  - name: 示例节点\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n".to_string(),
+            skipped: 0,
+        };
+        store.add("https://example.com", "ua", &payload).unwrap();
+        // A second subscription, which is off ✓.
+        store.add("https://example.org", "ua", &payload).unwrap();
+        let subscriptions = store.list().unwrap();
+        let off = subscriptions
+            .iter()
+            .find(|subscription| subscription.id != subscriptions[0].id)
+            .unwrap();
+        store
+            .update_settings(
+                &off.id,
+                SubscriptionSettingsPatch {
+                    enabled: Some(false),
+                    ..SubscriptionSettingsPatch::default()
+                },
+            )
+            .unwrap();
+        (store, root)
+    }
+
+    #[test]
+    fn the_nodes_of_a_subscription_that_is_off_are_not_the_nodes_the_core_knows() {
+        let (store, root) = store_with_an_off_subscription();
+        let subscriptions = store.list().unwrap();
+        let on = subscriptions
+            .iter()
+            .find(|subscription| subscription.enabled)
+            .unwrap();
+        let off = subscriptions
+            .iter()
+            .find(|subscription| !subscription.enabled)
+            .unwrap();
+        let ids = node_ids_the_core_knows(&store).unwrap();
+        // The nodes of the subscription that is on are there ✓.
+        assert!(ids.contains(&format!("{}/示例节点", on.id)), "{ids:?}");
+        // The nodes of the subscription that is off are not ✓: the core does
+        // not get them ✓.
+        assert!(!ids.contains(&format!("{}/示例节点", off.id)), "{ids:?}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

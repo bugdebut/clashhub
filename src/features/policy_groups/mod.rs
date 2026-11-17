@@ -80,8 +80,9 @@ pub fn is_default_group(group: &PolicyGroup) -> bool {
 /// them ✓: nothing is left out then ✓, because a member that is there may
 /// look like one that is gone ✓.
 ///
-/// A node of a subscription that is off is not gone ✓, as long as the caller
-/// counts the nodes of every subscription ✓.
+/// The node ids are the nodes the core knows ✓: a subscription that is off
+/// does not give its nodes to the core ✓, so the members that point at them
+/// are left out ✓.
 pub fn existing_members(
     members: &[PolicyMember],
     exit_ids: Option<&[String]>,
