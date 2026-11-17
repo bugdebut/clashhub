@@ -2065,6 +2065,7 @@ mod tests {
         target: &str,
     ) -> crate::features::routing_rules::RoutingRule {
         crate::features::routing_rules::RoutingRule {
+            no_resolve: false,
             id: format!("r-{value}"),
             kind,
             value: value.to_string(),
@@ -2733,6 +2734,7 @@ mod tests {
             position: 0,
         };
         let rule = crate::features::routing_rules::RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -2762,6 +2764,7 @@ mod tests {
     fn a_rule_that_points_at_the_built_in_group_is_written() {
         let (store, root) = store_with_a_node();
         let rule = crate::features::routing_rules::RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -2809,6 +2812,7 @@ mod tests {
         };
         // A GeoSite list that is not in the geosite data: the core refuses it.
         let rule = crate::features::routing_rules::RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::Geosite,
             value: "55".to_string(),
@@ -2842,6 +2846,7 @@ mod tests {
         let (store, root) = store_with_a_node();
         // A GeoSite list that is not in the geosite data: the core refuses it.
         let rule = crate::features::routing_rules::RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::Geosite,
             value: "55".to_string(),
@@ -2903,6 +2908,7 @@ mod tests {
             RuleKind::Uid => "1001",
             RuleKind::Network => "tcp",
             RuleKind::Dscp => "4",
+            RuleKind::RuleSet => "hk-media",
             RuleKind::Match => "",
         }
     }
@@ -3059,6 +3065,7 @@ mod tests {
                 continue;
             }
             let rule = crate::features::routing_rules::RoutingRule {
+                no_resolve: false,
                 id: "r1".to_string(),
                 kind,
                 value: content_for(kind).to_string(),
@@ -3066,8 +3073,15 @@ mod tests {
                 enabled: true,
                 position: 0,
             };
+            // A rule set has to be in the configuration ✓, so the core can
+            // find it ✓.
+            let source = if kind == crate::features::routing_rules::RuleKind::RuleSet {
+                "mode: rule\nrule-providers:\n  hk-media:\n    type: inline\n    behavior: classical\n    format: text\n    payload:\n      - example.com\n"
+            } else {
+                "mode: rule\n"
+            };
             let value = candidate_runtime(
-                &custom("mode: rule\n"),
+                &custom(source),
                 &store,
                 None,
                 None,

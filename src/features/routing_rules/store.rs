@@ -34,6 +34,7 @@ fn rule_to_row(rule: &RoutingRule) -> RoutingRuleRow {
         kind: rule.kind.config_name().to_string(),
         value: rule.value.clone(),
         target: rule.target.clone(),
+        no_resolve: rule.no_resolve,
         enabled: rule.enabled,
         position: rule.position,
     }
@@ -49,6 +50,7 @@ fn rule_from_row(row: &RoutingRuleRow) -> RoutingRule {
             .unwrap_or_default(),
         value: row.value.clone(),
         target: row.target.clone(),
+        no_resolve: row.no_resolve,
         enabled: row.enabled,
         position: row.position,
     }
@@ -61,6 +63,7 @@ mod tests {
     #[test]
     fn a_rule_survives_the_round_trip_through_a_row() {
         let original = RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -78,6 +81,7 @@ mod tests {
     #[test]
     fn an_unknown_kind_falls_back_to_the_default() {
         let row = RoutingRuleRow {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: "SOMETHING".to_string(),
             value: String::new(),

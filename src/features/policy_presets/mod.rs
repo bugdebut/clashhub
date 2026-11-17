@@ -537,6 +537,7 @@ mod tests {
 
     fn rule() -> RoutingRule {
         RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: RuleKind::DomainSuffix,
             value: "google.com".to_string(),

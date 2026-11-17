@@ -176,6 +176,24 @@ impl MihomoSettings {
         self.value(path).as_str().unwrap_or_default().to_string()
     }
 
+    /// The names of the rule sets the core knows.
+    ///
+    /// A rule set is written in the configuration under `rule-providers`, and a
+    /// routing rule of the kind `RULE-SET` points at one of them by its name.
+    /// The names are in the order the configuration lists them.
+    pub fn rule_provider_names(&self) -> Vec<String> {
+        self.values
+            .get("rule-providers")
+            .and_then(Value::as_mapping)
+            .map(|providers| {
+                providers
+                    .keys()
+                    .filter_map(|key| key.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether a setting is on, by its path.
     pub fn bool_at(&self, path: &str) -> bool {
         self.value(path).as_bool().unwrap_or_default()

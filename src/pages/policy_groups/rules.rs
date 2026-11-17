@@ -7,6 +7,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
@@ -420,6 +421,12 @@ struct RuleEditorState {
     kind_select: Entity<SelectState<RuleKindDelegate>>,
     /// The content the rule matches.
     value: Entity<InputState>,
+    /// The rule sets the core knows, by their name.
+    ///
+    /// A rule of the kind 规则集 points at one of them ✓.
+    rule_sets: Vec<String>,
+    /// Whether the rule does not resolve the domain before it matches.
+    no_resolve: bool,
     /// The proxy group the matched traffic goes to.
     target: String,
     /// The targets the picker offers: the policy groups, the built-in group and
@@ -437,6 +444,7 @@ impl RuleEditorState {
     /// The rule the dialog describes.
     fn rule(&self, cx: &gpui_kit::App) -> RoutingRule {
         RoutingRule {
+            no_resolve: self.no_resolve,
             id: self.id.clone(),
             kind: self.kind,
             value: self.value.read(cx).value().trim().to_string(),
@@ -457,9 +465,13 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
     let kind = target.kind;
     let value = target.value.clone();
     let rule_target = target.target.clone();
+    let no_resolve = target.no_resolve;
 
     // The picker offers the policy groups that exist right now.
     let targets = read_targets(window, cx);
+    // The rule sets the core knows, so a rule of that kind can be picked from
+    // the list instead of being written by hand.
+    let rule_sets = read_rule_sets(cx);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
@@ -483,6 +495,8 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                 kind,
                 kind_select,
                 value: cx.new(|cx| InputState::new(window, cx).default_value(value)),
+                rule_sets: rule_sets.clone(),
+                no_resolve,
                 target: rule_target.clone(),
                 targets: targets.clone(),
                 error: None,
@@ -498,7 +512,11 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
         let kind_select = state.read(cx).kind_select.clone();
         let kind = state.read(cx).kind;
         let value_input = state.read(cx).value.clone();
+        let no_resolve = state.read(cx).no_resolve;
         let target_button = target_picker(&state, cx);
+        // A rule of the kind 规则集 points at a rule set ✓, so the content is
+        // picked from the list the core knows ✓.
+        let rule_set_button = rule_set_picker(&state, cx);
 
         dialog
             .title(if is_new {
@@ -533,9 +551,36 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                             Form::new()
                                 .label_layout(Axis::Horizontal)
                                 .label_width(px(96.0))
-                                .children([field()
-                                    .label("匹配内容")
-                                    .child(Input::new(&value_input).aria_label("匹配内容"))]),
+                                .children([field().label("匹配内容").child(
+                                    if kind == RuleKind::RuleSet {
+                                        rule_set_button.into_any_element()
+                                    } else {
+                                        Input::new(&value_input)
+                                            .aria_label("匹配内容")
+                                            .into_any_element()
+                                    },
+                                )]),
+                        )
+                    })
+                    .when(kind.allows_no_resolve(), |this| {
+                        this.child(
+                            Form::new()
+                                .label_layout(Axis::Horizontal)
+                                .label_width(px(96.0))
+                                .children([field().label("不解析域名").child(
+                                    Checkbox::new("routing-rule-no-resolve")
+                                        .checked(no_resolve)
+                                        .accessibility_label("不解析域名")
+                                        .on_click({
+                                            let state = state.clone();
+                                            move |checked, _, cx| {
+                                                state.update(cx, |state, cx| {
+                                                    state.no_resolve = *checked;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )]),
                         )
                     })
                     .child(
@@ -651,6 +696,47 @@ fn read_targets(window: &mut Window, cx: &mut gpui_kit::App) -> Vec<(String, Str
         routing_rules::REJECT.to_string(),
     ));
     targets
+}
+
+/// The rule sets the core knows, by their name.
+///
+/// A rule of the kind 规则集 points at one of them ✓, and the rule sets are
+/// written in the configuration of the core ✓, so they are read from there ✓.
+fn read_rule_sets(cx: &gpui_kit::App) -> Vec<String> {
+    cx.global::<crate::features::mihomo_config::MihomoSettings>()
+        .rule_provider_names()
+}
+
+/// The picker for the rule set a rule points at.
+fn rule_set_picker(state: &Entity<RuleEditorState>, cx: &mut gpui_kit::App) -> impl IntoElement {
+    let current = state.read(cx).value.read(cx).value().to_string();
+    let rule_sets = state.read(cx).rule_sets.clone();
+    let label = if current.trim().is_empty() {
+        "请选择".to_string()
+    } else {
+        current.clone()
+    };
+    Button::new("routing-rule-rule-set")
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu({
+            let state = state.clone();
+            let current = current.clone();
+            move |mut menu, _, _| {
+                for name in rule_sets.clone() {
+                    let checked = name == current;
+                    let state = state.clone();
+                    let name = name.clone();
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                        move |_, window, cx| {
+                            let value = state.read(cx).value.clone();
+                            value.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                        },
+                    ));
+                }
+                menu
+            }
+        })
 }
 
 /// The picker for the group the matched traffic goes to.

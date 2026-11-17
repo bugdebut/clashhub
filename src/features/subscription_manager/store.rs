@@ -83,6 +83,8 @@ pub struct RoutingRuleRow {
     /// The proxy group the matched traffic goes to: the id of a policy group,
     /// or `DIRECT` or `REJECT`.
     pub target: String,
+    /// Whether the rule does not resolve the domain before it matches.
+    pub no_resolve: bool,
     pub enabled: bool,
     pub position: i64,
 }
@@ -646,7 +648,7 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
-                "SELECT id, kind, value, target, enabled, position FROM routing_rules
+                "SELECT id, kind, value, target, no_resolve, enabled, position FROM routing_rules
                  ORDER BY position, id",
             )
             .map_err(|error| error.to_string())?;
@@ -661,12 +663,13 @@ impl SubscriptionStore {
     pub fn save_routing_rule(&self, rule: &RoutingRuleRow) -> Result<(), String> {
         self.connect()?
             .execute(
-                "INSERT INTO routing_rules (id, kind, value, target, enabled, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO routing_rules (id, kind, value, target, no_resolve, enabled, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                     kind = excluded.kind,
                     value = excluded.value,
                     target = excluded.target,
+                    no_resolve = excluded.no_resolve,
                     enabled = excluded.enabled,
                     position = excluded.position",
                 params![
@@ -674,6 +677,7 @@ impl SubscriptionStore {
                     rule.kind,
                     rule.value,
                     rule.target,
+                    rule.no_resolve as i32,
                     rule.enabled as i32,
                     rule.position,
                 ],
@@ -979,6 +983,16 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 13 {
+            // Whether a rule does not resolve the domain before it matches. The
+            // rules that are already there do not resolve the domain.
+            connection
+                .execute_batch(
+                    "ALTER TABLE routing_rules ADD COLUMN no_resolve INTEGER NOT NULL DEFAULT 0;
+                     PRAGMA user_version = 13;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -1064,14 +1078,16 @@ fn policy_group_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyGrou
 }
 
 fn routing_rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutingRuleRow> {
-    let enabled: i32 = row.get(4)?;
+    let no_resolve: i32 = row.get(4)?;
+    let enabled: i32 = row.get(5)?;
     Ok(RoutingRuleRow {
         id: row.get(0)?,
         kind: row.get(1)?,
         value: row.get(2)?,
         target: row.get(3)?,
+        no_resolve: no_resolve != 0,
         enabled: enabled != 0,
-        position: row.get(5)?,
+        position: row.get(6)?,
     })
 }
 
@@ -1179,7 +1195,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1536,6 +1552,7 @@ mod tests {
 
         let (store, root) = temporary_store();
         let rule = RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind: RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -1553,6 +1570,7 @@ mod tests {
 
         // The rules keep the order they are tried in.
         let second = RoutingRule {
+            no_resolve: false,
             id: "r2".to_string(),
             kind: RuleKind::Match,
             value: String::new(),

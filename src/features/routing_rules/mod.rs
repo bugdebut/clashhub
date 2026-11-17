@@ -86,6 +86,11 @@ pub enum RuleKind {
     Network,
     /// The DSCP mark of the request.
     Dscp,
+    /// A set of domains or addresses from a rule set.
+    ///
+    /// The rule set itself is written in the configuration of the core, under
+    /// `rule-providers`, and the core fetches it.
+    RuleSet,
     /// Every request. It has no content.
     Match,
 }
@@ -143,7 +148,7 @@ impl RuleKind {
     ///
     /// The kinds of one group are next to each other, so the page can show a
     /// title whenever the group changes.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         // 域名
         Self::Domain,
         Self::DomainSuffix,
@@ -181,6 +186,7 @@ impl RuleKind {
         Self::Uid,
         Self::Network,
         Self::Dscp,
+        Self::RuleSet,
         Self::Match,
     ];
 
@@ -205,7 +211,9 @@ impl RuleKind {
             | Self::ProcessPath
             | Self::ProcessPathWildcard
             | Self::ProcessPathRegex => RuleGroup::Process,
-            Self::Uid | Self::Network | Self::Dscp | Self::Match => RuleGroup::Other,
+            Self::Uid | Self::Network | Self::Dscp | Self::RuleSet | Self::Match => {
+                RuleGroup::Other
+            }
         }
     }
 
@@ -242,6 +250,7 @@ impl RuleKind {
             Self::Uid => "UID",
             Self::Network => "NETWORK",
             Self::Dscp => "DSCP",
+            Self::RuleSet => "RULE-SET",
             Self::Match => "MATCH",
         }
     }
@@ -279,6 +288,7 @@ impl RuleKind {
             Self::Uid => "用户 ID",
             Self::Network => "网络协议",
             Self::Dscp => "DSCP 标记",
+            Self::RuleSet => "规则集",
             Self::Match => "匹配所有",
         }
     }
@@ -316,6 +326,7 @@ impl RuleKind {
             Self::Uid => "例如 1001",
             Self::Network => "例如 tcp",
             Self::Dscp => "例如 4",
+            Self::RuleSet => "例如 hk-media",
             Self::Match => "",
         }
     }
@@ -325,6 +336,32 @@ impl RuleKind {
     /// `MATCH` matches every request, so it needs nothing.
     pub const fn needs_value(self) -> bool {
         !matches!(self, Self::Match)
+    }
+
+    /// Whether the rule can say that the domain is not resolved.
+    ///
+    /// The core looks the address of a domain up before it matches it, unless
+    /// the rule says `no-resolve`. The rules that match something else than a
+    /// domain or an address have nothing to look up.
+    pub const fn allows_no_resolve(self) -> bool {
+        matches!(
+            self,
+            Self::Domain
+                | Self::DomainSuffix
+                | Self::DomainKeyword
+                | Self::DomainWildcard
+                | Self::DomainRegex
+                | Self::Geosite
+                | Self::IpCidr
+                | Self::IpSuffix
+                | Self::IpAsn
+                | Self::Geoip
+                | Self::SrcIpCidr
+                | Self::SrcIpSuffix
+                | Self::SrcIpAsn
+                | Self::SrcGeoip
+                | Self::RuleSet
+        )
     }
 
     /// The texts a search for this kind matches.
@@ -358,6 +395,12 @@ pub struct RoutingRule {
     /// configuration.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// The rule does not resolve the domain to an address before it matches.
+    ///
+    /// The core writes `no-resolve` after the target of such a rule, so the
+    /// traffic that has no address of its own is not looked up.
+    #[serde(default)]
+    pub no_resolve: bool,
     /// The order the user arranged the rules in. The top rule is tried first.
     #[serde(default)]
     pub position: i64,
@@ -376,6 +419,7 @@ impl RoutingRule {
             value: String::new(),
             target,
             enabled: true,
+            no_resolve: false,
             position: 0,
         }
     }
@@ -418,9 +462,10 @@ pub fn validate(rule: &RoutingRule) -> Result<(), String> {
 
 /// The rule as the core reads it: `TYPE,VALUE,TARGET`.
 ///
-/// `MATCH` has no content, so it reads `MATCH,TARGET`.
+/// `MATCH` has no content, so it reads `MATCH,TARGET`. A rule that does not
+/// resolve the domain reads `TYPE,VALUE,TARGET,no-resolve`.
 pub fn config_line(rule: &RoutingRule) -> String {
-    if rule.kind.needs_value() {
+    let mut line = if rule.kind.needs_value() {
         format!(
             "{},{},{}",
             rule.kind.config_name(),
@@ -429,7 +474,11 @@ pub fn config_line(rule: &RoutingRule) -> String {
         )
     } else {
         format!("{},{}", rule.kind.config_name(), rule.target.trim())
+    };
+    if rule.no_resolve {
+        line.push_str(",no-resolve");
     }
+    line
 }
 
 /// Moves a rule to another place in the order.
@@ -458,6 +507,7 @@ mod tests {
 
     fn rule(kind: RuleKind, value: &str, target: &str) -> RoutingRule {
         RoutingRule {
+            no_resolve: false,
             id: "r1".to_string(),
             kind,
             value: value.to_string(),
