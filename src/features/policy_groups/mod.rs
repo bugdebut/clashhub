@@ -199,11 +199,6 @@ pub struct PolicyGroupsState {
     pub expanded: Vec<String>,
     /// Where the dragged group would be dropped.
     pub drag_target: Option<usize>,
-    /// Where the pointer was when the drag began, and which group it was.
-    ///
-    /// The card follows the pointer ✓, so how far it has moved tells which
-    /// place it is dropped in ✓.
-    pub drag_origin: Option<(usize, f32)>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
     /// view.
@@ -303,6 +298,17 @@ pub fn move_group(groups: &mut Vec<PolicyGroup>, id: &str, target: usize) -> Res
     if index == target {
         return Ok(());
     }
+    // The built-in group is always the first one ✓, so no group goes before
+    // it ✓.
+    if groups.first().is_some_and(is_default_group) {
+        let group = groups.remove(index);
+        let target = target.max(1).min(groups.len());
+        groups.insert(target, group);
+        for (position, group) in groups.iter_mut().enumerate() {
+            group.position = position as i64;
+        }
+        return Ok(());
+    }
     let group = groups.remove(index);
     groups.insert(target, group);
     for (position, group) in groups.iter_mut().enumerate() {
@@ -340,6 +346,52 @@ mod tests {
             default_group: None,
             node_names,
         }
+    }
+
+    #[test]
+    fn the_built_in_group_stays_the_first_one() {
+        let mut groups = vec![
+            PolicyGroup {
+                icon: None,
+                id: DEFAULT_GROUP_ID.to_string(),
+                name: DEFAULT_GROUP_NAME.to_string(),
+                kind: GroupKind::Select,
+                params: GroupParams::default(),
+                members: Vec::new(),
+                enabled: true,
+                position: 0,
+            },
+            PolicyGroup {
+                icon: None,
+                id: "p2".to_string(),
+                name: "媒体".to_string(),
+                kind: GroupKind::Select,
+                params: GroupParams::default(),
+                members: Vec::new(),
+                enabled: true,
+                position: 1,
+            },
+            PolicyGroup {
+                icon: None,
+                id: "p3".to_string(),
+                name: "AI".to_string(),
+                kind: GroupKind::Select,
+                params: GroupParams::default(),
+                members: Vec::new(),
+                enabled: true,
+                position: 2,
+            },
+        ];
+        // The group that is moved wants to go before the built-in one ✓.
+        move_group(&mut groups, "p3", 0).unwrap();
+        // The built-in group is still the first one ✓.
+        assert_eq!(groups[0].id, DEFAULT_GROUP_ID);
+        assert_eq!(groups[1].id, "p3");
+        assert_eq!(groups[2].id, "p2");
+        // The order of the groups is written down ✓.
+        assert_eq!(groups[0].position, 0);
+        assert_eq!(groups[1].position, 1);
+        assert_eq!(groups[2].position, 2);
     }
 
     #[test]

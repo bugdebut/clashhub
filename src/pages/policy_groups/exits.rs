@@ -39,7 +39,7 @@ use crate::features::node_groups::{
 };
 use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::icon_picker::icon_field;
-use crate::pages::components::node_card::{card_columns, node_card, soft_tag};
+use crate::pages::components::node_card::{card_columns, node_card, soft_tag, CardId, NodeState};
 use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
 use crate::pages::policy_groups::preview::GroupDragPreview;
 use crate::pages::settings::app_entity;
@@ -215,16 +215,36 @@ fn group_card(
         )
         .on_drag_move(move |event: &DragMoveEvent<GroupDrag>, window, cx| {
             let position = event.event.position;
-            let height = event.bounds.size.height;
+            let bounds = event.bounds;
+            // Only the card under the pointer says where the drop goes ✓:
+            // the kernel tells every card about the move ✓.
+            if !bounds.contains(&position) {
+                return;
+            }
+            let Some(drag) = event.dragged_item().downcast_ref::<GroupDrag>() else {
+                return;
+            };
             if let Some(app) = app_entity(window, &*cx) {
                 app.update(cx, |app, _| {
-                    let target = super::drag_target(
-                        index,
-                        &mut app.node_groups.drag_origin,
-                        position.y.as_f32(),
-                        height.as_f32(),
-                        count,
-                    );
+                    let Some(dragged) = app
+                        .node_groups
+                        .groups
+                        .iter()
+                        .position(|group| group.id == drag.id)
+                    else {
+                        return;
+                    };
+                    // The dragged card itself ✓: dropping it where it is
+                    // changes nothing ✓.
+                    if drag.id == drag_id {
+                        app.node_groups.drag_target = Some(dragged);
+                        return;
+                    }
+                    // The pointer in the upper half of the card means the
+                    // dragged card goes before it ✓, in the lower half after
+                    // it ✓.
+                    let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
+                    let target = super::drop_index(index, dragged, before, count);
                     app.node_groups.drag_target = Some(target);
                 });
             }
@@ -238,7 +258,6 @@ fn group_card(
                         app.move_node_group(&drag.id, target, cx);
                     }
                     app.node_groups.drag_target = None;
-                    app.node_groups.drag_origin = None;
                 });
             }
         })
@@ -337,7 +356,18 @@ fn group_card(
                 .child(group.summary()),
         )
         .when(expanded, |this| {
-            this.child(member_cards(app, &members, &group.id, window, cx))
+            this.child(member_cards(
+                app,
+                &members,
+                &MemberOwner {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    kind: group.kind,
+                    manual_nodes: !group.nodes.is_empty(),
+                },
+                window,
+                cx,
+            ))
         })
         .into_any_element();
 
@@ -350,7 +380,7 @@ fn group_card(
 pub(crate) fn member_cards(
     app: &App,
     members: &[String],
-    group_id: &str,
+    owner: &MemberOwner,
     window: &mut Window,
     cx: &mut Context<App>,
 ) -> AnyElement {
@@ -373,12 +403,14 @@ pub(crate) fn member_cards(
             .copied()
             .unwrap_or_default();
         cards = cards.child(node_card(
-            &format!("exit-{group_id}"),
-            name,
+            &CardId::new(format!("exit-{}", owner.id), name),
             node,
-            caps,
-            &latency,
-            testing,
+            NodeState {
+                caps,
+                latency: &latency,
+                testing,
+            },
+            super::pick_member(Some(&owner.name), name, owner.kind, owner.manual_nodes),
             cx,
         ));
     }
@@ -395,8 +427,35 @@ pub(crate) fn member_cards(
                     .child(format!("等 {} 个节点", members.len())),
             )
         })
-        .id(SharedString::from(format!("exit-group-members-{group_id}")))
+        // The members can be picked by hand ✓, so the user knows it ✓.
+        .when(
+            owner.kind == GroupKind::Select || owner.manual_nodes,
+            |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("点一个节点，这个组的流量就走它。"),
+                )
+            },
+        )
+        .id(SharedString::from(format!(
+            "exit-group-members-{}",
+            owner.id
+        )))
         .into_any_element()
+}
+
+/// The group whose members are shown.
+pub(crate) struct MemberOwner {
+    /// The id of the group ✓ (the element ids ✓).
+    pub id: String,
+    /// The name the core knows the group by ✓.
+    pub name: String,
+    /// The kind of the group ✓.
+    pub kind: GroupKind,
+    /// Whether the nodes were picked by hand ✓.
+    pub manual_nodes: bool,
 }
 
 /// One row of the condition editor.

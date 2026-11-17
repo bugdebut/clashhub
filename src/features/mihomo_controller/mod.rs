@@ -716,6 +716,48 @@ pub fn reload_config(controller: &Controller, path: &std::path::Path) -> Result<
     Ok(())
 }
 
+/// Tells the core that a group should use another member.
+///
+/// The core answers `PUT /proxies/{group}` with the member it should point
+/// at ✓; from then on the traffic of that group goes through it ✓.
+///
+/// Blocking; call it off the UI thread.
+pub fn select_member(controller: &Controller, group: &str, member: &str) -> Result<(), String> {
+    let mut url = controller.base.clone();
+    url.set_path(&format!("/proxies/{}", encode_uri_component(group)));
+    let body = serde_json::json!({ "name": member }).to_string();
+    let response = match &controller.local {
+        Some(endpoint) => request_over_local_with(
+            endpoint,
+            &url,
+            &controller.secret,
+            Duration::from_secs(10),
+            "PUT",
+            &body,
+        )?,
+        None => {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let mut request = client.put(url);
+            if !controller.secret.is_empty() {
+                request = request.bearer_auth(&controller.secret);
+            }
+            let response = request
+                .json(&body)
+                .send()
+                .map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            (status, response.text().unwrap_or_default())
+        }
+    };
+    if response.0 >= 400 {
+        return Err(format!("内核没有换成员：{}", response.1.trim()));
+    }
+    Ok(())
+}
+
 /// Reads the status code and the body of an HTTP response.
 fn parse_http_response(response: &[u8]) -> Result<(u16, String), String> {
     let text = String::from_utf8_lossy(response);

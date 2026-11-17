@@ -3491,6 +3491,64 @@ impl App {
         self._policy_selections_task = Some(task);
     }
 
+    /// Tells the core that a group should use another member.
+    ///
+    /// The member is picked by hand ✓: the user clicks the card of the member
+    /// it wants ✓, and the traffic of that group goes through it ✓ from then
+    /// on ✓.
+    ///
+    /// The core is asked on a worker thread ✓, so the page stays responsive
+    /// ✓. When the core is not running ✓, the reason is shown on the page ✓.
+    pub fn select_group_member(&mut self, group: String, member: String, cx: &mut Context<Self>) {
+        let Ok(config_path) = core_manager::runtime_config_path() else {
+            self.policy_groups.error = Some("找不到内核的运行配置".to_string());
+            cx.notify();
+            return;
+        };
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let result = match mihomo_controller::read_controller(&config_path) {
+                Ok(controller) => mihomo_controller::select_member(&controller, &group, &member),
+                Err(reason) => Err(reason),
+            };
+            let _ = tx.send(result);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                match result {
+                                    Ok(()) => {
+                                        app.policy_groups.error = None;
+                                        // The core says which member every
+                                        // group points at now ✓.
+                                        app.refresh_policy_selections(cx);
+                                    }
+                                    Err(reason) => {
+                                        app.policy_groups.error = Some(reason);
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._policy_selections_task = Some(task);
+    }
+
     /// Saves a policy group.
     ///
     /// The group is checked before it is written. A group that cannot be saved

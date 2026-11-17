@@ -398,11 +398,6 @@ pub struct RoutingRulesState {
     pub error: Option<String>,
     /// Where the dragged rule would be dropped.
     pub drag_target: Option<usize>,
-    /// Where the pointer was when the drag began, and which rule it was.
-    ///
-    /// The card follows the pointer ✓, so how far it has moved tells which
-    /// place it is dropped in ✓.
-    pub drag_origin: Option<(usize, f32)>,
 }
 
 /// Checks a rule before it is saved.

@@ -41,6 +41,42 @@ pub struct Delay {
     pub testing: bool,
 }
 
+/// What happens when a card is clicked.
+///
+/// `None` means the card is only there to look at ✓.
+pub type ClickAction = Option<Box<dyn Fn(&mut Window, &mut gpui_kit::App)>>;
+
+/// The identity of a card: the prefix of its element ids and the key that
+/// tells it apart from the other cards.
+#[derive(Clone, Debug)]
+pub struct CardId {
+    /// The prefix of the element ids ✓.
+    pub scope: String,
+    /// The key that tells the card apart from the others ✓.
+    pub key: String,
+}
+
+impl CardId {
+    /// The identity of a card ✓.
+    pub fn new(scope: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            scope: scope.into(),
+            key: key.into(),
+        }
+    }
+}
+
+/// What the program knows about a node: what it can do, the delay that was
+/// measured and whether it is being tested right now.
+pub struct NodeState<'a> {
+    /// What the node can do (UDP ✓, XUDP ✓).
+    pub caps: NodeCaps,
+    /// The delay that was measured ✓.
+    pub latency: &'a Latency,
+    /// Whether the node is being tested right now ✓.
+    pub testing: bool,
+}
+
 /// The card of one proxy.
 pub struct ProxyCard {
     /// The name of the proxy.
@@ -54,6 +90,8 @@ pub struct ProxyCard {
     pub tags: Vec<Tag>,
     /// The delay of the proxy, when it has one.
     pub delay: Option<Delay>,
+    /// What happens when the card is clicked ✓.
+    pub on_click: ClickAction,
 }
 
 /// The card of one proxy.
@@ -65,7 +103,7 @@ pub struct ProxyCard {
 /// The key tells the card apart from the other cards. It has to stay the same
 /// for the same card: a key that follows the place of the card would move the
 /// hover of the card to another card whenever the order changes.
-pub fn proxy_card(scope: &str, key: &str, card: ProxyCard, cx: &mut Context<App>) -> AnyElement {
+pub fn proxy_card(id: &CardId, card: ProxyCard, cx: &mut Context<App>) -> AnyElement {
     let full_name = card.name.clone();
     let title = div()
         .min_w_0()
@@ -73,28 +111,35 @@ pub fn proxy_card(scope: &str, key: &str, card: ProxyCard, cx: &mut Context<App>
         .truncate()
         .child(full_name.clone());
 
-    let title = HoverCard::new(SharedString::from(format!("{scope}-node-name-{key}")))
-        .trigger(title)
-        .trigger_style(StyleRefinement::default().min_w_0().w_full())
-        .content(move |_, _, cx| {
-            div()
-                .p_2()
-                .max_w(px(360.0))
-                .text_sm()
-                .child(full_name.clone())
-                .text_color(cx.theme().foreground)
-        });
+    let title = HoverCard::new(SharedString::from(format!(
+        "{}-node-name-{}",
+        id.scope, id.key
+    )))
+    .trigger(title)
+    .trigger_style(StyleRefinement::default().min_w_0().w_full())
+    .content(move |_, _, cx| {
+        div()
+            .p_2()
+            .max_w(px(360.0))
+            .text_sm()
+            .child(full_name.clone())
+            .text_color(cx.theme().foreground)
+    });
 
     let icon = group_icon_sized(card.icon.as_deref(), GROUP_ICON_SIZE, cx);
     let delay = card
         .delay
         .as_ref()
-        .map(|delay| delay_element(scope, key, delay, cx));
+        .map(|delay| delay_element(id, delay, cx));
     let subtitle = card.subtitle.clone();
     let tags = card.tags;
+    let on_click = card.on_click;
 
     div()
-        .id(SharedString::from(format!("{scope}-node-card-{key}")))
+        .id(SharedString::from(format!(
+            "{}-node-card-{}",
+            id.scope, id.key
+        )))
         .flex()
         .flex_col()
         .gap_2()
@@ -145,40 +190,43 @@ pub fn proxy_card(scope: &str, key: &str, card: ProxyCard, cx: &mut Context<App>
                     .children(tags),
             )
         })
+        // A card that can be clicked says so ✓.
+        .when_some(on_click, |this, on_click| {
+            this.cursor_pointer()
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
         .into_any_element()
 }
 
 /// The card of one node: its name, its protocol, what it can carry and its delay.
 pub fn node_card(
-    scope: &str,
-    key: &str,
+    id: &CardId,
     node: &NodeEntry,
-    caps: NodeCaps,
-    latency: &Latency,
-    testing: bool,
+    state: NodeState<'_>,
+    on_click: ClickAction,
     cx: &mut Context<App>,
 ) -> AnyElement {
     let mut tags = vec![Tag::secondary().outline().child(protocol_label(&node.kind))];
-    if caps.udp {
+    if state.caps.udp {
         tags.push(Tag::secondary().outline().child("UDP"));
     }
-    if caps.xudp {
+    if state.caps.xudp {
         tags.push(Tag::secondary().outline().child("XUDP"));
     }
     proxy_card(
-        scope,
-        key,
+        id,
         ProxyCard {
             name: node.runtime_name.clone(),
             icon: None,
             subtitle: Some(node.subscription.clone()),
             tags,
             delay: Some(Delay {
-                latency: latency.clone(),
+                latency: state.latency.clone(),
                 node: node.runtime_name.clone(),
                 provider: node.subscription.clone(),
-                testing,
+                testing: state.testing,
             }),
+            on_click,
         },
         cx,
     )
@@ -189,23 +237,23 @@ pub fn node_card(
 /// The delay belongs to the node the group has picked, so clicking it tests
 /// that node.
 pub fn group_card(
-    scope: &str,
-    key: &str,
+    id: &CardId,
     name: &str,
     icon: Option<&str>,
     kind_label: &str,
     picked: Option<&Delay>,
+    on_click: ClickAction,
     cx: &mut Context<App>,
 ) -> AnyElement {
     proxy_card(
-        scope,
-        key,
+        id,
         ProxyCard {
             name: name.to_string(),
             icon: icon.map(str::to_string),
             subtitle: picked.map(|picked| picked.node.clone()),
             tags: vec![Tag::primary().outline().child(kind_label.to_string())],
             delay: picked.cloned(),
+            on_click,
         },
         cx,
     )
@@ -216,21 +264,20 @@ pub fn group_card(
 /// The core's entries are not nodes: they have no subscription, no protocol
 /// and no delay, so the card shows only their name and their type.
 pub fn builtin_card(
-    scope: &str,
-    key: &str,
+    id: &CardId,
     name: &str,
     kind_label: &str,
     cx: &mut Context<App>,
 ) -> AnyElement {
     proxy_card(
-        scope,
-        key,
+        id,
         ProxyCard {
             name: name.to_string(),
             icon: None,
             subtitle: None,
             tags: vec![Tag::secondary().outline().child(kind_label.to_string())],
             delay: None,
+            on_click: None,
         },
         cx,
     )
@@ -241,12 +288,15 @@ pub fn builtin_card(
 /// Clicking it tests the node it belongs to again: the core is asked for the
 /// delay of that one node, not of the whole subscription. While the test runs
 /// a small spinner says so. There is no tip on hover: the number says it all.
-fn delay_element(scope: &str, key: &str, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
+fn delay_element(id: &CardId, delay: &Delay, cx: &mut Context<App>) -> AnyElement {
     let element = if delay.testing {
         // The spinner takes the place of the delay, so the card does not
         // change size while the node is being tested.
         div()
-            .id(SharedString::from(format!("{scope}-node-speed-{key}")))
+            .id(SharedString::from(format!(
+                "{}-node-speed-{}",
+                id.scope, id.key
+            )))
             .flex()
             .items_center()
             .justify_end()
@@ -255,7 +305,10 @@ fn delay_element(scope: &str, key: &str, delay: &Delay, cx: &mut Context<App>) -
     } else {
         let (text, color) = delay_text(&delay.latency, cx);
         div()
-            .id(SharedString::from(format!("{scope}-node-speed-{key}")))
+            .id(SharedString::from(format!(
+                "{}-node-speed-{}",
+                id.scope, id.key
+            )))
             .text_sm()
             .font_semibold()
             .text_color(color)

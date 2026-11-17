@@ -34,7 +34,7 @@ use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::icon_picker::icon_field;
 use crate::pages::components::node_card::{
     builtin_card, card_columns, group_card as group_member_card, node_card, proxy_card, soft_tag,
-    Delay, ProxyCard,
+    CardId, Delay, NodeState, ProxyCard,
 };
 use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
 use crate::pages::policy_groups::preview::GroupDragPreview;
@@ -242,25 +242,35 @@ fn fallback_member_cards(
     // The built-in policy group with the exit groups ✓.
     if let Some(group) = default_group {
         cards = cards.child(proxy_card(
-            &scope,
-            "default",
+            &CardId::new(&scope, "default"),
             ProxyCard {
                 name: group.name.clone(),
                 icon: None,
                 subtitle: Some("内置策略组".to_string()),
                 tags: Vec::new(),
                 delay: None,
+                on_click: None,
             },
             cx,
         ));
     }
     // The exit groups ✓.
     for exit in exits {
-        cards = cards.child(exit_group_card(app, &scope, exit, cx));
+        cards = cards.child(exit_group_card(app, &scope, exit, None, cx));
     }
     // The core's own entries ✓.
-    cards = cards.child(builtin_card(&scope, "direct", DIRECT, DIRECT_KIND, cx));
-    cards = cards.child(builtin_card(&scope, "reject", REJECT, REJECT_KIND, cx));
+    cards = cards.child(builtin_card(
+        &CardId::new(&scope, "direct"),
+        DIRECT,
+        DIRECT_KIND,
+        cx,
+    ));
+    cards = cards.child(builtin_card(
+        &CardId::new(&scope, "reject"),
+        REJECT,
+        REJECT_KIND,
+        cx,
+    ));
     div()
         .flex()
         .flex_col()
@@ -355,16 +365,36 @@ fn group_card(
         })
         .on_drag_move(move |event: &DragMoveEvent<PolicyDrag>, window, cx| {
             let position = event.event.position;
-            let height = event.bounds.size.height;
+            let bounds = event.bounds;
+            // Only the card under the pointer says where the drop goes ✓:
+            // the kernel tells every card about the move ✓.
+            if !bounds.contains(&position) {
+                return;
+            }
+            let Some(drag) = event.dragged_item().downcast_ref::<PolicyDrag>() else {
+                return;
+            };
             if let Some(app) = app_entity(window, &*cx) {
                 app.update(cx, |app, _| {
-                    let target = super::drag_target(
-                        index,
-                        &mut app.policy_groups.drag_origin,
-                        position.y.as_f32(),
-                        height.as_f32(),
-                        count,
-                    );
+                    let Some(dragged) = app
+                        .policy_groups
+                        .groups
+                        .iter()
+                        .position(|group| group.id == drag.id)
+                    else {
+                        return;
+                    };
+                    // The dragged card itself ✓: dropping it where it is
+                    // changes nothing ✓.
+                    if drag.id == drag_id {
+                        app.policy_groups.drag_target = Some(dragged);
+                        return;
+                    }
+                    // The pointer in the upper half of the card means the
+                    // dragged card goes before it ✓, in the lower half after
+                    // it ✓.
+                    let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
+                    let target = super::drop_index(index, dragged, before, count);
                     app.policy_groups.drag_target = Some(target);
                 });
             }
@@ -378,7 +408,6 @@ fn group_card(
                         app.move_policy_group(&drag.id, target, cx);
                     }
                     app.policy_groups.drag_target = None;
-                    app.policy_groups.drag_origin = None;
                 });
             }
         })
@@ -518,12 +547,19 @@ fn member_names(
                         .copied()
                         .unwrap_or_default();
                     node_card(
-                        &scope,
-                        &node.runtime_name,
+                        &CardId::new(&scope, &node.runtime_name),
                         node,
-                        caps,
-                        &latency,
-                        testing,
+                        NodeState {
+                            caps,
+                            latency: &latency,
+                            testing,
+                        },
+                        super::pick_member(
+                            Some(&group.name),
+                            &node.runtime_name,
+                            group.kind,
+                            false,
+                        ),
                         cx,
                     )
                 }
@@ -531,7 +567,7 @@ fn member_names(
             PolicyMember::Group { id } => match app.exit_group(id) {
                 // The exit group is gone, so it contributes nothing.
                 None => missing_member_card("已删除的出口分组", &scope, cx),
-                Some(exit) => exit_group_card(app, &scope, &exit, cx),
+                Some(exit) => exit_group_card(app, &scope, &exit, Some(&group.name), cx),
             },
         };
         cards = cards.child(card);
@@ -539,8 +575,18 @@ fn member_names(
 
     // The core's own entries are in every policy group, so they get a card too.
     let builtin = format!("policy-{}-builtin", group.id);
-    cards = cards.child(builtin_card(&builtin, "direct", DIRECT, DIRECT_KIND, cx));
-    cards = cards.child(builtin_card(&builtin, "reject", REJECT, REJECT_KIND, cx));
+    cards = cards.child(builtin_card(
+        &CardId::new(&builtin, "direct"),
+        DIRECT,
+        DIRECT_KIND,
+        cx,
+    ));
+    cards = cards.child(builtin_card(
+        &CardId::new(&builtin, "reject"),
+        REJECT,
+        REJECT_KIND,
+        cx,
+    ));
 
     div()
         .flex()
@@ -555,9 +601,22 @@ fn member_names(
                     .child(format!("等 {total} 个成员，DIRECT 和 REJECT 始终在内")),
             )
         })
+        // The members can be picked by hand ✓, so the user knows it ✓.
+        .when(group.kind == GroupKind::Select, |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("点一个成员，这个组的流量就走它。"),
+            )
+        })
         .into_any_element()
 }
 
+/// The action that makes a group use a member.
+///
+/// The core is told which member the group should point at ✓, so the traffic
+/// of that group goes through it ✓ from then on ✓.
 /// The card of a member that does not exist any more.
 ///
 /// The member is left out of the runtime configuration, so the core does not
@@ -565,12 +624,12 @@ fn member_names(
 /// member is not there.
 fn missing_member_card(label: &'static str, scope: &str, cx: &mut Context<App>) -> AnyElement {
     proxy_card(
-        scope,
-        "missing",
+        &CardId::new(scope, "missing"),
         ProxyCard {
             name: label.to_string(),
             icon: None,
             subtitle: Some("已从运行时配置中排除".to_string()),
+            on_click: None,
             tags: Vec::new(),
             delay: None,
         },
@@ -582,7 +641,13 @@ fn missing_member_card(label: &'static str, scope: &str, cx: &mut Context<App>) 
 ///
 /// The card is the one of a node: the group is the title, and the node the
 /// group has picked is the line under it, with that node's delay.
-fn exit_group_card(app: &App, scope: &str, exit: &NodeGroup, cx: &mut Context<App>) -> AnyElement {
+fn exit_group_card(
+    app: &App,
+    scope: &str,
+    exit: &NodeGroup,
+    group: Option<&str>,
+    cx: &mut Context<App>,
+) -> AnyElement {
     // The core says which member the group has picked.
     let picked = app
         .policy_groups
@@ -610,12 +675,17 @@ fn exit_group_card(app: &App, scope: &str, exit: &NodeGroup, cx: &mut Context<Ap
         testing,
     });
     let card = group_member_card(
-        scope,
-        &exit.name,
+        &CardId::new(scope, &exit.name),
         &exit.name,
         exit.icon.as_deref(),
         exit.kind.label(),
         picked.as_ref(),
+        super::pick_member(
+            group,
+            &exit.name,
+            crate::features::node_groups::GroupKind::Select,
+            false,
+        ),
         cx,
     );
     div()

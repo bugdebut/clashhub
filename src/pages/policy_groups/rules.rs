@@ -181,16 +181,36 @@ fn rule_card(
         )
         .on_drag_move(move |event: &DragMoveEvent<RuleDrag>, window, cx| {
             let position = event.event.position;
-            let height = event.bounds.size.height;
+            let bounds = event.bounds;
+            // Only the card under the pointer says where the drop goes ✓:
+            // the kernel tells every card about the move ✓.
+            if !bounds.contains(&position) {
+                return;
+            }
+            let Some(drag) = event.dragged_item().downcast_ref::<RuleDrag>() else {
+                return;
+            };
             if let Some(app) = app_entity(window, &*cx) {
                 app.update(cx, |app, _| {
-                    let target = super::drag_target(
-                        index,
-                        &mut app.routing_rules.drag_origin,
-                        position.y.as_f32(),
-                        height.as_f32(),
-                        count,
-                    );
+                    let Some(dragged) = app
+                        .routing_rules
+                        .rules
+                        .iter()
+                        .position(|rule| rule.id == drag.id)
+                    else {
+                        return;
+                    };
+                    // The dragged card itself ✓: dropping it where it is
+                    // changes nothing ✓.
+                    if drag.id == drag_id {
+                        app.routing_rules.drag_target = Some(dragged);
+                        return;
+                    }
+                    // The pointer in the upper half of the card means the
+                    // dragged card goes before it ✓, in the lower half after
+                    // it ✓.
+                    let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
+                    let target = super::drop_index(index, dragged, before, count);
                     app.routing_rules.drag_target = Some(target);
                 });
             }
@@ -204,7 +224,6 @@ fn rule_card(
                         app.move_routing_rule(&drag.id, target, cx);
                     }
                     app.routing_rules.drag_target = None;
-                    app.routing_rules.drag_origin = None;
                 });
             }
         })

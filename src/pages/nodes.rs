@@ -22,7 +22,7 @@ use crate::features::subscription_manager::nodes::{
     nodes_for_tab, source_subscriptions, NodeSort, NodeSource,
 };
 use crate::pages::components::flip_card::FlipCard;
-use crate::pages::components::node_card::{card_columns, node_card};
+use crate::pages::components::node_card::{card_columns, node_card, CardId, NodeState};
 
 /// Page ID: page.nodes
 /// Aliases: 节点, 节点列表
@@ -293,12 +293,14 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
                     FlipCard::new(
                         node.runtime_name.clone(),
                         node_card(
-                            "node",
-                            &node.runtime_name,
+                            &CardId::new("node", &node.runtime_name),
                             node,
-                            caps,
-                            &latency,
-                            testing,
+                            NodeState {
+                                caps,
+                                latency: &latency,
+                                testing,
+                            },
+                            None,
                             cx,
                         ),
                     )
