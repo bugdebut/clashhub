@@ -373,6 +373,9 @@ struct ExitInfo {
     name: String,
     /// How many nodes the group holds.
     nodes: usize,
+    /// What the count means ✓: the nodes of an exit group ✓, the exit groups
+    /// of the built-in fallback ✓.
+    count_label: Option<String>,
 }
 
 /// The data the diagram is built from.
@@ -405,14 +408,32 @@ fn build_flow(app: &App) -> Flow {
                 .get(&group.id)
                 .map(|members| members.len())
                 .unwrap_or(0),
+            count_label: None,
         })
         .collect();
-    // The built-in group holds every node.
+    // The built-in group holds the exit groups and the built-in policy group ✓.
     exits.push(ExitInfo {
         id: FALLBACK_EXIT_ID.to_string(),
         name: crate::features::node_groups::FALLBACK_EXIT_NAME.to_string(),
-        nodes: app.nodes.len(),
+        nodes: app.node_groups.groups.len(),
+        count_label: Some("个出口分组".to_string()),
     });
+    // The built-in policy group with the exit groups is a member of every
+    // other policy group ✓, so it is an exit of them ✓ and is drawn in the
+    // exit column ✓.
+    if let Some(default) = app
+        .policy_groups
+        .groups
+        .iter()
+        .find(|group| crate::features::policy_groups::is_default_group(group))
+    {
+        exits.push(ExitInfo {
+            id: default.id.clone(),
+            name: default.name.clone(),
+            nodes: default.members.len(),
+            count_label: Some("个出口分组".to_string()),
+        });
+    }
     let nodes: std::collections::HashMap<String, String> = app
         .nodes
         .iter()
@@ -531,7 +552,11 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                             flow: (exit_users.get(&exit.id) == Some(&1)).then_some(flow),
                             shade: 0.,
                             label: exit.name.clone(),
-                            value: Some(format!("{} 个节点", exit.nodes)),
+                            value: Some(format!(
+                                "{} {}",
+                                exit.nodes,
+                                exit.count_label.as_deref().unwrap_or("个节点")
+                            )),
                             tooltip_name: "被谁使用".to_string(),
                             tooltip_value: policy.name.clone(),
                         },
@@ -545,7 +570,11 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                         value: 1.,
                         tooltip_title: format!("{} → {}", policy.name, exit.name),
                         tooltip_name: "出口".to_string(),
-                        tooltip_value: format!("{} 个节点", exit.nodes),
+                        tooltip_value: format!(
+                            "{} {}",
+                            exit.nodes,
+                            exit.count_label.as_deref().unwrap_or("个节点")
+                        ),
                     });
                 }
                 PolicyMember::Node { id } => {
@@ -759,11 +788,13 @@ mod tests {
                 id: "g1".to_string(),
                 name: "香港".to_string(),
                 nodes: 3,
+                count_label: None,
             },
             ExitInfo {
                 id: FALLBACK_EXIT_ID.to_string(),
                 name: crate::features::node_groups::FALLBACK_EXIT_NAME.to_string(),
                 nodes: 10,
+                count_label: Some("个出口分组".to_string()),
             },
         ]
     }
@@ -857,6 +888,48 @@ mod tests {
             "DOMAIN-SUFFIX,google.com\nGEOIP,CN"
         );
         assert_eq!(policy_node.value.as_deref(), Some("2 条规则"));
+    }
+
+    #[test]
+    fn the_built_in_policy_group_is_drawn_as_an_exit() {
+        // The built-in policy group with the exit groups ✓.
+        let mut default = policy(
+            crate::features::policy_groups::DEFAULT_GROUP_ID,
+            "默认节点",
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        // A policy group that holds it ✓.
+        let policies = vec![
+            default,
+            policy(
+                "p1",
+                "我的策略",
+                vec![PolicyMember::Group {
+                    id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+                }],
+            ),
+        ];
+        let rules = vec![rule("r1", RuleKind::Match, "", "p1")];
+        // The exits of the diagram ✓: the built-in policy group is one of
+        // them ✓, because it is a member of the other policy groups ✓.
+        let mut exits = exits();
+        exits.push(ExitInfo {
+            id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+            name: "默认节点".to_string(),
+            nodes: 1,
+            count_label: Some("个出口分组".to_string()),
+        });
+        let nodes = nodes();
+        let flow = build_flow_from(&input(&policies, &rules, &exits, &nodes));
+        // Nothing is left out ✓: the built-in policy group is there ✓.
+        assert_eq!(flow.dropped_members, 0);
+        assert_eq!(
+            label_of(&flow, "exit:built-in-default-nodes").as_deref(),
+            Some("默认节点")
+        );
     }
 
     #[test]

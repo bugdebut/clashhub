@@ -36,7 +36,6 @@ use crate::pages::components::node_card::{
     builtin_card, card_columns, group_card as group_member_card, node_card, proxy_card, soft_tag,
     Delay, ProxyCard,
 };
-use crate::pages::policy_groups::exits;
 use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
 use crate::pages::policy_groups::preview::GroupDragPreview;
 use crate::pages::settings::app_entity;
@@ -52,6 +51,18 @@ const KIND_EXIT: &str = "出口分组";
 
 /// The label of a member that is a single node.
 const KIND_NODE: &str = "节点";
+
+/// The label of the built-in policy group with the exit groups.
+const KIND_DEFAULT: &str = "默认节点";
+
+/// The name of the built-in policy group with the exit groups.
+fn default_name(app: &App) -> Option<String> {
+    app.policy_groups
+        .groups
+        .iter()
+        .find(|group| policy_groups::is_default_group(group))
+        .map(|group| group.name.clone())
+}
 
 /// The drag payload of a policy group card.
 struct PolicyDrag {
@@ -136,16 +147,20 @@ fn group_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyEleme
         .into_any_element()
 }
 
-/// The built-in group: it holds every node and is a policy group like the
-/// others, so a rule always has somewhere to go.
+/// The built-in group: it holds the exit groups and the built-in policy group,
+/// so the traffic that matches no rule has a way out.
 fn builtin_group_card(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    let nodes: Vec<String> = app
-        .nodes
+    // The exit groups the built-in group holds ✓.
+    let exits: Vec<NodeGroup> = app.node_groups.groups.clone();
+    // The built-in policy group with the exit groups ✓.
+    let default_group = app
+        .policy_groups
+        .groups
         .iter()
-        .map(|node| node.runtime_name.clone())
-        .collect();
+        .find(|group| policy_groups::is_default_group(group))
+        .cloned();
     // The built-in group is opened like the others ✓, so the reader sees the
-    // nodes it holds ✓.
+    // members it holds ✓.
     let expanded = app
         .policy_groups
         .expanded
@@ -160,7 +175,7 @@ fn builtin_group_card(app: &App, window: &mut Window, cx: &mut Context<App>) -> 
             expanded: Some(expanded),
             tags: vec![
                 Tag::secondary()
-                    .child(format!("{} 个节点", nodes.len()))
+                    .child(format!("{} 个出口分组", exits.len()))
                     .into_any_element(),
                 soft_tag(cx.theme().muted_foreground)
                     .child("内置")
@@ -199,17 +214,58 @@ fn builtin_group_card(app: &App, window: &mut Window, cx: &mut Context<App>) -> 
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("兜住全部节点。规则可以直接选它。"),
+                .child("兜住出口分组和默认节点。规则可以直接选它。"),
         )
         .when(expanded, |this| {
-            this.child(exits::member_cards(
+            this.child(fallback_member_cards(
                 app,
-                &nodes,
-                FALLBACK_EXIT_ID,
+                &exits,
+                default_group.as_ref(),
                 window,
                 cx,
             ))
         })
+        .into_any_element()
+}
+
+/// The members of the built-in group: the built-in policy group with the exit
+/// groups, the exit groups themselves, and the core's own entries.
+fn fallback_member_cards(
+    app: &App,
+    exits: &[NodeGroup],
+    default_group: Option<&PolicyGroup>,
+    window: &mut Window,
+    cx: &mut Context<App>,
+) -> AnyElement {
+    let scope = format!("fallback-{}", FALLBACK_EXIT_ID);
+    let mut cards = div().grid().grid_cols(card_columns(window)).gap_3();
+    // The built-in policy group with the exit groups ✓.
+    if let Some(group) = default_group {
+        cards = cards.child(proxy_card(
+            &scope,
+            "default",
+            ProxyCard {
+                name: group.name.clone(),
+                icon: None,
+                subtitle: Some("内置策略组".to_string()),
+                tags: Vec::new(),
+                delay: None,
+            },
+            cx,
+        ));
+    }
+    // The exit groups ✓.
+    for exit in exits {
+        cards = cards.child(exit_group_card(app, &scope, exit, cx));
+    }
+    // The core's own entries ✓.
+    cards = cards.child(builtin_card(&scope, "direct", DIRECT, DIRECT_KIND, cx));
+    cards = cards.child(builtin_card(&scope, "reject", REJECT, REJECT_KIND, cx));
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(cards)
         .into_any_element()
 }
 
@@ -587,9 +643,17 @@ fn member_labels(app: &App, group: &PolicyGroup) -> Vec<(String, String)> {
         .iter()
         .map(|member| match member {
             PolicyMember::Group { id } => (
-                KIND_EXIT.to_string(),
+                if id == policy_groups::DEFAULT_GROUP_ID {
+                    // The built-in policy group with the exit groups ✓.
+                    KIND_DEFAULT.to_string()
+                } else {
+                    KIND_EXIT.to_string()
+                },
                 if id == FALLBACK_EXIT_ID {
                     FALLBACK_EXIT_NAME.to_string()
+                } else if id == policy_groups::DEFAULT_GROUP_ID {
+                    default_name(app)
+                        .unwrap_or_else(|| policy_groups::DEFAULT_GROUP_NAME.to_string())
                 } else {
                     group_names
                         .get(id.as_str())

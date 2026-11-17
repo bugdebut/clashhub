@@ -290,9 +290,42 @@ pub fn build_runtime(
         .filter_map(|group| group.get("name").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
-    // The built-in group 漏网之鱼 catches every node. It belongs to the exit
-    // layer, so it is written before the policy groups that may point at it.
-    let fallback = build_fallback_exit(profiles, &taken, &mut warnings);
+    // The built-in group 漏网之鱼 catches the exit groups and the built-in
+    // policy group. It belongs to the exit layer, so it is written before the
+    // policy groups that may point at it. Its name is taken first, so a policy
+    // group of the user's own cannot have it.
+    let exit_names = taken.clone();
+    taken.push(crate::features::node_groups::FALLBACK_EXIT_NAME.to_string());
+    // The names of the policy groups are worked out first: the fallback holds
+    // the built-in policy group, so the name the core knows it by has to be
+    // known before the fallback is written.
+    let (policy_names, built_policies) =
+        policy_group_names(policies, &all_nodes, &taken, &mut warnings);
+    // The name the core knows the built-in policy group by.
+    let default_name = policy_names
+        .get(crate::features::policy_groups::DEFAULT_GROUP_ID)
+        .cloned();
+    // The built-in policy group holds the fallback? Then the fallback cannot
+    // hold the built-in policy group back: the core refuses to start with a
+    // group that reaches itself.
+    let default_holds_the_fallback = built_policies
+        .iter()
+        .find(|policy| crate::features::policy_groups::is_default_group(policy))
+        .map(|policy| {
+            policy
+                .members
+                .contains(&crate::features::policy_groups::PolicyMember::Group {
+                    id: crate::features::node_groups::FALLBACK_EXIT_ID.to_string(),
+                })
+        })
+        .unwrap_or(false);
+    let fallback = build_fallback_exit(
+        &exit_names,
+        default_name
+            .as_deref()
+            .filter(|_| !default_holds_the_fallback),
+        &mut warnings,
+    );
     if let Some(value) = &fallback {
         let name = value
             .get("name")
@@ -308,14 +341,8 @@ pub fn build_runtime(
     }
     // The policy groups become proxy groups as well: their members are picked
     // by hand, so they always hold `DIRECT` and `REJECT` as well.
-    let (policy_groups, policy_names) = build_policy_groups(
-        policies,
-        profiles,
-        &all_nodes,
-        &group_proxies,
-        &taken,
-        &mut warnings,
-    );
+    let policy_groups =
+        build_policy_groups(&built_policies, profiles, &group_proxies, &mut warnings);
     proxy_groups.extend(policy_groups);
     if !proxy_groups.is_empty() {
         runtime.insert(Value::from(PROXY_GROUPS), Value::Sequence(proxy_groups));
@@ -487,30 +514,37 @@ fn build_exit_groups(
     (built, proxy_names)
 }
 
-/// The built-in group 漏网之鱼: it holds every node, so the user always has
-/// a way out by hand.
+/// The built-in group 漏网之鱼: it holds the exit groups and the built-in
+/// policy group, so the traffic that matches no rule has a way out.
 ///
 /// It is not stored: it is built when the runtime configuration is written. Its
 /// name is reserved, so it cannot collide with an exit group of the user's own.
+///
+/// The exit groups are the names of the proxy groups they became ✓, and the
+/// built-in policy group is the group with the exit groups ✓ — so the traffic
+/// that matches no rule goes out through an exit group ✓, and the user can
+/// still pick `DIRECT` or `REJECT` by hand ✓.
 fn build_fallback_exit(
-    profiles: &[ProfileSource],
-    taken: &[String],
+    exit_names: &[String],
+    default_group: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Option<Value> {
     use crate::features::node_groups::FALLBACK_EXIT_NAME;
     use crate::features::policy_groups::{DIRECT, REJECT};
-    let mut members: Vec<String> = Vec::new();
-    for profile in profiles {
-        for record in &profile.nodes {
-            let name = format!("{}{}", profile.name_prefix, record.name);
-            if !members.contains(&name) {
-                members.push(name);
-            }
-        }
-    }
-    // Without a node there is nothing to catch, so the group is not written.
-    if members.is_empty() {
+    if exit_names.iter().any(|name| name == FALLBACK_EXIT_NAME) {
+        warnings.push("内置的漏网之鱼分组的名称与其他代理组重名，未生成代理组".to_string());
         return None;
+    }
+    let mut members: Vec<String> = Vec::new();
+    // The built-in policy group with the exit groups ✓.
+    if let Some(name) = default_group {
+        members.push(name.to_string());
+    }
+    // The exit groups ✓.
+    for name in exit_names {
+        if !members.iter().any(|member| member == name) {
+            members.push(name.clone());
+        }
     }
     // The core's own way out and way to block are always in the fallback, so
     // the group can always reach them.
@@ -519,10 +553,9 @@ fn build_fallback_exit(
             members.push(always.to_string());
         }
     }
-    if taken.iter().any(|name| name == FALLBACK_EXIT_NAME) {
-        warnings.push("内置的漏网之鱼分组的名称与其他代理组重名，未生成代理组".to_string());
-        return None;
-    }
+    // The group is written even when it holds nothing but `DIRECT` and
+    // `REJECT` ✓: the traffic that matches no rule always has a way out ✓,
+    // and a rule can always point at it ✓.
     let mut mapping = Mapping::new();
     mapping.insert(Value::from("name"), Value::from(FALLBACK_EXIT_NAME));
     mapping.insert(Value::from("type"), Value::from("select"));
@@ -548,25 +581,12 @@ fn build_fallback_exit(
 /// this name, so a group that did not become one cannot be the target of a
 /// rule.
 fn build_policy_groups(
-    policies: &[crate::features::policy_groups::PolicyGroup],
+    built_policies: &[&crate::features::policy_groups::PolicyGroup],
     profiles: &[ProfileSource],
-    all_nodes: &[Value],
     group_proxies: &std::collections::HashMap<String, String>,
-    taken: &[String],
     warnings: &mut Vec<String>,
-) -> (Vec<Value>, std::collections::HashMap<String, String>) {
+) -> Vec<Value> {
     use crate::features::policy_groups::MemberNames;
-    /// The names the core uses for its own entries.
-    const RESERVED: [&str; 7] = [
-        "DIRECT",
-        "REJECT",
-        "REJECT-DROP",
-        "PASS",
-        "PASS-RULE",
-        "GLOBAL",
-        "COMPATIBLE",
-    ];
-
     // The names of the nodes, by the id the database knows them by, and the
     // proxy group of every exit group that became one, by the group's id.
     let mut node_names = std::collections::HashMap::new();
@@ -583,34 +603,6 @@ fn build_policy_groups(
         node_names,
         default_group: None,
     };
-
-    // The name of every policy group that became a proxy group, by the group's
-    // id. A routing rule may only point at one of these.
-    let mut policy_names = std::collections::HashMap::new();
-    let mut names: Vec<String> = taken.to_vec();
-    // The groups that really became a proxy group ✓, in the order they were
-    // built ✓.
-    let mut built_policies: Vec<&crate::features::policy_groups::PolicyGroup> = Vec::new();
-    for policy in policies {
-        if !policy.enabled {
-            continue;
-        }
-        if RESERVED.contains(&policy.name.as_str())
-            || all_nodes
-                .iter()
-                .any(|node| node.get("name").and_then(Value::as_str) == Some(policy.name.as_str()))
-            || names.contains(&policy.name)
-        {
-            warnings.push(format!(
-                "策略「{}」的名称与节点、内置项或其他策略重名，未生成代理组",
-                policy.name
-            ));
-            continue;
-        }
-        names.push(policy.name.clone());
-        policy_names.insert(policy.id.clone(), policy.name.clone());
-        built_policies.push(policy);
-    }
     // The built-in group is a proxy group of the core ✓, so the groups that
     // hold it know the name the core knows it by ✓. The name is known before
     // the members are looked at ✓, so the order of the groups does not
@@ -656,7 +648,61 @@ fn build_policy_groups(
             policy.icon.as_deref(),
         ));
     }
-    (built, policy_names)
+    built
+}
+
+/// The names of the policy groups that become proxy groups.
+///
+/// The first value maps the id of every policy group that became a proxy group
+/// to the name the core knows it by ✓; a routing rule may only point at one of
+/// these ✓. The second value holds the groups that became one ✓, in the order
+/// they were built ✓.
+///
+/// A group whose name the core already uses is left out ✓: the core refuses to
+/// start with two proxy groups of the same name ✓.
+fn policy_group_names<'a>(
+    policies: &'a [crate::features::policy_groups::PolicyGroup],
+    all_nodes: &[Value],
+    taken: &[String],
+    warnings: &mut Vec<String>,
+) -> (
+    std::collections::HashMap<String, String>,
+    Vec<&'a crate::features::policy_groups::PolicyGroup>,
+) {
+    /// The names the core uses for its own entries.
+    const RESERVED: [&str; 7] = [
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "PASS",
+        "PASS-RULE",
+        "GLOBAL",
+        "COMPATIBLE",
+    ];
+    let mut policy_names = std::collections::HashMap::new();
+    let mut names: Vec<String> = taken.to_vec();
+    let mut built: Vec<&crate::features::policy_groups::PolicyGroup> = Vec::new();
+    for policy in policies {
+        if !policy.enabled {
+            continue;
+        }
+        if RESERVED.contains(&policy.name.as_str())
+            || all_nodes
+                .iter()
+                .any(|node| node.get("name").and_then(Value::as_str) == Some(policy.name.as_str()))
+            || names.contains(&policy.name)
+        {
+            warnings.push(format!(
+                "策略「{}」的名称与节点、内置项或其他策略重名，未生成代理组",
+                policy.name
+            ));
+            continue;
+        }
+        names.push(policy.name.clone());
+        policy_names.insert(policy.id.clone(), policy.name.clone());
+        built.push(policy);
+    }
+    (policy_names, built)
 }
 
 /// The routing rules of the core, as the lines it reads.
@@ -1655,7 +1701,125 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_group_holds_every_node_and_comes_before_the_policy_groups() {
+    fn the_groups_are_nested_the_way_the_traffic_goes() {
+        use crate::features::policy_groups::{default_member, PolicyMember};
+        // Two exit groups ✓.
+        let mut hong = group(
+            "HK香港",
+            crate::features::node_groups::GroupKind::Select,
+            "01",
+        );
+        hong.id = "g-hk".to_string();
+        let mut taiwan = group(
+            "TW台湾",
+            crate::features::node_groups::GroupKind::Select,
+            "01",
+        );
+        taiwan.id = "g-tw".to_string();
+        // The built-in policy group with the exit groups ✓.
+        let mut default = policy(
+            "默认节点",
+            vec![
+                PolicyMember::Group {
+                    id: "g-hk".to_string(),
+                },
+                PolicyMember::Group {
+                    id: "g-tw".to_string(),
+                },
+            ],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        // A policy group ✓, which holds the built-in one first ✓.
+        let media = policy(
+            "媒体",
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g-hk".to_string(),
+                },
+                PolicyMember::Group {
+                    id: "g-tw".to_string(),
+                },
+            ],
+        );
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
+            &[hong, taiwan],
+            &[default, media],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        // The built-in policy group holds the exit groups ✓.
+        assert_eq!(
+            proxy_group_members(&runtime, "默认节点"),
+            ["HK香港", "TW台湾", "DIRECT", "REJECT"]
+        );
+        // The built-in fallback holds the built-in policy group and the exit
+        // groups ✓, so the traffic that matches no rule goes out through one
+        // of them ✓.
+        assert_eq!(
+            proxy_group_members(&runtime, "漏网之鱼"),
+            ["默认节点", "HK香港", "TW台湾", "DIRECT", "REJECT"]
+        );
+        // The policy group holds the built-in policy group first ✓.
+        assert_eq!(
+            proxy_group_members(&runtime, "媒体"),
+            ["默认节点", "HK香港", "TW台湾", "DIRECT", "REJECT"]
+        );
+    }
+
+    #[test]
+    fn the_built_in_group_does_not_hold_itself() {
+        use crate::features::policy_groups::{default_member, PolicyMember};
+        // The built-in policy group holds the built-in fallback ✓: then the
+        // fallback cannot hold the built-in policy group back ✓, because the
+        // core refuses to start with a group that reaches itself ✓.
+        let mut default = policy(
+            "默认节点",
+            vec![PolicyMember::Group {
+                id: crate::features::node_groups::FALLBACK_EXIT_ID.to_string(),
+            }],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        let mut hong = group(
+            "HK香港",
+            crate::features::node_groups::GroupKind::Select,
+            "01",
+        );
+        hong.id = "g-hk".to_string();
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
+            &[hong],
+            &[default],
+            &[],
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        // The fallback holds the exit groups ✓, but not the built-in policy
+        // group ✓.
+        assert_eq!(
+            proxy_group_members(&runtime, "漏网之鱼"),
+            ["HK香港", "DIRECT", "REJECT"]
+        );
+        // The built-in policy group holds the fallback ✓.
+        assert_eq!(
+            proxy_group_members(&runtime, "默认节点"),
+            ["漏网之鱼", "DIRECT", "REJECT"]
+        );
+        // The default member of a policy group is the built-in one ✓.
+        assert_eq!(
+            default_member(),
+            PolicyMember::Group {
+                id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_built_in_group_holds_the_exit_groups_and_comes_before_the_policy_groups() {
         let node_group = group(
             "香港",
             crate::features::node_groups::GroupKind::Select,
@@ -1679,9 +1843,11 @@ mod tests {
         // The built-in group is an exit group, so it comes before the policy
         // groups that may point at it.
         assert_eq!(names, ["香港", "漏网之鱼", "我的策略"]);
+        // The built-in group holds the exit groups ✓, so the traffic that
+        // matches no rule goes out through one of them ✓.
         assert_eq!(
             proxy_group_members(&runtime, "漏网之鱼"),
-            ["01", "DIRECT", "REJECT"]
+            ["香港", "DIRECT", "REJECT"]
         );
     }
 
@@ -1697,15 +1863,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
+        // There is no exit group, so the group holds the core's own entries ✓.
         assert_eq!(
             proxy_group_members(&runtime, "漏网之鱼"),
-            ["01", "DIRECT", "REJECT"]
+            ["DIRECT", "REJECT"]
         );
     }
 
     #[test]
-    fn the_built_in_group_is_left_out_without_a_node() {
-        // Without a node there is nothing to catch, so the group is not written.
+    fn the_built_in_group_is_there_without_anything_to_catch() {
+        // The group is always written ✓: the traffic that matches no rule
+        // always has a way out ✓.
         let runtime = build_runtime(
             &custom("mode: rule\n"),
             &[],
@@ -1715,7 +1883,11 @@ mod tests {
             &ProviderHealthCheck::default(),
         )
         .unwrap();
-        assert!(proxy_group_names(&runtime).is_empty());
+        assert_eq!(proxy_group_names(&runtime), ["漏网之鱼"]);
+        assert_eq!(
+            proxy_group_members(&runtime, "漏网之鱼"),
+            ["DIRECT", "REJECT"]
+        );
     }
 
     #[test]
@@ -2860,10 +3032,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_inputs_produce_only_the_local_controller() {
+    fn empty_inputs_produce_the_local_controller_and_the_built_in_group() {
         let runtime = build(&empty_mapping(), &[]).unwrap();
         let mapping = runtime.value.as_mapping().unwrap();
-        assert_eq!(mapping.len(), 1);
+        // The local socket ✓ and the built-in group ✓, which holds the core's
+        // own entries ✓.
+        assert_eq!(mapping.len(), 2);
         assert!(
             mapping.contains_key("external-controller-unix")
                 || mapping.contains_key("external-controller-pipe"),
