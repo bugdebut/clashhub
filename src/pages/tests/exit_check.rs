@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::plot::label::measure_text_width;
+use gpui_kit::base::ScrollbarMode;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -313,7 +314,8 @@ fn toolbar(
     let all = Button::new("exit-check-all")
         .label("检测全部")
         .icon(Icon::new(IconName::Play))
-        .disabled(running)
+        // The button shows a spinner while the check runs ✓.
+        .loading(running)
         .on_click(|_, window, cx| {
             if let Some(app) = app_entity(window, cx) {
                 app.update(cx, |app, cx| {
@@ -324,7 +326,9 @@ fn toolbar(
     let chosen = Button::new("exit-check-picked")
         .label(format!("检测选中（{picked}）"))
         .icon(Icon::new(IconName::Play))
-        .disabled(running || picked == 0)
+        // The button shows a spinner while the check runs ✓.
+        .loading(running)
+        .disabled(picked == 0)
         .on_click(move |_, window, cx| {
             let targets: Vec<Target> = table_state
                 .read(cx)
@@ -347,6 +351,8 @@ fn toolbar(
     let categories = Combobox::new(&categories)
         .placeholder("全部分类")
         .search_placeholder("搜索分类")
+        // What the user typed is highlighted in the list ✓.
+        .highlight_matches(true)
         .menu_width(px(220.))
         .cleanable(true)
         .w(px(240.));
@@ -405,6 +411,9 @@ fn table(table_state: Entity<TableState<ProbeDelegate>>, cx: &mut Context<App>) 
                     DataTable::new(&table_state)
                         .stripe(true)
                         .bordered(true)
+                        // The scrollbars are always there ✓, so the reader sees
+                        // there is more to scroll to ✓.
+                        .scrollbar_mode(ScrollbarMode::Always)
                         .with_size(Size::Small)
                         .accessibility_label("出口检测结果".to_string()),
                 ),

@@ -16,8 +16,8 @@
 |---|---|---|---|---|---|
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
-| GPUI Kit | 已采用 | 以 `Cargo.toml` 的版本约束为准；升级前核对变更 | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
-| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.9.1），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
+| GPUI Kit | 已采用 | `0.10.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
+| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.10.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
 | rustls 与 rustls-native-certs | 已采用（直接依赖，与 reqwest 共用同一实例） | `rustls 0.23`（ring 提供者，默认特性关闭）、`rustls-native-certs 0.8`；版本随 reqwest 的 rustls-tls 特性走 | 自己量线路的往返时间：连上代理、和站点做完 TLS 握手（ADR 0032） | 仅 `src/features/handshake/`；其余模块不得直接用 rustls | https://docs.rs/rustls/、https://docs.rs/rustls-native-certs/ |
@@ -27,7 +27,7 @@
 | rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
 | base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置与国旗的 data URI | `src/features/subscription_manager/`、`src/features/flags/` | https://docs.rs/base64/ |
 | rs-grid-icons | 已采用 | `0.1`；精确版本见 lockfile，升级前复核上游来源 | 内嵌 254 面国旗的 SVG（源自 lipis/flag-icons v7.5.0，MIT）；emoji 的国旗在有的系统上画不出来（macOS 没有台湾的旗帜） | 仅 `src/features/flags/`；其余模块不得直接引用 | https://docs.rs/rs-grid-icons/、https://github.com/lipis/flag-icons |
-| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.9.1`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
+| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.10.0`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
 | tree-sitter 与 tree-sitter-yaml | 已采用（经 gpui-component 特性引入） | `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`（gpui-component 的 tree-sitter 特性依赖）；以 lockfile 为准 | 增量语法解析，驱动 YAML 高亮与折叠区间 | 仅经 gpui-component 间接使用，项目代码不直接调用 tree-sitter API | https://tree-sitter.github.io/tree-sitter/ |
 | objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData`；问菜单栏所在屏幕的缩放（`-[NSScreen backingScaleFactor]`，托盘图标的位置是物理像素，要换算成点） | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
 | tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |
@@ -37,6 +37,25 @@
 | Rust 测试工具链 | 已采用 | 随 Rust 工具链及所选测试依赖 | 单元测试、集成测试与质量门禁 | `src/` 与 `tests/` | https://doc.rust-lang.org/book/ch11-00-testing.html |
 
 > 上表记录的是项目设计约定，不代表已在所有操作系统完成验证。依赖的实际解析版本以 lockfile 和构建结果为准。
+
+### GPUI Kit 0.10.0
+
+- **状态：** 已采用（2026-11-16 发布的 0.10.0 ✓，见 `docs/plans/gpui-kit-0-10.md` ✓）。
+- **版本策略：** `gpui-kit = "0.10.0"` ✓；`gpui-component` 与它同版本 ✓（ADR 0009 ✓），锁文件
+  里各只有一个实例 ✓。
+- **用上的新东西：** 可搜索的下拉框把匹配的字高亮（`Combobox::highlight_matches` ✓）；忙着
+  的按钮转圈（`Button::loading` ✓）；表格的滚动条一直看得见（`DataTable::scrollbar_mode` ✓）。
+- **破坏性改动：** `TextareaMode::Extras` 变成 `TextareaExtras` ✓、`EditorState::
+  text_gutter_margin()` 变成 `text_origin_offset()` ✓、GPUI Fast 0.1.16 的 `IntoElement` ✓——
+  项目都没有用到 ✓，编译不受影响 ✓。
+- **验证命令：** `cargo check --all-targets`、`cargo test`、`cargo clippy --all-targets
+  --all-features -- -D warnings`、`cargo tree -i gpui-kit -d`、`cargo tree -i gpui-component
+  -d`；运行应用看主要页面。
+- **风险与约束：** 小版本会改组件的行为（表格重绘 ✓、标签页键盘导航 ✓），所以要看一眼主要页
+  面 ✓；依赖树里 `gpui-base` 也一起升 ✓，没有新 crate ✓。
+- **回退策略：** 版本约束改回 `0.9.1` 并 `cargo update` ✓，去掉用上的新属性 ✓；没有数据迁移
+  ✓。
+- **关联文档：** `docs/plans/gpui-kit-0-10.md`、`docs/designs/gpui-kit-0-10.md`。
 
 ### GPUI Kit Assets（Lucide 图标）
 

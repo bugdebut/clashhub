@@ -211,7 +211,7 @@ fn run_controls(state: &CoreRunState) -> Div {
             .child(
                 Button::new("core-stop")
                     .label("停止")
-                    .disabled(busy)
+                    .loading(busy)
                     .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
                         if let Some(app) = app_entity(window, cx) {
                             app.update(cx, |app, cx| app.stop_core(cx));
@@ -221,7 +221,7 @@ fn run_controls(state: &CoreRunState) -> Div {
             .child(
                 Button::new("core-restart")
                     .label("重启")
-                    .disabled(busy)
+                    .loading(busy)
                     .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
                         if let Some(app) = app_entity(window, cx) {
                             app.update(cx, |app, cx| app.restart_core(cx));
@@ -232,7 +232,7 @@ fn run_controls(state: &CoreRunState) -> Div {
         row = row.child(
             Button::new("core-start")
                 .label("启动")
-                .disabled(busy)
+                .loading(busy)
                 .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
                     if let Some(app) = app_entity(window, cx) {
                         app.update(cx, |app, cx| app.start_core(cx));

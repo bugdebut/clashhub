@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::plot::label::measure_text_width;
+use gpui_kit::base::ScrollbarMode;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -289,6 +290,9 @@ fn log_table(
                     DataTable::new(&table_state)
                         .stripe(true)
                         .bordered(true)
+                        // The scrollbars are always there ✓, so the reader sees
+                        // there is more to scroll to ✓.
+                        .scrollbar_mode(ScrollbarMode::Always)
                         .with_size(Size::Small)
                         .accessibility_label(title.to_string()),
                 ),

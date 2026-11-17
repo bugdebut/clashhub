@@ -303,10 +303,11 @@ fn group_card(
                     Button::new(SharedString::from(format!("exit-group-speed-{}", group.id)))
                         .ghost()
                         .small()
-                        .label(if testing { "测试中…" } else { "测速" })
+                        .label("测速")
                         // Only the group that is being tested is dimmed; the
                         // other groups keep their own state.
-                        .disabled(testing || !group_enabled)
+                        .loading(testing)
+                        .disabled(!group_enabled)
                         .on_click({
                             let group_id = group.id.clone();
                             move |_, window, cx| {
@@ -521,6 +522,8 @@ fn node_picker_view(state: &Entity<GroupEditorState>, cx: &mut gpui_kit::App) ->
     Combobox::new(&picker)
         .placeholder("手动指定节点")
         .search_placeholder("搜索节点")
+        // What the user typed is highlighted in the list ✓.
+        .highlight_matches(true)
         .menu_width(px(320.))
         .cleanable(true)
         .w(px(360.))

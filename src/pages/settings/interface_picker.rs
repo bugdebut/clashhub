@@ -184,6 +184,8 @@ pub fn interface_field(
             Combobox::new(&state.read(cx).combobox)
                 .placeholder(AUTO)
                 .search_placeholder("搜索网卡或地址")
+                // What the user typed is highlighted in the list ✓.
+                .highlight_matches(true)
                 .menu_width(px(320.))
                 .cleanable(true)
                 .w_full(),
