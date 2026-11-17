@@ -54,6 +54,42 @@ pub fn is_running(data_dir: &Path) -> bool {
     UnixStream::connect(socket_path(data_dir)).is_ok()
 }
 
+/// The TUN devices the machine has ✓.
+///
+/// A device of a core that was killed ✗ stays behind ✗, so the next core
+/// cannot take it ✗ ("resource busy" ✓). The program looks at the list ✓ so
+/// it can pick a free name ✓.
+pub fn tun_devices() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("ifconfig").arg("-l").output();
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .filter(|name| name.starts_with("utun"))
+            .map(str::to_string)
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// A name for the TUN device that is free ✓.
+pub fn free_tun_device() -> String {
+    let taken = tun_devices();
+    for number in 0..64 {
+        let name = format!("utun{number}");
+        if !taken.iter().any(|device| device == &name) {
+            return name;
+        }
+    }
+    "utun0".to_string()
+}
+
 /// Asks the service to do something ✓.
 ///
 /// The service only knows three commands ✓: `start` ✓, `stop` ✓ and `restart`
@@ -179,6 +215,15 @@ mod tests {
     fn a_path_with_a_space_stays_one_path() {
         let quoted = shell_quote(Path::new("/Applications/Yanet Clash.app/run"));
         assert_eq!(quoted, "'/Applications/Yanet Clash.app/run'");
+    }
+
+    #[test]
+    fn a_free_tun_device_has_a_name_of_its_own() {
+        let name = super::free_tun_device();
+        assert!(name.starts_with("utun"), "{name}");
+        // The name is not one of the devices the machine has ✓.
+        let taken = super::tun_devices();
+        assert!(!taken.iter().any(|device| device == &name), "{name}");
     }
 
     #[test]

@@ -124,6 +124,40 @@ fn start_core_with_elevation(
     }
 }
 
+/// The mihomo settings the runtime configuration is built from ✓.
+///
+/// The TUN device of a core that was killed ✗ stays behind ✗, so the next
+/// core cannot take it ✗ ("resource busy" ✓). The program picks a device name
+/// that is free ✓ ✓ — unless the name the user wrote is free ✓ (then it stays
+/// ✓).
+fn runtime_settings(cx: &mut gpui_kit::App) -> serde_yaml::Value {
+    let mut value = cx.global::<MihomoSettings>().runtime_value();
+    let Some(device) = value
+        .get("tun")
+        .and_then(|tun| tun.get("device"))
+        .and_then(|device| device.as_str())
+        .map(str::to_string)
+    else {
+        return value;
+    };
+    let taken = core_service::tun_devices();
+    if !taken.iter().any(|name| name == &device) {
+        return value;
+    }
+    let free = core_service::free_tun_device();
+    crate::features::logging::warn(
+        "core",
+        &format!("TUN 设备「{device}」已经被占用了，改用「{free}」"),
+    );
+    crate::features::config_support::set_value_at(
+        &mut value,
+        "tun.device",
+        serde_yaml::Value::from(free),
+        "改不了 TUN 设备的名字",
+    );
+    value
+}
+
 fn now_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1213,7 +1247,7 @@ impl App {
         let Some(store) = &self.subscription_store else {
             return;
         };
-        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let custom = runtime_settings(cx);
         let path = match core_manager::app_data_dir() {
             Ok(directory) => directory.join("runtime.yaml"),
             Err(error) => {
@@ -1915,7 +1949,7 @@ impl App {
             cx.notify();
             return;
         }
-        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let custom = runtime_settings(cx);
         let health_check = provider_health_check(cx);
         let config = match core_manager::runtime_config_path() {
             Ok(path) => path,
@@ -2561,7 +2595,7 @@ impl App {
             cx.notify();
             return;
         };
-        let custom = cx.global::<MihomoSettings>().runtime_value();
+        let custom = runtime_settings(cx);
         let health_check = provider_health_check(cx);
 
         // The configuration the change would produce.
