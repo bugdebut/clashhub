@@ -23,6 +23,7 @@ use crate::features::subscription_manager::nodes::{
 };
 use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::node_card::{card_columns, node_card, CardId, NodeState};
+use crate::pages::settings::app_entity;
 
 /// Page ID: page.nodes
 /// Aliases: 节点, 节点列表
@@ -39,13 +40,25 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .child(page_header(source.nodes().len(), app, cx))
-        .children(problems.iter().enumerate().map(|(index, problem)| {
-            Alert::warning(
-                SharedString::from(format!("node-problem-{index}")),
-                problem.clone(),
-            )
-            .banner()
-        }))
+        .children(
+            problems
+                .iter()
+                .enumerate()
+                .filter(|(_, problem)| !app.dismissed_node_problems.contains(*problem))
+                .map(|(index, problem)| {
+                    let problem = problem.clone();
+                    Alert::warning(
+                        SharedString::from(format!("node-problem-{index}")),
+                        problem.clone(),
+                    )
+                    .banner()
+                    .on_close(move |_, window, cx| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| app.dismiss_node_problem(problem.clone(), cx));
+                        }
+                    })
+                }),
+        )
         .when(missing > 0, |this| {
             this.child(warning_banner(
                 "node-missing-from-core",
@@ -57,10 +70,22 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
             ))
         })
         .children(app.subscriptions.latency_error.iter().map(|error| {
-            Alert::error(SharedString::from("node-latency-error"), error.clone()).banner()
+            Alert::error(SharedString::from("node-latency-error"), error.clone())
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.subscriptions.latency_error = None);
+                    }
+                })
         }))
         .children(app.subscriptions.speed_test_error.iter().map(|error| {
-            Alert::error(SharedString::from("node-speed-settings-error"), error.clone()).banner()
+            Alert::error(SharedString::from("node-speed-settings-error"), error.clone())
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.subscriptions.speed_test_error = None);
+                    }
+                })
         }))
         .when(matches!(source, NodeSource::Ready { .. }), |this| {
             this.child(node_toolbar(app, cx))

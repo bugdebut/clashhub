@@ -253,10 +253,11 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
         .flex()
         .flex_col()
         .child(page_header(cx))
-        .children(
-            ApplicationSettings::persistence_error(cx)
-                .map(|error| Alert::error("application-persistence-error", error).banner()),
-        )
+        .children(ApplicationSettings::persistence_error(cx).map(|error| {
+            Alert::error("application-persistence-error", error)
+                .banner()
+                .on_close(|_, _, cx| ApplicationSettings::clear_persistence_error(cx))
+        }))
         .child(
             div().flex_1().min_h_0().child(
                 Settings::new("application-settings")

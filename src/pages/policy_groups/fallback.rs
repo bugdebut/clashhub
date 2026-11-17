@@ -86,7 +86,12 @@ pub fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                     .child(candidate_rows(&state, window, cx)),
             )
             .children(state.read(cx).error.clone().map(|error| {
-                Alert::error(SharedString::from("fallback-editor-error"), error).banner()
+                let state = state.clone();
+                Alert::error(SharedString::from("fallback-editor-error"), error)
+                    .banner()
+                    .on_close(move |_, _, cx| {
+                        state.update(cx, |state, _| state.error = None);
+                    })
             }))
             .footer(
                 div()

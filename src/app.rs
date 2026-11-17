@@ -317,6 +317,11 @@ pub struct App {
     pub subscriptions: SubscriptionListState,
     /// The nodes of the enabled subscriptions, read from the database.
     pub nodes: Vec<subscription_manager::nodes::NodeEntry>,
+    /// The problems of the node page that the user closed ✓.
+    ///
+    /// The problems are worked out again every time the page is read ✓, so
+    /// what the user closed is remembered here ✓.
+    pub dismissed_node_problems: std::collections::HashSet<String>,
     pub node_groups: NodeGroupsState,
     pub policy_groups: PolicyGroupsState,
     pub routing_rules: RoutingRulesState,
@@ -330,6 +335,8 @@ pub struct App {
     /// The theme that is shown while the pointer is over a theme in the picker.
     pub theme_preview: Option<ThemePreview>,
     pub core_run: CoreRunState,
+    /// The state of the service that runs the core as an administrator ✓.
+    pub core_service: crate::pages::settings::CoreServiceState,
     pending_core_start: bool,
     _download_task: Option<Task<()>>,
     _releases_task: Option<Task<()>>,
@@ -439,6 +446,8 @@ impl Default for App {
         };
 
         let mut app = Self {
+            core_service: Default::default(),
+            dismissed_node_problems: Default::default(),
             current_page,
             initialization,
             settings,
@@ -3747,6 +3756,149 @@ impl App {
             }
         });
         self._policy_selections_task = Some(task);
+    }
+
+    /// Installs the service that runs the core as an administrator.
+    ///
+    /// The TUN interface can only be made by an administrator ✓, so a core
+    /// with the TUN on ✓ is started by the service ✓. The system asks for the
+    /// password once ✓ and remembers it ✓ ✓.
+    ///
+    /// The work happens on a worker thread ✓, because the authorization frame
+    /// of the system waits for the user ✓.
+    pub fn install_core_service(&mut self, cx: &mut Context<Self>) {
+        if self.core_service.busy {
+            return;
+        }
+        self.core_service.busy = true;
+        self.core_service.error = None;
+        cx.notify();
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let result = match core_manager::app_data_dir() {
+                Ok(data_dir) => core_service::install(&data_dir),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(result);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.core_service.busy = false;
+                                match result {
+                                    Ok(()) => {
+                                        app.core_service.error = None;
+                                        crate::features::logging::info(
+                                            "core",
+                                            "内核服务装好了，内核由它来起",
+                                        );
+                                    }
+                                    Err(reason) => {
+                                        app.core_service.error = Some(reason.clone());
+                                        crate::features::logging::error(
+                                            "core",
+                                            &format!("装内核服务失败：{reason}"),
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._core_process_task = Some(task);
+    }
+
+    /// Removes the service that runs the core as an administrator.
+    ///
+    /// The core is stopped first ✓ (the service runs it as root ✓, so the
+    /// program cannot stop it ✓). The system asks for the password again ✓.
+    pub fn uninstall_core_service(&mut self, cx: &mut Context<Self>) {
+        if self.core_service.busy {
+            return;
+        }
+        self.core_service.busy = true;
+        self.core_service.error = None;
+        cx.notify();
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            // The core is the service's ✓, so the service stops it ✓.
+            let stopped = match core_manager::app_data_dir() {
+                Ok(data_dir) if core_service::is_running(&data_dir) => {
+                    core_service::send(&data_dir, "stop").is_ok()
+                }
+                _ => true,
+            };
+            let result = if stopped {
+                core_service::uninstall()
+            } else {
+                Err("内核服务还在跑内核，先把它停下来".to_string())
+            };
+            let _ = tx.send(result);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.core_service.busy = false;
+                                match result {
+                                    Ok(()) => {
+                                        app.core_service.error = None;
+                                        crate::features::logging::info(
+                                            "core",
+                                            "内核服务卸掉了，内核改回用自己的身份跑",
+                                        );
+                                    }
+                                    Err(reason) => {
+                                        app.core_service.error = Some(reason.clone());
+                                        crate::features::logging::error(
+                                            "core",
+                                            &format!("卸内核服务失败：{reason}"),
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._core_process_task = Some(task);
+    }
+
+    /// Closes one of the problems of the node page ✓.
+    ///
+    /// The problems are worked out again every time the page is read ✓, so
+    /// what was closed is remembered ✓ ✓.
+    pub fn dismiss_node_problem(&mut self, problem: String, cx: &mut Context<Self>) {
+        self.dismissed_node_problems.insert(problem);
+        cx.notify();
     }
 
     /// Saves a policy group.

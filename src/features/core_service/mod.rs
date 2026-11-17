@@ -43,6 +43,55 @@ pub fn needs_root(settings: &serde_yaml::Value) -> bool {
         .unwrap_or(false)
 }
 
+/// The plist of the service ✓.
+#[cfg(target_os = "macos")]
+fn plist_path() -> std::path::PathBuf {
+    std::path::Path::new("/Library/LaunchDaemons").join(format!("{SERVICE_LABEL}.plist"))
+}
+
+/// Whether the service is installed ✓.
+///
+/// The plist is there ✓ when it is ✓, whether it runs or not ✓.
+pub fn is_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        plist_path().exists()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Removes the service ✓.
+///
+/// The core the service runs is stopped first ✓ (the program cannot stop a
+/// process of root ✓), and the system asks for the password again ✓.
+pub fn uninstall() -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("这个系统还没有让内核提权的办法".to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let script = uninstall_script();
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg(format!(
+                "do shell script {} with administrator privileges",
+                apple_quote(&script)
+            ))
+            .output()
+            .map_err(|error| format!("卸不了内核服务：{error}"))?;
+        if !output.status.success() {
+            let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("卸内核服务失败：{reason}"));
+        }
+        Ok(())
+    }
+}
+
 /// Whether the service is there ✓.
 ///
 /// The socket file can be left behind ✓ when the service is killed ✓, so its
@@ -169,6 +218,16 @@ fn install_script(temporary: &Path, installed: &Path) -> String {
     )
 }
 
+/// The shell command that removes the service ✓.
+#[cfg(target_os = "macos")]
+fn uninstall_script() -> String {
+    format!(
+        "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}",
+        label = SERVICE_LABEL,
+        installed = shell_quote(&plist_path()),
+    )
+}
+
 /// A path in the shell ✓: it is put in single quotes ✓, so a path with a space
 /// or a quote in it is still one path ✓.
 fn shell_quote(path: &Path) -> String {
@@ -253,6 +312,13 @@ mod tests {
         // A service that is already there is put out of the way first ✓, so
         // the install works again ✓.
         assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+    }
+
+    #[test]
+    fn the_uninstall_command_names_the_service() {
+        let script = super::uninstall_script();
+        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("rm -f"));
     }
 
     #[test]

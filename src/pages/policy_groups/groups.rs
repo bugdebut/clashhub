@@ -76,7 +76,13 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .children(app.policy_groups.error.iter().map(|error| {
-            Alert::error(SharedString::from("policy-group-error"), error.clone()).banner()
+            Alert::error(SharedString::from("policy-group-error"), error.clone())
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.policy_groups.error = None);
+                    }
+                })
         }))
         .child(page_header(cx))
         .child(group_list(app, window, cx))
@@ -957,6 +963,9 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
         });
 
         let error = state.read(cx).error.clone();
+        // The state for the close button of the alert ✓, so the alert can be
+        // closed without taking the state of the dialog away ✓.
+        let close_state = state.clone();
         let name_input = state.read(cx).name.clone();
         let kind_button = kind_picker(&state, cx);
         let kind = state.read(cx).kind;
@@ -1077,6 +1086,9 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                     .children(error.map(|error| {
                         Alert::error(SharedString::from("policy-group-editor-error"), error)
                             .banner()
+                            .on_close(move |_, _, cx| {
+                                close_state.update(cx, |state, _| state.error = None);
+                            })
                     })),
             )
             .footer(

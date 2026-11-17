@@ -444,6 +444,12 @@ impl ApplicationSettings {
         cx.global::<Self>().persistence_error.clone()
     }
 
+    /// Forgets why the settings could not be written ✓, so the notice on the
+    /// page can be closed ✓.
+    pub fn clear_persistence_error(cx: &mut App) {
+        cx.global_mut::<Self>().persistence_error = None;
+    }
+
     pub fn set_persistence_error(cx: &mut App, message: String) {
         cx.global_mut::<Self>().persistence_error = Some(message);
         cx.refresh_windows();

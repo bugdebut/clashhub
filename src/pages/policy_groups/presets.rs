@@ -99,6 +99,9 @@ pub fn open_import_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
         });
         let preview = state.read(cx).preview.clone();
         let error = state.read(cx).error.clone();
+        // The state for the close button of the alert ✓, so the alert can be
+        // closed without taking the state of the dialog away ✓.
+        let close_state = state.clone();
         let name_input = state.read(cx).name.clone();
         let path_input = state.read(cx).path.clone();
         // The import asks before it goes on when the geo settings of the file
@@ -151,7 +154,11 @@ pub fn open_import_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                     )
                     .children(preview.as_ref().map(|preview| preview_view(preview, cx)))
                     .children(error.map(|error| {
-                        Alert::error(SharedString::from("policy-import-error"), error).banner()
+                        Alert::error(SharedString::from("policy-import-error"), error)
+                            .banner()
+                            .on_close(move |_, _, cx| {
+                                close_state.update(cx, |state, _| state.error = None);
+                            })
                     }))
                     .into_any_element(),
             })
@@ -275,7 +282,13 @@ pub fn open_export_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                             ),
                     )
                     .children(notice.map(|notice| {
-                        Alert::info(SharedString::from("policy-export-notice"), notice).banner()
+                        Alert::info(SharedString::from("policy-export-notice"), notice)
+                            .banner()
+                            .on_close(move |_, window, cx| {
+                                if let Some(app) = app_entity(window, cx) {
+                                    app.update(cx, |app, _| app.policy_presets.notice = None);
+                                }
+                            })
                     })),
             )
             .footer(
@@ -399,10 +412,22 @@ pub fn open_management_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                     )
                     .child(preset_list(&presets, &geo, cx))
                     .children(notice.map(|notice| {
-                        Alert::info(SharedString::from("policy-management-notice"), notice).banner()
+                        Alert::info(SharedString::from("policy-management-notice"), notice)
+                            .banner()
+                            .on_close(move |_, window, cx| {
+                                if let Some(app) = app_entity(window, cx) {
+                                    app.update(cx, |app, _| app.policy_presets.notice = None);
+                                }
+                            })
                     }))
                     .children(error.map(|error| {
-                        Alert::error(SharedString::from("policy-management-error"), error).banner()
+                        Alert::error(SharedString::from("policy-management-error"), error)
+                            .banner()
+                            .on_close(move |_, window, cx| {
+                                if let Some(app) = app_entity(window, cx) {
+                                    app.update(cx, |app, _| app.policy_presets.error = None);
+                                }
+                            })
                     })),
             )
             .footer(

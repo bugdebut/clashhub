@@ -69,7 +69,13 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .children(app.routing_rules.error.iter().map(|error| {
-            Alert::error(SharedString::from("routing-rule-error"), error.clone()).banner()
+            Alert::error(SharedString::from("routing-rule-error"), error.clone())
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.routing_rules.error = None);
+                    }
+                })
         }))
         .child(page_header(cx))
         .child(rule_list(app, window, cx))
@@ -486,6 +492,9 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
         });
 
         let error = state.read(cx).error.clone();
+        // The state for the close button of the alert ✓, so the alert can be
+        // closed without taking the state of the dialog away ✓.
+        let close_state = state.clone();
         let kind_select = state.read(cx).kind_select.clone();
         let kind = state.read(cx).kind;
         let value_input = state.read(cx).value.clone();
@@ -538,6 +547,9 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                     .children(error.map(|error| {
                         Alert::error(SharedString::from("routing-rule-editor-error"), error)
                             .banner()
+                            .on_close(move |_, _, cx| {
+                                close_state.update(cx, |state, _| state.error = None);
+                            })
                     })),
             )
             .footer(

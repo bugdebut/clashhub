@@ -14,6 +14,8 @@ use crate::app::App;
 use crate::features::application_config::ApplicationSettings;
 use crate::features::core_manager::geodata::GeodataProgress;
 use crate::features::core_manager::process::CoreRunState;
+use crate::features::core_manager::{self};
+use crate::features::core_service;
 
 /// Page ID: page.core
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -25,6 +27,9 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     let core_update = app.settings.core_update.clone();
     let update_available = app.settings.update_available.clone();
     let core_run = app.core_run.clone();
+    // The state of the service is copied ✓, so the card does not hold on to
+    // the application ✓.
+    let service_busy = app.core_service.busy;
     let auto_start = ApplicationSettings::core_auto_start(cx);
     let page = SettingPage::new("内核管理")
         .default_open(true)
@@ -65,6 +70,21 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                                 .child(auto_start_switch(auto_start)),
                         ])
                 })),
+        )
+        .group(
+            SettingGroup::new()
+                .title("内核服务")
+                .item(SettingItem::render(move |_, _, cx| {
+                    Form::new()
+                        .label_layout(Axis::Horizontal)
+                        .label_width(px(112.0))
+                        .children([
+                            field().label("状态").child(service_status(cx)),
+                            field()
+                                .label("操作")
+                                .child(service_controls(service_busy, cx)),
+                        ])
+                })),
         );
 
     div()
@@ -75,7 +95,24 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         // The reason the runtime configuration could not be reloaded is said
         // here ✓, so the user knows why nothing happened ✓.
         .children(app.settings.runtime_config_error.clone().map(|error| {
-            Alert::error(SharedString::from("core-runtime-config-error"), error).banner()
+            Alert::error(SharedString::from("core-runtime-config-error"), error)
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.settings.runtime_config_error = None);
+                    }
+                })
+        }))
+        // The reason the service could not be installed or removed is said
+        // here ✓.
+        .children(app.core_service.error.clone().map(|error| {
+            Alert::error(SharedString::from("core-service-error"), error)
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.core_service.error = None);
+                    }
+                })
         }))
         .child(
             div().flex_1().min_h_0().child(
@@ -153,6 +190,57 @@ fn install_status(state: &CoreUpdateState, installed: &str, cx: &mut gpui_kit::A
             .text_color(cx.theme().muted_foreground)
             .child(format!("已安装 {installed}")),
     }
+}
+
+/// The state of the service: is it installed, is it running.
+fn service_status(cx: &mut gpui_kit::App) -> Div {
+    let installed = core_service::is_installed();
+    let running = core_manager::app_data_dir()
+        .map(|data_dir| core_service::is_running(&data_dir))
+        .unwrap_or(false);
+    let (text, color) = if running {
+        ("已装上，正在跑".to_string(), cx.theme().success)
+    } else if installed {
+        ("已装上，没在跑".to_string(), cx.theme().warning)
+    } else {
+        ("没装上".to_string(), cx.theme().muted_foreground)
+    };
+    div().text_sm().text_color(color).child(text)
+}
+
+/// The buttons that install and remove the service.
+fn service_controls(busy: bool, _cx: &mut gpui_kit::App) -> Div {
+    let installed = core_service::is_installed();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when(installed, |this| {
+            this.child(
+                Button::new("core-service-uninstall")
+                    .label("卸载服务")
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| app.uninstall_core_service(cx));
+                        }
+                    }),
+            )
+        })
+        .when(!installed, |this| {
+            this.child(
+                Button::new("core-service-install")
+                    .label("安装服务")
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| app.install_core_service(cx));
+                        }
+                    }),
+            )
+        })
 }
 
 fn run_status(state: &CoreRunState, cx: &mut gpui_kit::App) -> Div {
