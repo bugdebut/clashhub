@@ -753,6 +753,8 @@ impl TableDelegate for ServiceDelegate {
             return super::centered(button.into_any_element());
         }
         let text = self.cell_text(row, key);
+        // The id of the text ✓, so the selection can tell the cells apart ✓.
+        let id = format!("unlock-check-cell-{row_ix}-{col_ix}");
         let content = match key {
             // The country is written with the flag of it.
             "country" => {
@@ -768,7 +770,9 @@ impl TableDelegate for ServiceDelegate {
                             .into_any_element(),
                         None => div().size(px(flags::WIDTH)).into_any_element(),
                     })
-                    .child(div().text_sm().child(text))
+                    .child(crate::pages::components::data_table::cell_text(
+                        id, text, None,
+                    ))
                     .into_any_element()
             }
             // The verdict is coloured, so it is seen at once.
@@ -781,7 +785,14 @@ impl TableDelegate for ServiceDelegate {
                     // cannot be judged are both grey: nothing was measured.
                     Status::Unknown | Status::Failed => cx.theme().muted_foreground,
                 };
-                div().text_color(color).child(text).into_any_element()
+                crate::pages::components::data_table::cell_text(
+                    id,
+                    text,
+                    Some(TextStyleRefinement {
+                        color: Some(color),
+                        ..Default::default()
+                    }),
+                )
             }
             // The delay of the route. A service that is being asked shows a
             // spinner; the time shows up when the service is answered, and
@@ -789,19 +800,23 @@ impl TableDelegate for ServiceDelegate {
             "elapsed" => {
                 let asked = self.pending.iter().any(|id| id == service.id);
                 match self.rows[row].verdict.as_ref() {
-                    Some(verdict) => div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(
-                            verdict.handshake.unwrap_or_default(),
-                            cx,
-                        ))
-                        .child(text)
-                        .into_any_element(),
+                    Some(verdict) => crate::pages::components::data_table::cell_text(
+                        id,
+                        text,
+                        Some(TextStyleRefinement {
+                            font_family: Some(cx.theme().mono_font_family.clone()),
+                            color: Some(super::delay_color(
+                                verdict.handshake.unwrap_or_default(),
+                                cx,
+                            )),
+                            ..Default::default()
+                        }),
+                    ),
                     None if asked => Spinner::new().with_size(Size::Small).into_any_element(),
                     None => div().into_any_element(),
                 }
             }
-            _ => text.into_any_element(),
+            _ => crate::pages::components::data_table::cell_text(id, text, None),
         };
         super::centered(content)
     }

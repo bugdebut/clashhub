@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 
 use gpui_kit::base::plot::label::measure_text_width;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{ScrollbarMode, StyledExt as _};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::*;
@@ -144,6 +144,9 @@ fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -
                         .stripe(true)
                         .bordered(true)
                         .with_size(Size::Small)
+                        // The scrollbars are always there ✓, so the columns
+                        // that do not fit are seen without scrolling first ✓.
+                        .scrollbar_mode(ScrollbarMode::Always)
                         .accessibility_label("内核的连接"),
                 ),
         )
@@ -324,7 +327,12 @@ impl TableDelegate for ConnectionsDelegate {
             return div().into_any_element();
         };
         let key = self.shell.key_at(col_ix);
-        self.cell_text(row, key).into_any_element()
+        // The text is drawn so it can be selected and copied ✓.
+        crate::pages::components::data_table::cell_text(
+            format!("connection-cell-{row_ix}-{col_ix}"),
+            self.cell_text(row, key),
+            None,
+        )
     }
 
     /// The text a screen reader reads for the cell.

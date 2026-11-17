@@ -14,6 +14,7 @@
 //! rows that pass the filter, sorted. Both live in the delegate, because the
 //! table asks the delegate for the rows it shows.
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::button::Toggle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{
@@ -21,7 +22,28 @@ use gpui_kit::component::table::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::TextStyleRefinement;
 use gpui_kit::*;
+
+/// The text of a cell ✓.
+///
+/// The text is drawn with [`SelectableText`] ✓, so the reader can select it
+/// with the mouse ✓ and copy it ✓ (the window needs the layer of the text
+/// selection ✓ — see the application ✓).
+///
+/// The style is optional ✓: without one ✓ the text is drawn the way the table
+/// draws it ✓.
+pub fn cell_text(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    style: Option<TextStyleRefinement>,
+) -> AnyElement {
+    let element = SelectableText::new(id, text);
+    match style {
+        Some(style) => element.text_style(style).into_any_element(),
+        None => element.into_any_element(),
+    }
+}
 
 /// One column of a table.
 #[derive(Clone, Debug)]

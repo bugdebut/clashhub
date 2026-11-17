@@ -4814,7 +4814,11 @@ fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ApplicationSettings::sync_system_appearance(window, cx);
-        shell::render(self.current_page, self, window, cx)
+        // The layer of the text selection ✓: it is the first child of the root
+        // ✓, so the text of the tables can be selected and copied ✓.
+        div()
+            .child(gpui_kit::base::TextSelectionLayer)
+            .child(shell::render(self.current_page, self, window, cx))
     }
 }
 

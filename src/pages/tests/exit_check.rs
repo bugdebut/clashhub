@@ -748,19 +748,25 @@ impl TableDelegate for ProbeDelegate {
             return super::centered(button.into_any_element());
         }
         let text = self.cell_text(row, key);
+        // The id of the text ✓, so the selection can tell the cells apart ✓.
+        let id = format!("exit-check-cell-{row_ix}-{col_ix}");
         let content = match key {
             // The address is the point of the table, so it is written in the
             // monospaced face.
-            "ip" => div()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(text)
-                .into_any_element(),
+            "ip" => crate::pages::components::data_table::cell_text(
+                id,
+                text,
+                Some(TextStyleRefinement {
+                    font_family: Some(cx.theme().mono_font_family.clone()),
+                    ..Default::default()
+                }),
+            ),
             // The country of the address and the data centre are shown with
             // the flag of the place they are in.
-            "loc" => place_view(&text, None, cx),
+            "loc" => place_view(&id, &text, None, cx),
             "colo" => {
                 let country = exit_check::colo_country(&text).unwrap_or_default();
-                place_view(&text, Some(country), cx)
+                place_view(&id, &text, Some(country), cx)
             }
             // A site that answered is green, a site that did not is grey.
             "outcome" => {
@@ -768,7 +774,14 @@ impl TableDelegate for ProbeDelegate {
                     Some(probe) if probe.status == Status::Ok => cx.theme().success,
                     _ => cx.theme().muted_foreground,
                 };
-                div().text_color(color).child(text).into_any_element()
+                crate::pages::components::data_table::cell_text(
+                    id,
+                    text,
+                    Some(TextStyleRefinement {
+                        color: Some(color),
+                        ..Default::default()
+                    }),
+                )
             }
             // The delay of the route. A site that is being asked shows a
             // spinner; the time shows up when the site is answered, and only
@@ -776,16 +789,23 @@ impl TableDelegate for ProbeDelegate {
             "elapsed" => {
                 let asked = self.pending.iter().any(|name| name == target.name);
                 match self.rows[row].result.as_ref() {
-                    Some(probe) => div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(super::delay_color(probe.handshake.unwrap_or_default(), cx))
-                        .child(text)
-                        .into_any_element(),
+                    Some(probe) => crate::pages::components::data_table::cell_text(
+                        id,
+                        text,
+                        Some(TextStyleRefinement {
+                            font_family: Some(cx.theme().mono_font_family.clone()),
+                            color: Some(super::delay_color(
+                                probe.handshake.unwrap_or_default(),
+                                cx,
+                            )),
+                            ..Default::default()
+                        }),
+                    ),
                     None if asked => Spinner::new().with_size(Size::Small).into_any_element(),
                     None => div().into_any_element(),
                 }
             }
-            _ => text.into_any_element(),
+            _ => crate::pages::components::data_table::cell_text(id, text, None),
         };
         super::centered(content)
     }
@@ -829,6 +849,7 @@ impl TableDelegate for ProbeDelegate {
 /// A place with its flag: the flag of the country, the name of it and, when
 /// the place is a data centre, the country it is in.
 fn place_view(
+    id: &str,
     text: &str,
     country: Option<&str>,
     cx: &mut Context<TableState<ProbeDelegate>>,
@@ -847,14 +868,21 @@ fn place_view(
                 .into_any_element(),
             None => div().size(px(flags::WIDTH)).into_any_element(),
         })
-        .child(div().text_sm().child(text.to_string()))
+        .child(crate::pages::components::data_table::cell_text(
+            format!("{id}-place"),
+            text.to_string(),
+            None,
+        ))
         .when_some(country, |this, country| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(country.to_string()),
-            )
+            this.child(crate::pages::components::data_table::cell_text(
+                format!("{id}-country"),
+                country.to_string(),
+                Some(TextStyleRefinement {
+                    font_size: Some(cx.theme().typography_tokens().xs.size.into()),
+                    color: Some(cx.theme().muted_foreground),
+                    ..Default::default()
+                }),
+            ))
         })
         .into_any_element()
 }

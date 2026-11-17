@@ -486,18 +486,30 @@ impl TableDelegate for LogDelegate {
         };
         let key = self.shell.key_at(col_ix);
         let text = self.cell_text(row, key);
+        let id = format!("log-cell-{row_ix}-{col_ix}");
         let level_color = level_color(&self.rows[row].level, cx);
         // The level is coloured, so an error is seen at once.
         if key == "level" {
-            return div().text_color(level_color).child(text).into_any_element();
+            return crate::pages::components::data_table::cell_text(
+                id,
+                text,
+                Some(TextStyleRefinement {
+                    color: Some(level_color),
+                    ..Default::default()
+                }),
+            );
         }
         if key == "message" {
-            return div()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(text)
-                .into_any_element();
+            return crate::pages::components::data_table::cell_text(
+                id,
+                text,
+                Some(TextStyleRefinement {
+                    font_family: Some(cx.theme().mono_font_family.clone()),
+                    ..Default::default()
+                }),
+            );
         }
-        text.into_any_element()
+        crate::pages::components::data_table::cell_text(id, text, None)
     }
 
     /// The text a screen reader reads for the cell.
