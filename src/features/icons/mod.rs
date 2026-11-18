@@ -300,18 +300,21 @@ fn cache_path() -> Result<PathBuf, String> {
 /// The icon set the application uses.
 ///
 /// The set that was fetched last is preferred; when there is none, the set
-/// that comes with the application is used.
+/// that comes with the application is used. The set that was fetched last is
+/// merged with the one that comes with the application, so an icon pack that
+/// was added later is there even when the set was fetched before it was.
 pub fn load() -> IconSet {
+    let bundled = IconSet::bundled();
     let path = match cache_path() {
         Ok(path) => path,
-        Err(_) => return IconSet::bundled(),
+        Err(_) => return bundled,
     };
     let Ok(content) = std::fs::read_to_string(&path) else {
-        return IconSet::bundled();
+        return bundled;
     };
     match parse_file(&content) {
-        Ok(icons) => IconSet::new(icons, "已更新".to_string()),
-        Err(_) => IconSet::bundled(),
+        Ok(cached) => IconSet::new(merge(vec![cached, bundled.icons]), "已更新".to_string()),
+        Err(_) => bundled,
     }
 }
 
@@ -420,6 +423,23 @@ mod tests {
         assert!(groups
             .iter()
             .any(|group| group.folder == QURE_FOLDER && group.icons.len() > 300));
+    }
+
+    #[test]
+    fn the_set_that_was_fetched_is_merged_with_the_one_that_comes_with_the_program() {
+        // A set that was fetched before the Qure pack was added holds no icon
+        // of it, so the pack has to come from the bundled set.
+        let old = vec![Icon {
+            name: "lige".to_string(),
+            url: "https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/lige.png"
+                .to_string(),
+        }];
+        let merged = merge(vec![old, IconSet::bundled().icons]);
+        assert!(merged
+            .iter()
+            .any(|icon| icon.url.starts_with(QURE_PACK_PATH)));
+        // The icon of the fetched set comes first.
+        assert_eq!(merged[0].name, "lige");
     }
 
     #[test]
