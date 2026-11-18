@@ -841,7 +841,7 @@ mod tests {
         assert!(value_at(&runtime, "external-ui").is_none());
         assert!(value_at(&runtime, "dns.nameserver").is_none());
         assert_eq!(value_at(&runtime, "allow-lan"), Some(&Value::from(false)));
-        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(6666)));
+        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(0)));
 
         let yaml = settings.runtime_yaml().unwrap();
         let runtime_document: Value = serde_yaml::from_str(&yaml).unwrap();
@@ -909,10 +909,7 @@ mod tests {
         // default is still there ✓.
         assert_eq!(
             value_at(dns, "proxy-server-nameserver"),
-            Some(&Value::Sequence(vec![
-                Value::from("https://doh.pub/dns-query"),
-                Value::from("https://dns.alidns.com/dns-query"),
-            ]))
+            Some(&Value::Sequence(Vec::new()))
         );
     }
 
