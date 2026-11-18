@@ -76,6 +76,22 @@ pub fn is_fallback_group(group: &PolicyGroup) -> bool {
     group.id == crate::features::node_groups::FALLBACK_EXIT_ID
 }
 
+/// The name of a member that is one of the built-in groups.
+///
+/// The built-in group 默认节点 is a policy group ✓ and the built-in group
+/// 漏网之鱼 is an exit group ✓; both are members of the groups the user picks ✓,
+/// so they are named here ✓ instead of being looked up among the exit groups
+/// ✓ (where the policy group would not be found ✓).
+pub fn builtin_member_name(id: &str) -> Option<&'static str> {
+    match id {
+        DEFAULT_GROUP_ID => Some(DEFAULT_GROUP_NAME),
+        crate::features::node_groups::FALLBACK_EXIT_ID => {
+            Some(crate::features::node_groups::FALLBACK_EXIT_NAME)
+        }
+        _ => None,
+    }
+}
+
 /// Leaves out the members that are gone.
 ///
 /// A member that points at an exit group that is not there any more is left
@@ -366,6 +382,19 @@ mod tests {
             default_group: None,
             node_names,
         }
+    }
+
+    #[test]
+    fn the_built_in_groups_are_named_as_members() {
+        assert_eq!(
+            builtin_member_name(DEFAULT_GROUP_ID),
+            Some(DEFAULT_GROUP_NAME)
+        );
+        assert_eq!(
+            builtin_member_name(crate::features::node_groups::FALLBACK_EXIT_ID),
+            Some(crate::features::node_groups::FALLBACK_EXIT_NAME)
+        );
+        assert_eq!(builtin_member_name("some-exit-group"), None);
     }
 
     #[test]

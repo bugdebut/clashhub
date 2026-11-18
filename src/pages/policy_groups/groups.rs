@@ -613,6 +613,17 @@ fn member_names(
                     )
                 }
             },
+            PolicyMember::Group { id } if id == policy_groups::DEFAULT_GROUP_ID => {
+                // The built-in group is a policy group ✓, not an exit group ✓:
+                // it holds the exit groups ✓, so every policy group holds it
+                // ✓ as its first member ✓.
+                builtin_card(
+                    &CardId::new(&scope, "default-nodes"),
+                    policy_groups::DEFAULT_GROUP_NAME,
+                    "内置分组",
+                    cx,
+                )
+            }
             PolicyMember::Group { id } => match app.exit_group(id) {
                 // The exit group is gone, so it contributes nothing.
                 None => missing_member_card("已删除的出口分组", &scope, cx),
@@ -898,6 +909,13 @@ impl PolicyEditorState {
     ///
     /// A member that is gone keeps its id, so it is still recognisable.
     fn member_label(&self, member: &PolicyMember) -> String {
+        // The built-in groups are members of every group ✓, and they are not
+        // among the exit groups ✓, so they are named here ✓.
+        if let PolicyMember::Group { id } = member {
+            if let Some(name) = policy_groups::builtin_member_name(id) {
+                return format!("{name} · 内置分组");
+            }
+        }
         let name = match member {
             PolicyMember::Group { id } => self
                 .candidates
@@ -1298,8 +1316,6 @@ fn picked_members(state: &Entity<PolicyEditorState>, cx: &mut gpui_kit::App) -> 
         .enumerate()
         .map(|(index, member)| {
             let label_member = member.clone();
-            // The built-in group is in every policy group ✓, so it cannot be
-            // removed ✓.
             // The built-in group is in every policy group ✓, so it cannot be
             // removed ✓.
             let remove = if index == 0 {

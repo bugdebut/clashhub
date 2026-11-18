@@ -82,7 +82,7 @@ pub fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                             "这个内置分组兜住没命中规则的流量：挑它要用的出口分组和「默认节点」。",
                         ),
                     )
-                    .child(picked_members(&state, cx))
+                    .child(picked_members(&state, window, cx))
                     .child(candidate_rows(&state, window, cx)),
             )
             .children(state.read(cx).error.clone().map(|error| {
@@ -162,12 +162,29 @@ pub fn open_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
 }
 
 /// The members the user picked, each with a button that removes it.
-fn picked_members(state: &Entity<FallbackEditorState>, cx: &mut gpui_kit::App) -> AnyElement {
+fn picked_members(
+    state: &Entity<FallbackEditorState>,
+    window: &Window,
+    cx: &mut gpui_kit::App,
+) -> AnyElement {
     let members = state.read(cx).members.clone();
+    // The name of every group that can be a member ✓, so the picked ones are
+    // named ✓ and not shown by their id ✓.
+    let names = app_entity(window, cx)
+        .map(|app| candidates(app.read(cx)))
+        .unwrap_or_default();
     let mut rows = Vec::new();
     for (index, member) in members.iter().enumerate() {
         let label = match member {
-            PolicyMember::Group { id } => id.clone(),
+            PolicyMember::Group { id } => names
+                .iter()
+                .find(|(group_id, _)| group_id == id)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| {
+                    policy_groups::builtin_member_name(id)
+                        .unwrap_or(id)
+                        .to_string()
+                }),
             PolicyMember::Node { id } => id.clone(),
         };
         let remove = {
