@@ -80,43 +80,7 @@ geox-url:
 global-ua: clash.meta
 etag-support: true
 
-# 规则集：路由规则里的「规则集」指向的是这里的名字；内核自己去下载 ✓
-rule-providers:
-  hk-media:
-    interval: 86400
-    behavior: classical
-    format: text
-    url: https://ruleset.skk.moe/Clash/non_ip/stream_hk.txt
-    path: ./ruleset/ruleset.skk.moe/stream_hk.txt
-    type: http
-  tw-media:
-    interval: 86400
-    behavior: classical
-    format: text
-    url: https://ruleset.skk.moe/Clash/non_ip/stream_tw.txt
-    path: ./ruleset/ruleset.skk.moe/stream_tw.txt
-    type: http
-  biliintl-media:
-    interval: 86400
-    behavior: classical
-    format: text
-    url: https://ruleset.skk.moe/Clash/non_ip/stream_biliintl.txt
-    path: ./ruleset/ruleset.skk.moe/stream_biliintl.txt
-    type: http
-  dmca:
-    interval: 86400
-    behavior: classical
-    format: text
-    url: https://github.com/QuixoticHeart/rule-set/raw/refs/heads/ruleset/meta/dmca.list
-    path: ./ruleset/QuixoticHeart/dmca.list
-    type: http
-  AWAvenue:
-    interval: 86400
-    behavior: domain
-    format: mrs
-    url: https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Clash.mrs
-    path: ./ruleset/TG-Twilight/AWAvenue-Ads-Rule-Clash.mrs
-    type: http
+# 规则集不在这里：规则集是路由规则的一部分 ✓，程序自己把它写进运行时配置 ✓
 
 # DNS 配置：https://wiki.metacubex.one/config/dns/
 dns:

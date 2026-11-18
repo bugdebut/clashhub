@@ -176,24 +176,6 @@ impl MihomoSettings {
         self.value(path).as_str().unwrap_or_default().to_string()
     }
 
-    /// The names of the rule sets the core knows.
-    ///
-    /// A rule set is written in the configuration under `rule-providers`, and a
-    /// routing rule of the kind `RULE-SET` points at one of them by its name.
-    /// The names are in the order the configuration lists them.
-    pub fn rule_provider_names(&self) -> Vec<String> {
-        self.values
-            .get("rule-providers")
-            .and_then(Value::as_mapping)
-            .map(|providers| {
-                providers
-                    .keys()
-                    .filter_map(|key| key.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Whether a setting is on, by its path.
     pub fn bool_at(&self, path: &str) -> bool {
         self.value(path).as_bool().unwrap_or_default()
@@ -411,9 +393,10 @@ impl MihomoSettings {
 ///
 /// They are not the user's ✓, so they are not taken back into the
 /// configuration of the program ✓: the nodes would be written twice ✓.
-const GENERATED: [&str; 5] = [
+const GENERATED: [&str; 6] = [
     "proxies",
     "proxy-providers",
+    "rule-providers",
     "proxy-groups",
     "rules",
     "external-controller-unix",
@@ -931,15 +914,6 @@ mod tests {
                 Value::from("https://dns.alidns.com/dns-query"),
             ]))
         );
-    }
-
-    #[test]
-    fn the_rule_sets_the_configuration_names_are_found() {
-        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
-        let names = settings.rule_provider_names();
-        assert!(names.contains(&"hk-media".to_string()));
-        assert!(names.contains(&"AWAvenue".to_string()));
-        assert_eq!(names.len(), 5, "the default has five rule sets");
     }
 
     #[test]

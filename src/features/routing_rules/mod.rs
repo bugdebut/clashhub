@@ -8,6 +8,14 @@
 //!
 //! The rules are matched from the top down, so the order the user arranges
 //! them in is the order they are tried in.
+//!
+//! A rule of the kind 规则集 ✓ points at a **rule set** ✓: a list of domains
+//! or addresses the core keeps up to date ✓. The settings of the set ✓ (where
+//! it comes from ✓, what is in it ✓, how often it is updated ✓) belong to the
+//! rule ✓, so the program writes them into the runtime configuration ✓.
+//!
+//! A rule about the **target address** ✓ can carry the extra parameters of
+//! the core ✓ (`no-resolve` ✓ and `src` ✓).
 
 pub mod store;
 
@@ -20,6 +28,162 @@ pub const DIRECT: &str = "DIRECT";
 
 /// The name the core knows the rejecting connection by.
 pub const REJECT: &str = "REJECT";
+
+/// Where a rule set comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleSetKind {
+    /// The set is downloaded from an address.
+    #[default]
+    Http,
+    /// The set is a file on this computer.
+    File,
+    /// The set is written in the rule itself.
+    Inline,
+}
+
+impl RuleSetKind {
+    /// Every kind, in the order the page offers them.
+    pub const ALL: [Self; 3] = [Self::Http, Self::File, Self::Inline];
+
+    /// The label shown in the page.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Http => "下载",
+            Self::File => "本地文件",
+            Self::Inline => "写在规则里",
+        }
+    }
+
+    /// The name mihomo knows the kind by.
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::File => "file",
+            Self::Inline => "inline",
+        }
+    }
+
+    /// Whether the kind needs the address of the set.
+    pub const fn needs_url(self) -> bool {
+        matches!(self, Self::Http)
+    }
+}
+
+/// What the entries of a rule set are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleSetBehavior {
+    /// Domains and addresses, in the format of a rule.
+    #[default]
+    Classical,
+    /// Domains only.
+    Domain,
+    /// Addresses only.
+    IpCidr,
+}
+
+impl RuleSetBehavior {
+    /// Every behavior, in the order the page offers them.
+    pub const ALL: [Self; 3] = [Self::Classical, Self::Domain, Self::IpCidr];
+
+    /// The label shown in the page.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classical => "域名和地址",
+            Self::Domain => "只有域名",
+            Self::IpCidr => "只有地址",
+        }
+    }
+
+    /// The name mihomo knows the behavior by.
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            Self::Classical => "classical",
+            Self::Domain => "domain",
+            Self::IpCidr => "ipcidr",
+        }
+    }
+}
+
+/// The format of the file of a rule set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleSetFormat {
+    /// A YAML file of rules.
+    #[default]
+    Yaml,
+    /// A text file, one rule per line.
+    Text,
+    /// The binary form of the core.
+    Mrs,
+}
+
+impl RuleSetFormat {
+    /// Every format, in the order the page offers them.
+    pub const ALL: [Self; 3] = [Self::Yaml, Self::Text, Self::Mrs];
+
+    /// The label shown in the page.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Yaml => "YAML",
+            Self::Text => "文本",
+            Self::Mrs => "MRS",
+        }
+    }
+
+    /// The name mihomo knows the format by.
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            Self::Yaml => "yaml",
+            Self::Text => "text",
+            Self::Mrs => "mrs",
+        }
+    }
+}
+
+/// The settings of a rule set.
+///
+/// The name of the set is the content of the rule that points at it ✓, so it
+/// is not part of these settings ✓.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSet {
+    /// Where the set comes from.
+    #[serde(default)]
+    pub kind: RuleSetKind,
+    /// The address the set is downloaded from.
+    #[serde(default)]
+    pub url: String,
+    /// What the entries of the set are.
+    #[serde(default)]
+    pub behavior: RuleSetBehavior,
+    /// The format of the file of the set.
+    #[serde(default)]
+    pub format: RuleSetFormat,
+    /// How often the set is updated, in seconds; `0` turns the update off.
+    #[serde(default)]
+    pub interval: u64,
+    /// Where the file of the set is kept; empty lets the core decide.
+    #[serde(default)]
+    pub path: String,
+    /// The content of the set, one rule per line (only for a set that is
+    /// written in the rule itself).
+    #[serde(default)]
+    pub payload: String,
+}
+
+impl RuleSet {
+    /// Checks the settings of a set before a rule is saved.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.kind.needs_url() && self.url.trim().is_empty() {
+            return Err("规则集的下载地址不能为空".to_string());
+        }
+        if self.kind == RuleSetKind::Inline && self.payload.trim().is_empty() {
+            return Err("规则集的内容不能为空".to_string());
+        }
+        Ok(())
+    }
+}
 
 /// What a rule matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,7 +490,7 @@ impl RuleKind {
             Self::Uid => "例如 1001",
             Self::Network => "例如 tcp",
             Self::Dscp => "例如 4",
-            Self::RuleSet => "例如 hk-media",
+            Self::RuleSet => "例如 hk-media（规则集的名字）",
             Self::Match => "",
         }
     }
@@ -338,29 +502,15 @@ impl RuleKind {
         !matches!(self, Self::Match)
     }
 
-    /// Whether the rule can say that the domain is not resolved.
+    /// Whether the rule is about the target address.
     ///
-    /// The core looks the address of a domain up before it matches it, unless
-    /// the rule says `no-resolve`. The rules that match something else than a
-    /// domain or an address have nothing to look up.
-    pub const fn allows_no_resolve(self) -> bool {
+    /// Only the rules about the target address carry the extra parameters of
+    /// the core (`no-resolve` and `src`); the rules about the source address
+    /// are about it already.
+    pub const fn is_target_address(self) -> bool {
         matches!(
             self,
-            Self::Domain
-                | Self::DomainSuffix
-                | Self::DomainKeyword
-                | Self::DomainWildcard
-                | Self::DomainRegex
-                | Self::Geosite
-                | Self::IpCidr
-                | Self::IpSuffix
-                | Self::IpAsn
-                | Self::Geoip
-                | Self::SrcIpCidr
-                | Self::SrcIpSuffix
-                | Self::SrcIpAsn
-                | Self::SrcGeoip
-                | Self::RuleSet
+            Self::IpCidr | Self::IpSuffix | Self::IpAsn | Self::Geoip | Self::RuleSet
         )
     }
 
@@ -401,6 +551,16 @@ pub struct RoutingRule {
     /// traffic that has no address of its own is not looked up.
     #[serde(default)]
     pub no_resolve: bool,
+    /// The rule matches the source address instead of the target address.
+    ///
+    /// The core writes `src` after the target of such a rule.
+    #[serde(default)]
+    pub src: bool,
+    /// The settings of the rule set the rule points at.
+    ///
+    /// Only the rules of the kind 规则集 have one.
+    #[serde(default)]
+    pub rule_set: Option<RuleSet>,
     /// The order the user arranged the rules in. The top rule is tried first.
     #[serde(default)]
     pub position: i64,
@@ -420,6 +580,8 @@ impl RoutingRule {
             target,
             enabled: true,
             no_resolve: false,
+            src: false,
+            rule_set: None,
             position: 0,
         }
     }
@@ -457,13 +619,19 @@ pub fn validate(rule: &RoutingRule) -> Result<(), String> {
     if rule.target.trim().is_empty() {
         return Err("请选择目标策略组".to_string());
     }
+    if rule.kind == RuleKind::RuleSet {
+        let Some(set) = rule.rule_set.as_ref() else {
+            return Err("规则集要填它的设置".to_string());
+        };
+        set.validate()?;
+    }
     Ok(())
 }
 
 /// The rule as the core reads it: `TYPE,VALUE,TARGET`.
 ///
-/// `MATCH` has no content, so it reads `MATCH,TARGET`. A rule that does not
-/// resolve the domain reads `TYPE,VALUE,TARGET,no-resolve`.
+/// `MATCH` has no content, so it reads `MATCH,TARGET`. A rule about the
+/// target address reads `TYPE,VALUE,TARGET,no-resolve,src`.
 pub fn config_line(rule: &RoutingRule) -> String {
     let mut line = if rule.kind.needs_value() {
         format!(
@@ -477,6 +645,9 @@ pub fn config_line(rule: &RoutingRule) -> String {
     };
     if rule.no_resolve {
         line.push_str(",no-resolve");
+    }
+    if rule.src {
+        line.push_str(",src");
     }
     line
 }
@@ -508,6 +679,8 @@ mod tests {
     fn rule(kind: RuleKind, value: &str, target: &str) -> RoutingRule {
         RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind,
             value: value.to_string(),
@@ -533,6 +706,42 @@ mod tests {
     fn the_content_is_trimmed() {
         let rule = rule(RuleKind::Domain, "  example.com  ", "  我的策略  ");
         assert_eq!(config_line(&rule), "DOMAIN,example.com,我的策略");
+    }
+
+    #[test]
+    fn a_rule_about_the_target_address_carries_the_extra_parameters() {
+        let mut rule = rule(RuleKind::Geoip, "jp", "日本网站");
+        assert_eq!(config_line(&rule), "GEOIP,jp,日本网站");
+        rule.no_resolve = true;
+        assert_eq!(config_line(&rule), "GEOIP,jp,日本网站,no-resolve");
+        rule.src = true;
+        assert_eq!(config_line(&rule), "GEOIP,jp,日本网站,no-resolve,src");
+        // Only the rules about the target address have them.
+        assert!(RuleKind::Geoip.is_target_address());
+        assert!(RuleKind::IpCidr.is_target_address());
+        assert!(RuleKind::IpSuffix.is_target_address());
+        assert!(RuleKind::IpAsn.is_target_address());
+        assert!(RuleKind::RuleSet.is_target_address());
+        assert!(!RuleKind::Domain.is_target_address());
+        assert!(!RuleKind::DstPort.is_target_address());
+    }
+
+    #[test]
+    fn a_rule_of_a_rule_set_needs_the_settings_of_the_set() {
+        let mut rule = rule(RuleKind::RuleSet, "hk-media", "华语媒体");
+        assert!(validate(&rule).unwrap_err().contains("规则集"));
+        rule.rule_set = Some(RuleSet {
+            kind: RuleSetKind::Http,
+            url: String::new(),
+            behavior: RuleSetBehavior::Classical,
+            format: RuleSetFormat::Text,
+            interval: 86400,
+            path: String::new(),
+            payload: String::new(),
+        });
+        assert!(validate(&rule).unwrap_err().contains("下载地址"));
+        rule.rule_set.as_mut().unwrap().url = "https://example.com/a.txt".to_string();
+        assert!(validate(&rule).is_ok());
     }
 
     #[test]

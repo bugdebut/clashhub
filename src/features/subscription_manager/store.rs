@@ -85,6 +85,12 @@ pub struct RoutingRuleRow {
     pub target: String,
     /// Whether the rule does not resolve the domain before it matches.
     pub no_resolve: bool,
+    /// Whether the rule matches the source address instead of the target one.
+    pub src: bool,
+    /// The settings of the rule set the rule points at, as JSON.
+    ///
+    /// Empty when the rule points at no rule set.
+    pub rule_set: String,
     pub enabled: bool,
     pub position: i64,
 }
@@ -648,7 +654,8 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
-                "SELECT id, kind, value, target, no_resolve, enabled, position FROM routing_rules
+                "SELECT id, kind, value, target, no_resolve, src, rule_set, enabled, position
+                 FROM routing_rules
                  ORDER BY position, id",
             )
             .map_err(|error| error.to_string())?;
@@ -663,13 +670,16 @@ impl SubscriptionStore {
     pub fn save_routing_rule(&self, rule: &RoutingRuleRow) -> Result<(), String> {
         self.connect()?
             .execute(
-                "INSERT INTO routing_rules (id, kind, value, target, no_resolve, enabled, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO routing_rules
+                 (id, kind, value, target, no_resolve, src, rule_set, enabled, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET
                     kind = excluded.kind,
                     value = excluded.value,
                     target = excluded.target,
                     no_resolve = excluded.no_resolve,
+                    src = excluded.src,
+                    rule_set = excluded.rule_set,
                     enabled = excluded.enabled,
                     position = excluded.position",
                 params![
@@ -678,6 +688,8 @@ impl SubscriptionStore {
                     rule.value,
                     rule.target,
                     rule.no_resolve as i32,
+                    rule.src as i32,
+                    rule.rule_set,
                     rule.enabled as i32,
                     rule.position,
                 ],
@@ -993,6 +1005,17 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 14 {
+            // Whether a rule matches the source address, and the settings of
+            // the rule set it points at.
+            connection
+                .execute_batch(
+                    "ALTER TABLE routing_rules ADD COLUMN src INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE routing_rules ADD COLUMN rule_set TEXT NOT NULL DEFAULT '';
+                     PRAGMA user_version = 14;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -1079,15 +1102,18 @@ fn policy_group_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyGrou
 
 fn routing_rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoutingRuleRow> {
     let no_resolve: i32 = row.get(4)?;
-    let enabled: i32 = row.get(5)?;
+    let src: i32 = row.get(5)?;
+    let enabled: i32 = row.get(7)?;
     Ok(RoutingRuleRow {
         id: row.get(0)?,
         kind: row.get(1)?,
         value: row.get(2)?,
         target: row.get(3)?,
         no_resolve: no_resolve != 0,
+        src: src != 0,
+        rule_set: row.get(6)?,
         enabled: enabled != 0,
-        position: row.get(6)?,
+        position: row.get(8)?,
     })
 }
 
@@ -1195,7 +1221,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1553,6 +1579,8 @@ mod tests {
         let (store, root) = temporary_store();
         let rule = RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind: RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -1571,6 +1599,8 @@ mod tests {
         // The rules keep the order they are tried in.
         let second = RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r2".to_string(),
             kind: RuleKind::Match,
             value: String::new(),

@@ -761,6 +761,8 @@ mod tests {
     fn rule(id: &str, kind: RuleKind, value: &str, target: &str) -> RoutingRule {
         RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: id.to_string(),
             kind,
             value: value.to_string(),

@@ -9,6 +9,7 @@ use crate::features::subscription_manager::store::SubscriptionStore;
 
 const PROXIES: &str = "proxies";
 const PROXY_PROVIDERS: &str = "proxy-providers";
+const RULE_PROVIDERS: &str = "rule-providers";
 const PROXY_GROUPS: &str = "proxy-groups";
 const DNS: &str = "dns";
 const RULES: &str = "rules";
@@ -395,6 +396,13 @@ pub fn build_runtime(
             Value::from(RULES),
             Value::Sequence(rule_lines.into_iter().map(Value::from).collect()),
         );
+    }
+
+    // The rule sets the rules point at are written here, so the core knows
+    // them.
+    let providers = build_rule_providers(rules, &mut warnings);
+    if !providers.is_empty() {
+        runtime.insert(Value::from(RULE_PROVIDERS), Value::Mapping(providers));
     }
 
     // The core's RESTful interface listens on a local socket, so no network
@@ -790,6 +798,67 @@ fn build_rules(
         lines.push(crate::features::routing_rules::config_line(&line));
     }
     lines
+}
+
+/// The rule sets the rules point at.
+///
+/// A rule of the kind 规则集 names a rule set ✓, and the settings of that set
+/// are the rule's own ✓, so they are written here ✓. Two rules that name the
+/// same set ✓ write it once ✓.
+fn build_rule_providers(
+    rules: &[crate::features::routing_rules::RoutingRule],
+    warnings: &mut Vec<String>,
+) -> Mapping {
+    use crate::features::routing_rules::{RuleKind, RuleSetKind};
+    let mut providers = Mapping::new();
+    for rule in rules {
+        if rule.kind != RuleKind::RuleSet {
+            continue;
+        }
+        let Some(set) = rule.rule_set.as_ref() else {
+            warnings.push(format!(
+                "规则「{}」没有规则集的设置，已跳过",
+                crate::features::routing_rules::config_line(rule)
+            ));
+            continue;
+        };
+        let name = rule.value.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut mapping = Mapping::new();
+        mapping.insert(Value::from("type"), Value::from(set.kind.config_name()));
+        if !set.url.trim().is_empty() {
+            mapping.insert(Value::from("url"), Value::from(set.url.trim()));
+        }
+        mapping.insert(
+            Value::from("behavior"),
+            Value::from(set.behavior.config_name()),
+        );
+        mapping.insert(Value::from("format"), Value::from(set.format.config_name()));
+        if set.interval > 0 {
+            mapping.insert(Value::from("interval"), Value::from(set.interval));
+        }
+        if !set.path.trim().is_empty() {
+            mapping.insert(Value::from("path"), Value::from(set.path.trim()));
+        }
+        if set.kind == RuleSetKind::Inline {
+            let payload: Vec<Value> = set
+                .payload
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(Value::from)
+                .collect();
+            mapping.insert(Value::from("payload"), Value::Sequence(payload));
+        }
+        if providers.contains_key(Value::from(name)) {
+            warnings.push(format!("规则集「{name}」被多条规则指着，只保留第一份"));
+            continue;
+        }
+        providers.insert(Value::from(name), Value::Mapping(mapping));
+    }
+    providers
 }
 
 /// One proxy group of the core.
@@ -1742,6 +1811,58 @@ mod tests {
     }
 
     #[test]
+    fn the_rule_set_of_a_rule_is_written_into_the_configuration() {
+        let mut rule = rule(
+            crate::features::routing_rules::RuleKind::RuleSet,
+            "hk-media",
+            "p-01",
+        );
+        rule.rule_set = Some(crate::features::routing_rules::RuleSet {
+            kind: crate::features::routing_rules::RuleSetKind::Http,
+            url: "https://example.com/hk-media.txt".to_string(),
+            behavior: crate::features::routing_rules::RuleSetBehavior::Classical,
+            format: crate::features::routing_rules::RuleSetFormat::Text,
+            interval: 86400,
+            path: "./ruleset/hk-media.txt".to_string(),
+            payload: String::new(),
+        });
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
+            &[],
+            &[policy("01", vec![])],
+            &[rule],
+            None,
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let providers = runtime
+            .value
+            .get("rule-providers")
+            .and_then(Value::as_mapping)
+            .expect("the rule set is written");
+        let set = providers
+            .get("hk-media")
+            .and_then(Value::as_mapping)
+            .expect("the rule set is there");
+        assert_eq!(set.get("type").and_then(Value::as_str), Some("http"));
+        assert_eq!(
+            set.get("url").and_then(Value::as_str),
+            Some("https://example.com/hk-media.txt")
+        );
+        assert_eq!(
+            set.get("behavior").and_then(Value::as_str),
+            Some("classical")
+        );
+        assert_eq!(set.get("format").and_then(Value::as_str), Some("text"));
+        assert_eq!(set.get("interval").and_then(Value::as_u64), Some(86400));
+        assert_eq!(
+            set.get("path").and_then(Value::as_str),
+            Some("./ruleset/hk-media.txt")
+        );
+    }
+
+    #[test]
     fn a_policy_group_names_the_node_group_it_points_at() {
         let node_group = group(
             "香港",
@@ -2066,6 +2187,8 @@ mod tests {
     ) -> crate::features::routing_rules::RoutingRule {
         crate::features::routing_rules::RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: format!("r-{value}"),
             kind,
             value: value.to_string(),
@@ -2735,6 +2858,8 @@ mod tests {
         };
         let rule = crate::features::routing_rules::RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -2765,6 +2890,8 @@ mod tests {
         let (store, root) = store_with_a_node();
         let rule = crate::features::routing_rules::RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::DomainSuffix,
             value: "google.com".to_string(),
@@ -2813,6 +2940,8 @@ mod tests {
         // A GeoSite list that is not in the geosite data: the core refuses it.
         let rule = crate::features::routing_rules::RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::Geosite,
             value: "55".to_string(),
@@ -2847,6 +2976,8 @@ mod tests {
         // A GeoSite list that is not in the geosite data: the core refuses it.
         let rule = crate::features::routing_rules::RoutingRule {
             no_resolve: false,
+            src: false,
+            rule_set: None,
             id: "r1".to_string(),
             kind: crate::features::routing_rules::RuleKind::Geosite,
             value: "55".to_string(),
@@ -3066,6 +3197,8 @@ mod tests {
             }
             let rule = crate::features::routing_rules::RoutingRule {
                 no_resolve: false,
+                src: false,
+                rule_set: None,
                 id: "r1".to_string(),
                 kind,
                 value: content_for(kind).to_string(),

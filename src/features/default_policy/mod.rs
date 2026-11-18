@@ -23,7 +23,9 @@ use crate::features::node_groups::{GroupKind, GroupParams, FALLBACK_EXIT_ID, FAL
 use crate::features::policy_groups::{
     PolicyGroup, PolicyMember, DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME,
 };
-use crate::features::routing_rules::{RoutingRule, RuleKind, DIRECT, REJECT};
+use crate::features::routing_rules::{
+    RoutingRule, RuleKind, RuleSet, RuleSetBehavior, RuleSetFormat, RuleSetKind, DIRECT, REJECT,
+};
 use crate::features::subscription_manager::store::SubscriptionStore;
 
 /// The file the default groups and rules come from.
@@ -77,6 +79,9 @@ pub fn rules(groups: &[PolicyGroup]) -> Result<Vec<RoutingRule>, String> {
         .get("rules")
         .and_then(Value::as_sequence)
         .ok_or("默认策略文件里没有 rules")?;
+    // The rule sets the file names ✓: a rule of the kind 规则集 points at one
+    // of them ✓, and its settings ✓ come from there ✓.
+    let rule_sets = rule_sets(&document)?;
     let mut rules = Vec::new();
     for (position, value) in list.iter().enumerate() {
         let Some(line) = value.as_str() else {
@@ -93,14 +98,15 @@ pub fn rules(groups: &[PolicyGroup]) -> Result<Vec<RoutingRule>, String> {
             continue;
         };
         // `MATCH` has no content, so the target is the second field.
-        let (content, target, no_resolve) = if kind.needs_value() {
+        let (content, target, no_resolve, src) = if kind.needs_value() {
             (
                 fields.get(1).copied().unwrap_or_default(),
                 fields.get(2).copied().unwrap_or_default(),
                 fields.get(3).copied() == Some("no-resolve"),
+                fields.get(4).copied() == Some("src"),
             )
         } else {
-            ("", fields.get(1).copied().unwrap_or_default(), false)
+            ("", fields.get(1).copied().unwrap_or_default(), false, false)
         };
         let Some(target) = target_of(target, groups) else {
             // A rule that points at a group that is not there cannot be
@@ -110,10 +116,65 @@ pub fn rules(groups: &[PolicyGroup]) -> Result<Vec<RoutingRule>, String> {
         let mut rule = RoutingRule::new(kind, target);
         rule.value = content.to_string();
         rule.no_resolve = no_resolve;
+        rule.src = src;
+        rule.rule_set = rule_sets.get(content.trim()).cloned();
         rule.position = position as i64;
         rules.push(rule);
     }
     Ok(rules)
+}
+
+/// The rule sets the file names, by their name.
+///
+/// The settings come from the `rule-providers` section of the file ✓, which
+/// is in the format of the core ✓.
+fn rule_sets(document: &Value) -> Result<std::collections::HashMap<String, RuleSet>, String> {
+    let Some(providers) = document.get("rule-providers").and_then(Value::as_mapping) else {
+        return Ok(std::collections::HashMap::new());
+    };
+    let mut sets = std::collections::HashMap::new();
+    for (name, value) in providers {
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        let Some(mapping) = value.as_mapping() else {
+            continue;
+        };
+        let set = RuleSet {
+            kind: match mapping.get("type").and_then(Value::as_str) {
+                Some("file") => RuleSetKind::File,
+                Some("inline") => RuleSetKind::Inline,
+                _ => RuleSetKind::Http,
+            },
+            url: mapping
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            behavior: match mapping.get("behavior").and_then(Value::as_str) {
+                Some("domain") => RuleSetBehavior::Domain,
+                Some("ipcidr") => RuleSetBehavior::IpCidr,
+                _ => RuleSetBehavior::Classical,
+            },
+            format: match mapping.get("format").and_then(Value::as_str) {
+                Some("text") => RuleSetFormat::Text,
+                Some("mrs") => RuleSetFormat::Mrs,
+                _ => RuleSetFormat::Yaml,
+            },
+            interval: mapping
+                .get("interval")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            path: mapping
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            payload: String::new(),
+        };
+        sets.insert(name.to_string(), set);
+    }
+    Ok(sets)
 }
 
 /// Writes the default groups and rules into the database.

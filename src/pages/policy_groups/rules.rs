@@ -11,7 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{
@@ -27,7 +27,9 @@ use gpui_kit::*;
 
 use crate::app::{App, RuntimeCheck};
 use crate::features::node_groups::{FALLBACK_EXIT_ID, FALLBACK_EXIT_NAME};
-use crate::features::routing_rules::{self, RoutingRule, RuleGroup, RuleKind};
+use crate::features::routing_rules::{
+    self, RoutingRule, RuleGroup, RuleKind, RuleSet, RuleSetBehavior, RuleSetFormat, RuleSetKind,
+};
 use crate::pages::components::node_card::soft_tag;
 use crate::pages::settings::app_entity;
 
@@ -421,12 +423,24 @@ struct RuleEditorState {
     kind_select: Entity<SelectState<RuleKindDelegate>>,
     /// The content the rule matches.
     value: Entity<InputState>,
-    /// The rule sets the core knows, by their name.
-    ///
-    /// A rule of the kind 规则集 points at one of them ✓.
-    rule_sets: Vec<String>,
+    /// Where the rule set of the rule comes from.
+    rule_set_kind: RuleSetKind,
+    /// What the entries of the rule set are.
+    rule_set_behavior: RuleSetBehavior,
+    /// The format of the file of the rule set.
+    rule_set_format: RuleSetFormat,
+    /// The address the rule set is downloaded from.
+    rule_set_url: Entity<InputState>,
+    /// How often the rule set is updated, in seconds.
+    rule_set_interval: Entity<InputState>,
+    /// Where the file of the rule set is kept.
+    rule_set_path: Entity<InputState>,
+    /// The content of the rule set, when it is written in the rule itself.
+    rule_set_payload: Entity<TextareaState>,
     /// Whether the rule does not resolve the domain before it matches.
     no_resolve: bool,
+    /// Whether the rule matches the source address instead of the target one.
+    src: bool,
     /// The proxy group the matched traffic goes to.
     target: String,
     /// The targets the picker offers: the policy groups, the built-in group and
@@ -443,8 +457,25 @@ struct RuleEditorState {
 impl RuleEditorState {
     /// The rule the dialog describes.
     fn rule(&self, cx: &gpui_kit::App) -> RoutingRule {
+        let rule_set = RuleSet {
+            kind: self.rule_set_kind,
+            url: self.rule_set_url.read(cx).value().trim().to_string(),
+            behavior: self.rule_set_behavior,
+            format: self.rule_set_format,
+            interval: self
+                .rule_set_interval
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or_default(),
+            path: self.rule_set_path.read(cx).value().trim().to_string(),
+            payload: self.rule_set_payload.read(cx).value().to_string(),
+        };
         RoutingRule {
             no_resolve: self.no_resolve,
+            src: self.src,
+            rule_set: (self.kind == RuleKind::RuleSet).then_some(rule_set),
             id: self.id.clone(),
             kind: self.kind,
             value: self.value.read(cx).value().trim().to_string(),
@@ -466,12 +497,12 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
     let value = target.value.clone();
     let rule_target = target.target.clone();
     let no_resolve = target.no_resolve;
+    let src = target.src;
+    // The settings of the rule set the rule points at.
+    let rule_set = target.rule_set.clone().unwrap_or_default();
 
     // The picker offers the policy groups that exist right now.
     let targets = read_targets(window, cx);
-    // The rule sets the core knows, so a rule of that kind can be picked from
-    // the list instead of being written by hand.
-    let rule_sets = read_rule_sets(cx);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
@@ -490,13 +521,25 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                     }
                 },
             );
+            let url = rule_set.url.clone();
+            let interval = rule_set.interval.to_string();
+            let path = rule_set.path.clone();
+            let payload = rule_set.payload.clone();
             RuleEditorState {
                 id: id.clone(),
                 kind,
                 kind_select,
                 value: cx.new(|cx| InputState::new(window, cx).default_value(value)),
-                rule_sets: rule_sets.clone(),
+                rule_set_kind: rule_set.kind,
+                rule_set_behavior: rule_set.behavior,
+                rule_set_format: rule_set.format,
+                rule_set_url: cx.new(|cx| InputState::new(window, cx).default_value(url)),
+                rule_set_interval: cx.new(|cx| InputState::new(window, cx).default_value(interval)),
+                rule_set_path: cx.new(|cx| InputState::new(window, cx).default_value(path)),
+                rule_set_payload: cx
+                    .new(|cx| TextareaState::new(window, cx).default_value(payload)),
                 no_resolve,
+                src,
                 target: rule_target.clone(),
                 targets: targets.clone(),
                 error: None,
@@ -513,10 +556,11 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
         let kind = state.read(cx).kind;
         let value_input = state.read(cx).value.clone();
         let no_resolve = state.read(cx).no_resolve;
+        let src = state.read(cx).src;
         let target_button = target_picker(&state, cx);
-        // A rule of the kind 规则集 points at a rule set ✓, so the content is
-        // picked from the list the core knows ✓.
-        let rule_set_button = rule_set_picker(&state, cx);
+        // The settings of the rule set ✓, which a rule of the kind 规则集
+        // points at ✓.
+        let rule_set_fields = rule_set_fields(&state, cx);
 
         dialog
             .title(if is_new {
@@ -551,36 +595,67 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                             Form::new()
                                 .label_layout(Axis::Horizontal)
                                 .label_width(px(96.0))
-                                .children([field().label("匹配内容").child(
-                                    if kind == RuleKind::RuleSet {
-                                        rule_set_button.into_any_element()
-                                    } else {
-                                        Input::new(&value_input)
-                                            .aria_label("匹配内容")
-                                            .into_any_element()
-                                    },
-                                )]),
+                                .children([field()
+                                    .label("匹配内容")
+                                    .child(Input::new(&value_input).aria_label("匹配内容"))]),
                         )
                     })
-                    .when(kind.allows_no_resolve(), |this| {
+                    .when(kind == RuleKind::RuleSet, |this| {
+                        this.child(rule_set_fields)
+                    })
+                    .when(kind.is_target_address(), |this| {
                         this.child(
-                            Form::new()
-                                .label_layout(Axis::Horizontal)
-                                .label_width(px(96.0))
-                                .children([field().label("不解析域名").child(
-                                    Checkbox::new("routing-rule-no-resolve")
-                                        .checked(no_resolve)
-                                        .accessibility_label("不解析域名")
-                                        .on_click({
-                                            let state = state.clone();
-                                            move |checked, _, cx| {
-                                                state.update(cx, |state, cx| {
-                                                    state.no_resolve = *checked;
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }),
-                                )]),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("附加参数"),
+                                )
+                                .child(
+                                    Form::new()
+                                        .label_layout(Axis::Horizontal)
+                                        .label_width(px(96.0))
+                                        .children([
+                                            field().label("不解析域名").child(
+                                                Checkbox::new("routing-rule-no-resolve")
+                                                    .checked(no_resolve)
+                                                    .accessibility_label("不解析域名")
+                                                    .on_click({
+                                                        let state = state.clone();
+                                                        move |checked, _, cx| {
+                                                            state.update(cx, |state, cx| {
+                                                                state.no_resolve = *checked;
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                            ),
+                                            field().label("匹配来源 IP").child(
+                                                Checkbox::new("routing-rule-src")
+                                                    .checked(src)
+                                                    .accessibility_label("匹配来源 IP")
+                                                    .on_click({
+                                                        let state = state.clone();
+                                                        move |checked, _, cx| {
+                                                            state.update(cx, |state, cx| {
+                                                                state.src = *checked;
+                                                                // The core turns the
+                                                                // no-resolve on with
+                                                                // the src ✓.
+                                                                if *checked {
+                                                                    state.no_resolve = true;
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                            ),
+                                        ]),
+                                ),
                         )
                     })
                     .child(
@@ -698,45 +773,159 @@ fn read_targets(window: &mut Window, cx: &mut gpui_kit::App) -> Vec<(String, Str
     targets
 }
 
-/// The rule sets the core knows, by their name.
+/// The settings of the rule set a rule points at.
 ///
-/// A rule of the kind 规则集 points at one of them ✓, and the rule sets are
-/// written in the configuration of the core ✓, so they are read from there ✓.
-fn read_rule_sets(cx: &gpui_kit::App) -> Vec<String> {
-    cx.global::<crate::features::mihomo_config::MihomoSettings>()
-        .rule_provider_names()
+/// The rule set is a part of the rule ✓, so its settings are edited here ✓:
+/// where it comes from ✓, what is in it ✓, how often it is updated ✓.
+fn rule_set_fields(state: &Entity<RuleEditorState>, cx: &mut gpui_kit::App) -> impl IntoElement {
+    let kind = state.read(cx).rule_set_kind;
+    let url = state.read(cx).rule_set_url.clone();
+    let interval = state.read(cx).rule_set_interval.clone();
+    let path = state.read(cx).rule_set_path.clone();
+    let payload = state.read(cx).rule_set_payload.clone();
+    let kind_button = rule_set_kind_picker(state, cx);
+    let behavior_button = rule_set_behavior_picker(state, cx);
+    let format_button = rule_set_format_picker(state, cx);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("规则集"),
+        )
+        .child(
+            Form::new()
+                .label_layout(Axis::Horizontal)
+                .label_width(px(96.0))
+                .children([
+                    field().label("类型").child(kind_button),
+                    field().label("行为").child(behavior_button),
+                    field().label("格式").child(format_button),
+                ]),
+        )
+        .when(kind.needs_url(), |this| {
+            this.child(
+                Form::new()
+                    .label_layout(Axis::Horizontal)
+                    .label_width(px(96.0))
+                    .children([field()
+                        .label("下载地址")
+                        .child(Input::new(&url).aria_label("规则集的下载地址").w_full())]),
+            )
+        })
+        .child(
+            Form::new()
+                .label_layout(Axis::Horizontal)
+                .label_width(px(96.0))
+                .children([
+                    field().label("更新间隔").child(
+                        Input::new(&interval)
+                            .aria_label("规则集的更新间隔")
+                            .w_full(),
+                    ),
+                    field()
+                        .label("路径")
+                        .child(Input::new(&path).aria_label("规则集的路径").w_full()),
+                ]),
+        )
+        .when(kind == RuleSetKind::Inline, |this| {
+            this.child(
+                Form::new()
+                    .label_layout(Axis::Horizontal)
+                    .label_width(px(96.0))
+                    .children([field().label("内容").child(
+                        Textarea::new(&payload)
+                            .aria_label("规则集的内容")
+                            .w_full()
+                            .h(px(120.)),
+                    )]),
+            )
+        })
 }
 
-/// The picker for the rule set a rule points at.
-fn rule_set_picker(state: &Entity<RuleEditorState>, cx: &mut gpui_kit::App) -> impl IntoElement {
-    let current = state.read(cx).value.read(cx).value().to_string();
-    let rule_sets = state.read(cx).rule_sets.clone();
-    let label = if current.trim().is_empty() {
-        "请选择".to_string()
-    } else {
-        current.clone()
-    };
-    Button::new("routing-rule-rule-set")
+/// A button that picks one of the options of a list.
+fn option_button(
+    id: &'static str,
+    label: String,
+    options: Vec<(&'static str, bool)>,
+    state: Entity<RuleEditorState>,
+    pick: fn(&mut RuleEditorState, usize),
+) -> impl IntoElement {
+    Button::new(id)
         .label(label)
         .dropdown_caret(true)
-        .dropdown_menu({
-            let state = state.clone();
-            let current = current.clone();
-            move |mut menu, _, _| {
-                for name in rule_sets.clone() {
-                    let checked = name == current;
-                    let state = state.clone();
-                    let name = name.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
-                        move |_, window, cx| {
-                            let value = state.read(cx).value.clone();
-                            value.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
-                        },
-                    ));
-                }
-                menu
+        .dropdown_menu(move |mut menu, _, _| {
+            for (index, (name, checked)) in options.iter().enumerate() {
+                let state = state.clone();
+                menu = menu.item(PopupMenuItem::new(*name).checked(*checked).on_click(
+                    move |_, _, cx| {
+                        state.update(cx, |state, _| pick(state, index));
+                    },
+                ));
             }
+            menu
         })
+}
+
+/// The picker for where the rule set comes from.
+fn rule_set_kind_picker(
+    state: &Entity<RuleEditorState>,
+    cx: &mut gpui_kit::App,
+) -> impl IntoElement {
+    let kind = state.read(cx).rule_set_kind;
+    let options: Vec<(&'static str, bool)> = RuleSetKind::ALL
+        .iter()
+        .map(|option| (option.label(), *option == kind))
+        .collect();
+    option_button(
+        "routing-rule-set-kind",
+        kind.label().to_string(),
+        options,
+        state.clone(),
+        |state, index| state.rule_set_kind = RuleSetKind::ALL[index],
+    )
+}
+
+/// The picker for what the entries of the rule set are.
+fn rule_set_behavior_picker(
+    state: &Entity<RuleEditorState>,
+    cx: &mut gpui_kit::App,
+) -> impl IntoElement {
+    let behavior = state.read(cx).rule_set_behavior;
+    let options: Vec<(&'static str, bool)> = RuleSetBehavior::ALL
+        .iter()
+        .map(|option| (option.label(), *option == behavior))
+        .collect();
+    option_button(
+        "routing-rule-set-behavior",
+        behavior.label().to_string(),
+        options,
+        state.clone(),
+        |state, index| state.rule_set_behavior = RuleSetBehavior::ALL[index],
+    )
+}
+
+/// The picker for the format of the file of the rule set.
+fn rule_set_format_picker(
+    state: &Entity<RuleEditorState>,
+    cx: &mut gpui_kit::App,
+) -> impl IntoElement {
+    let format = state.read(cx).rule_set_format;
+    let options: Vec<(&'static str, bool)> = RuleSetFormat::ALL
+        .iter()
+        .map(|option| (option.label(), *option == format))
+        .collect();
+    option_button(
+        "routing-rule-set-format",
+        format.label().to_string(),
+        options,
+        state.clone(),
+        |state, index| state.rule_set_format = RuleSetFormat::ALL[index],
+    )
 }
 
 /// The picker for the group the matched traffic goes to.
