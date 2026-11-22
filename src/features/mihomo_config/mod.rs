@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -8,14 +9,24 @@ use gpui_kit::{App, Global, Task};
 use serde_yaml::{Mapping, Value};
 
 use crate::features::config_support::{
-    atomic_write, deep_merge, difference, empty_mapping, parse_list, prune_empty, scalar_text,
-    set_value_at, value_at,
+    atomic_write, deep_merge, difference, empty_mapping, parse_list, prune_empty, remove_value_at,
+    scalar_text, set_value_at, value_at,
 };
 use crate::features::core_manager;
 use crate::features::runtime_config;
 use crate::features::subscription_manager::store::SubscriptionStore;
 
+pub mod fields;
+
+use fields::{Platform, PlatformScope};
+
 pub const DEFAULT_CONFIG_YAML: &str = include_str!("../../config/default.yaml");
+
+/// The options the kernel does not read any more.
+///
+/// `global-client-fingerprint` was removed from the kernel: it logs an error on every start when the
+/// option is set, so a configuration that still carries it is cleaned up when it is read.
+const REMOVED_OPTIONS: [&str; 1] = ["global-client-fingerprint"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigCategory {
@@ -65,8 +76,13 @@ pub enum ConfigFieldKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigField {
     pub path: String,
+    /// The Chinese name of the option, shown as the label of the field.
     pub title: String,
+    /// The key of the option in the configuration, shown with the description.
+    pub key: String,
     pub description: Option<String>,
+    /// The platforms the kernel reads the option on.
+    pub scope: PlatformScope,
     pub kind: ConfigFieldKind,
     pub default: Value,
 }
@@ -81,6 +97,8 @@ impl ConfigField {
 pub struct ConfigGroup {
     pub category: ConfigCategory,
     pub title: String,
+    /// The platforms the options of the group work on.
+    pub scope: PlatformScope,
     pub fields: Vec<ConfigField>,
 }
 
@@ -119,6 +137,9 @@ impl MihomoSettings {
         match read_overrides(&path) {
             Ok(Some(overrides)) => {
                 settings.values = deep_merge(&settings.default_root, &overrides);
+                for path in REMOVED_OPTIONS {
+                    remove_value_at(&mut settings.values, path);
+                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -128,12 +149,26 @@ impl MihomoSettings {
         Ok(settings)
     }
 
+    /// The groups of one category, the options every platform reads first.
+    ///
+    /// The options of a single platform go last: they are not read on this machine, so they do not
+    /// belong between the options that are.
     pub fn groups_for(&self, category: ConfigCategory) -> Vec<ConfigGroup> {
-        self.groups
+        let mut general = Vec::new();
+        let mut platform = Vec::new();
+        for group in self
+            .groups
             .iter()
             .filter(|group| group.category == category)
-            .cloned()
-            .collect()
+        {
+            if group.scope.only_platform().is_some() {
+                platform.push(group.clone());
+            } else {
+                general.push(group.clone());
+            }
+        }
+        general.extend(platform);
+        general
     }
 
     pub fn bool_value(cx: &App, path: &str) -> bool {
@@ -539,6 +574,7 @@ fn build_groups(root: &Value) -> Result<Vec<ConfigGroup>, String> {
         groups.push(ConfigGroup {
             category: ConfigCategory::Global,
             title: "基础设置".to_string(),
+            scope: PlatformScope::Any,
             fields: global_fields,
         });
     }
@@ -565,37 +601,75 @@ fn append_mapping_groups(
             fields.push(make_field(&path, key, value));
         }
     }
-    if !fields.is_empty() {
+    if fields.is_empty() {
+        return;
+    }
+    // The options of one platform go into their own group, so that the options the kernel does
+    // not read here are not mixed with the ones it reads.
+    let mut general = Vec::new();
+    let mut by_platform: BTreeMap<Platform, Vec<ConfigField>> = BTreeMap::new();
+    for field in fields {
+        match field.scope.only_platform() {
+            Some(platform) => by_platform.entry(platform).or_default().push(field),
+            None => general.push(field),
+        }
+    }
+    if !general.is_empty() {
         groups.push(ConfigGroup {
             category,
             title: title.to_string(),
+            scope: PlatformScope::Any,
+            fields: general,
+        });
+    }
+    for (platform, fields) in by_platform {
+        let group_title = if title == "基础设置" {
+            format!("仅 {}", platform.label())
+        } else {
+            format!("{title} · 仅 {}", platform.label())
+        };
+        groups.push(ConfigGroup {
+            category,
+            title: group_title,
+            scope: PlatformScope::Only(platform),
             fields,
         });
     }
 }
 
-fn make_field(path: &str, title: &str, value: &Value) -> ConfigField {
+fn make_field(path: &str, key: &str, value: &Value) -> ConfigField {
+    let meta = fields::meta_for(path);
+    let mut description = meta.map(|meta| meta.description.to_string());
+    if value.is_sequence() {
+        let hint = if list_is_numeric(value) {
+            "每行一个数字，空行会被忽略"
+        } else {
+            "每行一个值，空行会被忽略"
+        };
+        description = Some(match description {
+            Some(existing) => format!("{existing}；{hint}"),
+            None => hint.to_string(),
+        });
+    }
     ConfigField {
         path: path.to_string(),
-        title: title.to_string(),
-        description: match path {
-            "interface-name" => Some(
-                "出口网卡；选「自动选择」由内核按系统路由自动挑。写成本机没有 IP 地址的网卡会让内核连不上任何节点，节点测速会返回 503"
-                    .to_string(),
-            ),
-            "tun.include-interface" => {
-                Some("TUN 只走这些网卡；一个都不选就是不做这个过滤".to_string())
-            }
-            "tun.exclude-interface" => {
-                Some("TUN 不走这些网卡；一个都不选就是不做这个过滤".to_string())
-            }
-            _ if value.is_sequence() => Some("每行一个值，空行会被忽略".to_string()),
-            _ if path == "tls.ech-key" => Some("支持多行文本".to_string()),
-            _ => None,
-        },
+        title: meta
+            .map(|meta| meta.title.to_string())
+            .unwrap_or_else(|| key.to_string()),
+        key: key.to_string(),
+        description,
+        scope: meta.map(|meta| meta.scope).unwrap_or(PlatformScope::Any),
         kind: field_kind(path, value),
         default: value.clone(),
     }
+}
+
+/// Whether a list holds numbers instead of text.
+fn list_is_numeric(value: &Value) -> bool {
+    value
+        .as_sequence()
+        .and_then(|items| items.first())
+        .is_some_and(Value::is_number)
 }
 
 fn field_kind(path: &str, value: &Value) -> ConfigFieldKind {
@@ -719,6 +793,106 @@ mod tests {
             field("tun.stack").kind,
             ConfigFieldKind::Dropdown(_)
         ));
+    }
+
+    /// Every option of the default configuration has a Chinese name and an explanation.
+    ///
+    /// The page shows the name as the label of the field; an option without a name would show its
+    /// key, which is what the page looked like before.
+    #[test]
+    fn every_option_of_the_default_configuration_has_a_name() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        for field in settings.groups.iter().flat_map(|group| &group.fields) {
+            let meta = fields::meta_for(&field.path)
+                .unwrap_or_else(|| panic!("the option {} has no name", field.path));
+            assert!(
+                !meta.title.is_empty(),
+                "the option {} has no name",
+                field.path
+            );
+            assert_ne!(
+                meta.title, field.key,
+                "the option {} still shows its key",
+                field.path
+            );
+            assert!(
+                !meta.description.is_empty(),
+                "the option {} has no explanation",
+                field.path
+            );
+        }
+    }
+
+    /// The options the kernel reads on one platform only are in a group of their own.
+    #[test]
+    fn the_options_of_one_platform_are_in_their_own_group() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let groups = settings.groups_for(ConfigCategory::Tun);
+
+        let paths_of = |title_part: &str| -> Vec<String> {
+            groups
+                .iter()
+                .find(|group| group.title.contains(title_part))
+                .unwrap_or_else(|| panic!("no group for the {title_part} options"))
+                .fields
+                .iter()
+                .map(|field| field.path.clone())
+                .collect()
+        };
+
+        let linux = paths_of("仅 Linux");
+        assert!(linux.contains(&"tun.include-uid".to_string()));
+        assert!(linux.contains(&"tun.iproute2-table-index".to_string()));
+        assert!(linux.contains(&"tun.gso".to_string()));
+        assert!(!linux.contains(&"tun.enable".to_string()));
+
+        let android = paths_of("仅 Android");
+        assert!(android.contains(&"tun.include-package".to_string()));
+        assert!(android.contains(&"tun.include-android-user".to_string()));
+
+        let macos = paths_of("仅 macOS");
+        assert!(macos.contains(&"tun.recvmsgx".to_string()));
+        assert!(macos.contains(&"tun.sendmsgx".to_string()));
+
+        // The options every platform reads stay in the group of their own section.
+        let general = paths_of("基础设置");
+        assert!(general.contains(&"tun.enable".to_string()));
+        assert!(general.contains(&"tun.include-interface".to_string()));
+    }
+
+    /// The options every platform reads are not in a group of their own.
+    #[test]
+    fn the_options_of_every_platform_stay_in_the_group_of_their_section() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        for group in settings.groups_for(ConfigCategory::Global) {
+            assert!(
+                group.scope == PlatformScope::Any || group.scope.only_platform().is_some(),
+                "the group {} has an odd scope",
+                group.title
+            );
+        }
+        let general = settings
+            .groups_for(ConfigCategory::Global)
+            .into_iter()
+            .find(|group| group.title == "基础设置")
+            .expect("the group of the basic options");
+        assert!(general
+            .fields
+            .iter()
+            .any(|field| field.path == "routing-mark"));
+    }
+
+    /// An option the kernel removed is dropped when the configuration is read.
+    #[test]
+    fn an_option_the_kernel_removed_is_dropped_when_the_configuration_is_read() {
+        let path = temporary_settings_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "global-client-fingerprint: chrome\n").unwrap();
+
+        let settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert!(value_at(&settings.values, "global-client-fingerprint").is_none());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -933,7 +1107,8 @@ mod tests {
             .flat_map(|group| &group.fields)
             .find(|field| field.path == "interface-name")
             .unwrap();
-        assert_eq!(field.title, "interface-name");
+        assert_eq!(field.title, "出口网卡");
+        assert_eq!(field.key, "interface-name");
         let description = field.description.clone().unwrap();
         assert!(description.contains("503"), "{description}");
         assert_eq!(

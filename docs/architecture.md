@@ -26,7 +26,7 @@ main.rs
          ├── color_schemes/               The color schemes GPUI Kit ships with (a light and a dark theme each), read from the bundled theme files
          ├── config_support/              Shared YAML merge/diff/prune/atomic-write helpers
          ├── core_manager/                Core installation, updates, update checks, geodata pre-download, and process control (PID record, start/stop, identity check)
-         ├── mihomo_config/               Flat Mihomo YAML schema, sparse persistence, and runtime merging
+         ├── mihomo_config/               Flat Mihomo YAML schema, sparse persistence, runtime merging, and the names, explanations and platform scopes of the options
          ├── runtime_config/              Builds runtime.yaml from custom config and the nodes in the database (one proxy provider per subscription, ADR 0018; local controller socket, ADR 0020; proxy groups from the node groups and the policy groups, ADR 0021 and ADR 0022)
          ├── mihomo_controller/           Reads controller address/secret from runtime.yaml; talks HTTP over the local socket first (ADR 0020); node list via GET /providers/proxies; per-node speed test via /proxies/{name}/delay and group test via /providers/proxies/{name}/healthcheck (WHATWG encodeURIComponent rules, ADR 0015; 503/400 mapped to readable reasons, ADR 0017)
          ├── network_interfaces/          The network interfaces of the computer, read from the system, for the settings that pick the outgoing interface

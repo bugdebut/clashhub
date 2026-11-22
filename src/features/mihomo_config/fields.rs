@@ -1,0 +1,627 @@
+//! The names, explanations and platform scopes of the mihomo options.
+//!
+//! The structure of the configuration and the defaults live in `src/config/default.yaml`; this
+//! table says what each option is called, what it does and on which platform the kernel reads it.
+//!
+//! The platform scopes come from the kernel sources (`Meta/config/config.go`,
+//! `Meta/listener/config/tun.go`) and from the documentation
+//! (`wiki.metacubex.one/config/general/`, `wiki.metacubex.one/config/inbound/tun/`).
+
+/// A platform the kernel runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Platform {
+    Linux,
+    MacOS,
+    Android,
+}
+
+impl Platform {
+    /// The name of the platform, as it is written in the documentation.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::MacOS => "macOS",
+            Self::Android => "Android",
+        }
+    }
+}
+
+/// Where an option works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformScope {
+    /// Every platform reads the option.
+    Any,
+    /// Only this platform reads the option.
+    Only(Platform),
+    /// This platform ignores the option, the kernel forces another value there.
+    Except(Platform),
+}
+
+impl PlatformScope {
+    /// The platform the option belongs to, when it belongs to exactly one.
+    pub const fn only_platform(self) -> Option<Platform> {
+        match self {
+            Self::Only(platform) => Some(platform),
+            _ => None,
+        }
+    }
+}
+
+/// What the page shows for one option.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FieldMeta {
+    /// The Chinese name of the option.
+    pub title: &'static str,
+    /// What the option does.
+    pub description: &'static str,
+    /// The platforms the kernel reads the option on.
+    pub scope: PlatformScope,
+}
+
+/// The metadata of a mihomo option, looked up by its path in the configuration.
+///
+/// `None` means the option is not known here: the page then falls back to the key of the option as
+/// its name. A test makes sure that every option of the default configuration is known.
+pub fn meta_for(path: &str) -> Option<FieldMeta> {
+    Some(match path {
+        // ---------------------------------------------------------- 全局配置
+        "mixed-port" => FieldMeta {
+            title: "本机代理端口",
+            description: "HTTP 和 SOCKS 都监听这个端口；出口检测用它来问各个站点看到的是哪个出口地址",
+            scope: PlatformScope::Any,
+        },
+        "allow-lan" => FieldMeta {
+            title: "允许局域网",
+            description: "允许其他设备经过这个端口访问互联网",
+            scope: PlatformScope::Any,
+        },
+        "bind-address" => FieldMeta {
+            title: "绑定地址",
+            description: "只允许通过这个地址接入；`*` 是所有地址",
+            scope: PlatformScope::Any,
+        },
+        "lan-allowed-ips" => FieldMeta {
+            title: "允许的 IP 段",
+            description: "只对 allow-lan 生效，默认允许全部",
+            scope: PlatformScope::Any,
+        },
+        "lan-disallowed-ips" => FieldMeta {
+            title: "禁止的 IP 段",
+            description: "黑名单优先于白名单",
+            scope: PlatformScope::Any,
+        },
+        "authentication" => FieldMeta {
+            title: "用户验证",
+            description: "HTTP、SOCKS 和 mixed 端口的用户名和密码",
+            scope: PlatformScope::Any,
+        },
+        "skip-auth-prefixes" => FieldMeta {
+            title: "跳过验证的 IP 段",
+            description: "这些地址不用用户名和密码",
+            scope: PlatformScope::Any,
+        },
+        "mode" => FieldMeta {
+            title: "运行模式",
+            description: "rule 是规则匹配，global 是全局代理，direct 是全局直连",
+            scope: PlatformScope::Any,
+        },
+        "log-level" => FieldMeta {
+            title: "日志级别",
+            description: "内核输出日志的等级，只在控制台和控制页面输出",
+            scope: PlatformScope::Any,
+        },
+        "ipv6" => FieldMeta {
+            title: "允许 IPv6",
+            description: "内核是否接受 IPv6 流量",
+            scope: PlatformScope::Any,
+        },
+        "keep-alive-interval" => FieldMeta {
+            title: "Keep Alive 间隔",
+            description: "TCP Keep Alive 包的间隔，单位是秒；调小能省移动设备的电",
+            scope: PlatformScope::Any,
+        },
+        "keep-alive-idle" => FieldMeta {
+            title: "Keep Alive 空闲时间",
+            description: "TCP Keep Alive 的最大空闲时间，单位是秒",
+            scope: PlatformScope::Any,
+        },
+        "disable-keep-alive" => FieldMeta {
+            title: "禁用 Keep Alive",
+            description: "关掉 TCP Keep Alive；Android 上内核强制为 true",
+            scope: PlatformScope::Except(Platform::Android),
+        },
+        "find-process-mode" => FieldMeta {
+            title: "进程匹配模式",
+            description: "always 强制匹配所有进程，strict 由内核判断，off 不匹配进程（路由器上推荐）",
+            scope: PlatformScope::Any,
+        },
+        "external-controller" => FieldMeta {
+            title: "外部控制器地址",
+            description: "内核 RESTful API 的监听地址；程序自己用它来控制内核",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-cors.allow-origins" => FieldMeta {
+            title: "允许的来源",
+            description: "API 的 CORS 白名单，`*` 是所有来源",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-cors.allow-private-network" => FieldMeta {
+            title: "允许访问局域网",
+            description: "API 的 CORS 是否允许访问局域网的地址",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-tls" => FieldMeta {
+            title: "外部控制器 HTTPS",
+            description: "需要配上 tls 里的证书和私钥；用 TLS 也必须填 external-controller",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-routing-mark" => FieldMeta {
+            title: "控制器的路由标记",
+            description: "给 API 的监听 socket 设流量标记",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "external-doh-server" => FieldMeta {
+            title: "API 上的 DoH",
+            description: "在 RESTful API 端口上开一个 DoH 服务器；这个地址不校验 secret",
+            scope: PlatformScope::Any,
+        },
+        "secret" => FieldMeta {
+            title: "API 密钥",
+            description: "访问 API 需要的密钥",
+            scope: PlatformScope::Any,
+        },
+        "external-ui" => FieldMeta {
+            title: "外部界面目录",
+            description: "把静态网页资源放在 API 的 /ui 下；不在内核工作目录时要手动加进 SAFE_PATHS",
+            scope: PlatformScope::Any,
+        },
+        "external-ui-name" => FieldMeta {
+            title: "外部界面名字",
+            description: "合并成 external-ui/<名字>；不填就更新 external-ui 目录",
+            scope: PlatformScope::Any,
+        },
+        "external-ui-url" => FieldMeta {
+            title: "外部界面下载地址",
+            description: "更新外部界面时用的压缩包地址",
+            scope: PlatformScope::Any,
+        },
+        "profile.store-selected" => FieldMeta {
+            title: "记住策略组选择",
+            description: "把每个策略组选中的成员存下来，下次启动还是它",
+            scope: PlatformScope::Any,
+        },
+        "profile.store-fake-ip" => FieldMeta {
+            title: "记住 Fake IP 映射",
+            description: "同一个域名再次连接时还是给同一个假地址",
+            scope: PlatformScope::Any,
+        },
+        "unified-delay" => FieldMeta {
+            title: "统一延迟",
+            description: "算 RTT，消掉连接握手带来的不同类型节点的延迟差异",
+            scope: PlatformScope::Any,
+        },
+        "tcp-concurrent" => FieldMeta {
+            title: "TCP 并发",
+            description: "用 DNS 解析出的所有 IP 地址并发连接，用第一个成功的",
+            scope: PlatformScope::Any,
+        },
+        "interface-name" => FieldMeta {
+            title: "出口网卡",
+            description: "留空由内核按系统路由自动挑；写成本机没有 IP 地址的网卡会让内核连不上任何节点（测速返回 503）",
+            scope: PlatformScope::Any,
+        },
+        "routing-mark" => FieldMeta {
+            title: "出站路由标记",
+            description: "给 Linux 下的出站连接打流量标记",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tls.certificate" => FieldMeta {
+            title: "证书",
+            description: "PEM 内容或文件路径；本地文件会热重载",
+            scope: PlatformScope::Any,
+        },
+        "tls.private-key" => FieldMeta {
+            title: "私钥",
+            description: "证书对应的私钥，PEM 内容或文件路径；本地文件会热重载",
+            scope: PlatformScope::Any,
+        },
+        "tls.ech-key" => FieldMeta {
+            title: "ECH 密钥",
+            description: "填了就启用 ECH",
+            scope: PlatformScope::Any,
+        },
+        "geodata-mode" => FieldMeta {
+            title: "GEOIP 用 dat",
+            description: "true 用 geoip.dat，false 用 mmdb",
+            scope: PlatformScope::Any,
+        },
+        "geodata-loader" => FieldMeta {
+            title: "GEO 文件加载模式",
+            description: "standard 是标准加载器，memconservative 是省内存的加载器",
+            scope: PlatformScope::Any,
+        },
+        "geo-auto-update" => FieldMeta {
+            title: "自动更新 GEO",
+            description: "定时更新 geoip、geosite、mmdb 和 asn",
+            scope: PlatformScope::Any,
+        },
+        "geo-update-interval" => FieldMeta {
+            title: "GEO 更新间隔",
+            description: "两次更新之间的间隔，单位是小时",
+            scope: PlatformScope::Any,
+        },
+        "geox-url.geoip" => FieldMeta {
+            title: "geoip 下载地址",
+            description: "geoip.dat 的下载地址",
+            scope: PlatformScope::Any,
+        },
+        "geox-url.geosite" => FieldMeta {
+            title: "geosite 下载地址",
+            description: "geosite.dat 的下载地址",
+            scope: PlatformScope::Any,
+        },
+        "geox-url.mmdb" => FieldMeta {
+            title: "mmdb 下载地址",
+            description: "国家代码库（mmdb）的下载地址",
+            scope: PlatformScope::Any,
+        },
+        "geox-url.asn" => FieldMeta {
+            title: "ASN 下载地址",
+            description: "自治系统号库（ASN）的下载地址",
+            scope: PlatformScope::Any,
+        },
+        "global-ua" => FieldMeta {
+            title: "全局 UA",
+            description: "下载外部资源时用的 User-Agent",
+            scope: PlatformScope::Any,
+        },
+        "etag-support" => FieldMeta {
+            title: "ETag 支持",
+            description: "下载外部资源时用 ETag，省流量",
+            scope: PlatformScope::Any,
+        },
+
+        // ---------------------------------------------------------- DNS 配置
+        "dns.enable" => FieldMeta {
+            title: "启用 DNS",
+            description: "内核自带的 DNS 服务",
+            scope: PlatformScope::Any,
+        },
+        "dns.cache-algorithm" => FieldMeta {
+            title: "缓存算法",
+            description: "lru 是最近最少使用，arc 是自适应",
+            scope: PlatformScope::Any,
+        },
+        "dns.prefer-h3" => FieldMeta {
+            title: "优先 H3",
+            description: "用 HTTP/3 去问 DNS 服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.use-hosts" => FieldMeta {
+            title: "使用 hosts",
+            description: "用配置里的 hosts 段",
+            scope: PlatformScope::Any,
+        },
+        "dns.use-system-hosts" => FieldMeta {
+            title: "使用系统 hosts",
+            description: "读系统的 hosts 文件",
+            scope: PlatformScope::Any,
+        },
+        "dns.respect-rules" => FieldMeta {
+            title: "遵守路由规则",
+            description: "DNS 的查询也走规则匹配",
+            scope: PlatformScope::Any,
+        },
+        "dns.listen" => FieldMeta {
+            title: "DNS 监听地址",
+            description: "0.0.0.0 会把 DNS 开放给局域网，allow-lan 管不到它",
+            scope: PlatformScope::Any,
+        },
+        "dns.ipv6" => FieldMeta {
+            title: "DNS 用 IPv6",
+            description: "用 IPv6 去问 DNS 服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.default-nameserver" => FieldMeta {
+            title: "默认 DNS",
+            description: "给 nameserver 里的域名解析用的服务器，必须写 IP 地址",
+            scope: PlatformScope::Any,
+        },
+        "dns.enhanced-mode" => FieldMeta {
+            title: "解析模式",
+            description: "fake-ip 给每个域名一个假地址，redir-host 用真实地址",
+            scope: PlatformScope::Any,
+        },
+        "dns.fake-ip-range" => FieldMeta {
+            title: "Fake IP 网段",
+            description: "假地址的网段",
+            scope: PlatformScope::Any,
+        },
+        "dns.fake-ip-range6" => FieldMeta {
+            title: "Fake IP6 网段",
+            description: "IPv6 的假地址网段",
+            scope: PlatformScope::Any,
+        },
+        "dns.fake-ip-filter-mode" => FieldMeta {
+            title: "Fake IP 过滤模式",
+            description: "blacklist 是这些域名不走假地址，whitelist 是只有这些域名走假地址",
+            scope: PlatformScope::Any,
+        },
+        "dns.fake-ip-filter" => FieldMeta {
+            title: "Fake IP 过滤名单",
+            description: "这些域名不走假地址",
+            scope: PlatformScope::Any,
+        },
+        "dns.fake-ip-ttl" => FieldMeta {
+            title: "Fake IP 有效期",
+            description: "假地址多久回收，单位是秒",
+            scope: PlatformScope::Any,
+        },
+        "dns.nameserver" => FieldMeta {
+            title: "域名服务器",
+            description: "问域名的服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback" => FieldMeta {
+            title: "备用服务器",
+            description: "命中 fallback-filter 的域名问这些服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.proxy-server-nameserver" => FieldMeta {
+            title: "节点域名服务器",
+            description: "解析节点服务器域名用的服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.direct-nameserver" => FieldMeta {
+            title: "直连域名服务器",
+            description: "DIRECT 问域名的服务器",
+            scope: PlatformScope::Any,
+        },
+        "dns.direct-nameserver-follow-policy" => FieldMeta {
+            title: "直连跟随策略",
+            description: "直连的查询也走 nameserver-policy",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-filter.geoip" => FieldMeta {
+            title: "备用过滤用 GeoIP",
+            description: "命中这些国家代码的域名问 fallback",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-filter.geoip-code" => FieldMeta {
+            title: "备用过滤的国家代码",
+            description: "国家代码列表",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-filter.geosite" => FieldMeta {
+            title: "备用过滤用 GeoSite",
+            description: "命中这些域名集合的问 fallback",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-filter.ipcidr" => FieldMeta {
+            title: "备用过滤用 IP 段",
+            description: "命中这些 IP 段的问 fallback",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-filter.domain" => FieldMeta {
+            title: "备用过滤用域名",
+            description: "命中这些域名的问 fallback",
+            scope: PlatformScope::Any,
+        },
+        "dns.fallback-lazy-query" => FieldMeta {
+            title: "备用延迟查询",
+            description: "命中过滤时才去问 fallback，平时不占着连接",
+            scope: PlatformScope::Any,
+        },
+
+        // ---------------------------------------------------------- TUN 配置
+        "tun.enable" => FieldMeta {
+            title: "启用 TUN",
+            description: "接管系统流量，需要管理员权限",
+            scope: PlatformScope::Any,
+        },
+        "tun.stack" => FieldMeta {
+            title: "协议栈",
+            description: "mips 是 mihomo 自己的栈，system 用系统栈，gvisor 在用户态实现，mixed 是 tcp 用 system、udp 用 gvisor",
+            scope: PlatformScope::Any,
+        },
+        "tun.auto-route" => FieldMeta {
+            title: "自动路由",
+            description: "把全局流量路由进 TUN 网卡",
+            scope: PlatformScope::Any,
+        },
+        "tun.auto-redirect" => FieldMeta {
+            title: "自动重定向",
+            description: "用 iptables 或 nftables 重定向 TCP 连接，需要 auto-route 已开启",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.auto-detect-interface" => FieldMeta {
+            title: "自动检测出口网卡",
+            description: "多出口网卡的机器建议手动指定出口网卡",
+            scope: PlatformScope::Any,
+        },
+        "tun.dns-mode" => FieldMeta {
+            title: "系统 DNS 方式",
+            description: "disabled 不动系统 DNS，native 把 TUN 地址设成系统 DNS，hijack 再额外劫持 53 端口（Windows 需要 strict-route，Linux 需要 auto-redirect）",
+            scope: PlatformScope::Any,
+        },
+        "tun.dns-hijack" => FieldMeta {
+            title: "DNS 劫持",
+            description: "把匹配到的 DNS 连接交给内核的 DNS；macOS 和 Windows 劫持不到局域网的 DNS",
+            scope: PlatformScope::Any,
+        },
+        "tun.device" => FieldMeta {
+            title: "TUN 网卡名",
+            description: "macOS 上只能用 utun 开头的名字；程序会自己挑一个没有被占用的",
+            scope: PlatformScope::Any,
+        },
+        "tun.mtu" => FieldMeta {
+            title: "MTU",
+            description: "最大传输单元，会影响极限状态下的速率，一般默认就行",
+            scope: PlatformScope::Any,
+        },
+        "tun.strict-route" => FieldMeta {
+            title: "严格路由",
+            description: "Linux 上防止地址泄漏，Windows 上防止 DNS 泄漏",
+            scope: PlatformScope::Except(Platform::MacOS),
+        },
+        "tun.gso" => FieldMeta {
+            title: "GSO 分段卸载",
+            description: "启用通用分段卸载",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.gso-max-size" => FieldMeta {
+            title: "GSO 数据块上限",
+            description: "分段卸载的数据块最大长度，单位是字节",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.recvmsgx" => FieldMeta {
+            title: "Darwin 读包方式",
+            description: "Darwin 上用 recvmsg 读数据，绕开 UDP 的 GRO",
+            scope: PlatformScope::Only(Platform::MacOS),
+        },
+        "tun.sendmsgx" => FieldMeta {
+            title: "Darwin 发包方式",
+            description: "Darwin 上用 sendmsg 发数据；内核默认关着，打开可能在多线程下载时卡住内核",
+            scope: PlatformScope::Only(Platform::MacOS),
+        },
+        "tun.inet6-address" => FieldMeta {
+            title: "IPv6 地址",
+            description: "TUN 网卡的 IPv6 地址，需要顶层的 ipv6 为 true",
+            scope: PlatformScope::Any,
+        },
+        "tun.udp-timeout" => FieldMeta {
+            title: "UDP 超时",
+            description: "UDP NAT 的过期时间，单位是秒",
+            scope: PlatformScope::Any,
+        },
+        "tun.iproute2-table-index" => FieldMeta {
+            title: "iproute2 路由表索引",
+            description: "auto-route 生成的 iproute2 路由表索引",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.iproute2-rule-index" => FieldMeta {
+            title: "iproute2 规则索引",
+            description: "auto-route 生成的 iproute2 规则起始索引",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.endpoint-independent-nat" => FieldMeta {
+            title: "独立端点 NAT",
+            description: "打开会略微掉性能，不需要就别开",
+            scope: PlatformScope::Any,
+        },
+        "tun.congestion-controller" => FieldMeta {
+            title: "拥塞控制算法",
+            description: "cubic、reno、bbr 或 bbr3，只在 mips 协议栈下生效",
+            scope: PlatformScope::Any,
+        },
+        "tun.route-address-set" => FieldMeta {
+            title: "路由规则集",
+            description: "把这些规则集里的网段加进防火墙，不匹配的流量绕过路由；需要 nftables、auto-route 和 auto-redirect",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.route-exclude-address-set" => FieldMeta {
+            title: "排除路由规则集",
+            description: "把这些规则集里的网段从路由里排除；需要 nftables、auto-route 和 auto-redirect",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.route-address" => FieldMeta {
+            title: "路由网段",
+            description: "auto-route 时路由这些网段而不是默认路由，一般无需配置",
+            scope: PlatformScope::Any,
+        },
+        "tun.route-exclude-address" => FieldMeta {
+            title: "排除路由网段",
+            description: "auto-route 时排除这些网段",
+            scope: PlatformScope::Any,
+        },
+        "tun.include-interface" => FieldMeta {
+            title: "只走这些网卡",
+            description: "和 exclude-interface 冲突，不能一起填；一个都不填就是不做这个过滤",
+            scope: PlatformScope::Any,
+        },
+        "tun.exclude-interface" => FieldMeta {
+            title: "不走这些网卡",
+            description: "和 include-interface 冲突，不能一起填；一个都不填就是不做这个过滤",
+            scope: PlatformScope::Any,
+        },
+        "tun.include-uid" => FieldMeta {
+            title: "包含的用户",
+            description: "这些用户的流量走 TUN；UID 规则只在 Linux 下被支持，并且需要 auto-route",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.include-uid-range" => FieldMeta {
+            title: "包含的用户范围",
+            description: "这些范围的用户的流量走 TUN；只在 Linux 下被支持",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.exclude-uid" => FieldMeta {
+            title: "排除的用户",
+            description: "这些用户的流量不走 TUN；只在 Linux 下被支持",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.exclude-uid-range" => FieldMeta {
+            title: "排除的用户范围",
+            description: "只在 Linux 下被支持",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.include-mac-address" => FieldMeta {
+            title: "包含的 MAC 地址",
+            description: "按来源 MAC 限制被路由的局域网设备；只在 Linux 下被支持，并且需要 auto-route 和 auto-redirect",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.exclude-mac-address" => FieldMeta {
+            title: "排除的 MAC 地址",
+            description: "按来源 MAC 排除局域网设备的流量；只在 Linux 下被支持，并且需要 auto-route 和 auto-redirect",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.include-android-user" => FieldMeta {
+            title: "包含的 Android 用户",
+            description: "Android 的用户和应用规则只在 Android 下被支持，并且需要 auto-route",
+            scope: PlatformScope::Only(Platform::Android),
+        },
+        "tun.include-package" => FieldMeta {
+            title: "包含的应用包名",
+            description: "这些应用的流量走 TUN；只在 Android 下被支持",
+            scope: PlatformScope::Only(Platform::Android),
+        },
+        "tun.exclude-package" => FieldMeta {
+            title: "排除的应用包名",
+            description: "这些应用的流量不走 TUN；只在 Android 下被支持",
+            scope: PlatformScope::Only(Platform::Android),
+        },
+
+        // ---------------------------------------------------------- NTP 配置
+        "ntp.enable" => FieldMeta {
+            title: "启用 NTP",
+            description: "用 NTP 对时",
+            scope: PlatformScope::Any,
+        },
+        "ntp.write-to-system" => FieldMeta {
+            title: "写入系统时间",
+            description: "把对时结果写进系统时钟",
+            scope: PlatformScope::Any,
+        },
+        "ntp.server" => FieldMeta {
+            title: "NTP 服务器",
+            description: "对时用的服务器",
+            scope: PlatformScope::Any,
+        },
+        "ntp.port" => FieldMeta {
+            title: "NTP 端口",
+            description: "对时用的端口",
+            scope: PlatformScope::Any,
+        },
+        "ntp.interval" => FieldMeta {
+            title: "对时间隔",
+            description: "多久对一次时，单位是秒",
+            scope: PlatformScope::Any,
+        },
+        "ntp.dialer-proxy" => FieldMeta {
+            title: "对时代理",
+            description: "用哪个代理去连 NTP 服务器",
+            scope: PlatformScope::Any,
+        },
+
+        _ => return None,
+    })
+}

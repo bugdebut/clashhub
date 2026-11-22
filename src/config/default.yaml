@@ -67,7 +67,6 @@ tls:
   certificate: ""
   private-key: ""
   ech-key: ""
-global-client-fingerprint: ""
 geodata-mode: false
 geodata-loader: memconservative
 geo-auto-update: false
@@ -141,6 +140,8 @@ tun:
   strict-route: false
   gso: false
   gso-max-size: 65536
+  recvmsgx: true
+  sendmsgx: false
   inet6-address:
     - fdfe:dcba:9876::1/126
   udp-timeout: 300

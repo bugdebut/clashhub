@@ -4,8 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, Field, Form};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::input::{
-    Input, InputEvent, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton,
-    InputGroupInput, InputGroupTextarea, InputState, TextareaState,
+    Input, InputEvent, InputGroup, InputGroupTextarea, InputState, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
@@ -13,6 +12,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
+use crate::features::mihomo_config::fields::PlatformScope;
 use crate::features::mihomo_config::{
     ConfigCategory, ConfigField, ConfigFieldKind, MihomoSettings,
 };
@@ -93,9 +93,10 @@ fn page_header(cx: &mut Context<crate::app::App>) -> Div {
 }
 
 fn settings_group(title: String, fields: Vec<ConfigField>, columns: usize) -> SettingGroup {
+    // The search finds an option by its Chinese name and by the key it has in the file.
     let keywords = fields
         .iter()
-        .map(|field| field.path.clone())
+        .flat_map(|field| [field.path.clone(), field.title.clone(), field.key.clone()])
         .collect::<Vec<_>>();
     SettingGroup::new().title(title).item(
         SettingItem::render(move |_, window, cx| {
@@ -125,7 +126,9 @@ fn form_field(
     let ConfigField {
         path,
         title,
+        key,
         description,
+        scope,
         kind,
         default: _,
     } = field_config;
@@ -163,11 +166,23 @@ fn form_field(
         .when(span_all, |this| this.col_span(columns as u16))
         .child(control);
 
-    if let Some(description) = description {
+    if let Some(description) = field_description(&key, description.as_deref(), scope) {
         item.description(description)
     } else {
         item
     }
+}
+
+/// The text under an option: its key in the file, what it does and where it does not apply.
+fn field_description(key: &str, description: Option<&str>, scope: PlatformScope) -> Option<String> {
+    let mut parts = vec![key.to_string()];
+    if let Some(description) = description {
+        parts.push(description.to_string());
+    }
+    if let PlatformScope::Except(platform) = scope {
+        parts.push(format!("{} 上不生效", platform.label()));
+    }
+    Some(parts.join(" · "))
 }
 
 fn switch_field(path: String, title: String, cx: &App) -> Switch {
@@ -316,13 +331,11 @@ struct NumberState {
     _subscription: Subscription,
 }
 
-fn number_field(
-    path: String,
-    title: String,
-    min: f64,
-    window: &mut Window,
-    cx: &mut App,
-) -> InputGroup {
+/// An option that holds a number.
+///
+/// The input only takes the characters a number is made of. There are no step buttons: the values
+/// the kernel reads are seconds, indexes and sizes, where stepping by one is of no use.
+fn number_field(path: String, title: String, min: f64, window: &mut Window, cx: &mut App) -> Input {
     let value = MihomoSettings::number_value(cx, &path);
     let state = window.use_keyed_state(SharedString::from(format!("mihomo-number-{path}")), cx, {
         let path = path.clone();
@@ -335,10 +348,15 @@ fn number_field(
             });
             let _subscription = cx.subscribe_in(&input, window, {
                 let path = path.clone();
-                move |state: &mut NumberState, input, event: &InputEvent, _, cx| {
+                move |state: &mut NumberState, input, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         input.update(cx, |input, cx| {
-                            if let Ok(parsed) = input.value().parse::<f64>() {
+                            let raw = input.value().to_string();
+                            let number = keep_number(&raw);
+                            if number != raw {
+                                input.set_value(number.clone(), window, cx);
+                            }
+                            if let Ok(parsed) = number.parse::<f64>() {
                                 if parsed.is_finite() {
                                     let value = parsed.max(min);
                                     MihomoSettings::set_number(cx, &path, value);
@@ -364,55 +382,36 @@ fn number_field(
             });
         }
     });
-    let input = state.read(cx).input.clone();
-    InputGroup::new(SharedString::from(format!("mihomo-number-group-{path}")))
-        .aria_label(title.clone())
-        .input(InputGroupInput::new(&input).aria_label(title))
-        .addon(
-            InputGroupAddon::new(SharedString::from(format!("mihomo-number-minus-{path}"))).child(
-                number_step_button(
-                    "minus",
-                    IconName::Minus,
-                    state.clone(),
-                    path.clone(),
-                    min,
-                    -1.0,
-                ),
-            ),
-        )
-        .addon(
-            InputGroupAddon::new(SharedString::from(format!("mihomo-number-plus-{path}")))
-                .align(InputGroupAddonAlignment::InlineEnd)
-                .child(number_step_button(
-                    "plus",
-                    IconName::Plus,
-                    state,
-                    path,
-                    min,
-                    1.0,
-                )),
-        )
+    Input::new(&state.read(cx).input).aria_label(title).w_full()
 }
 
-fn number_step_button(
-    action: &str,
-    icon: IconName,
-    state: Entity<NumberState>,
-    path: String,
-    min: f64,
-    delta: f64,
-) -> InputGroupButton {
-    InputGroupButton::new(SharedString::from(format!("mihomo-number-{action}-{path}")))
-        .icon(Icon::new(icon))
-        .accessibility_label(if delta < 0.0 { "减少" } else { "增加" })
-        .on_click(move |_, window, cx| {
-            let value = (MihomoSettings::number_value(cx, &path) + delta).max(min);
-            MihomoSettings::set_number(cx, &path, value);
-            state.update(cx, |state, cx| {
-                state.value = value;
-                state.input.update(cx, |input, cx| {
-                    input.set_value(value.to_string(), window, cx);
-                });
-            });
-        })
+/// Keeps the characters a number can be made of.
+fn keep_number(raw: &str) -> String {
+    let mut kept = String::with_capacity(raw.len());
+    for (index, character) in raw.chars().enumerate() {
+        let keep = character.is_ascii_digit()
+            || (character == '-' && index == 0)
+            || (character == '.' && !kept.contains('.'));
+        if keep {
+            kept.push(character);
+        }
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_number;
+
+    /// The input of a number option only takes the characters a number is made of.
+    #[test]
+    fn the_input_of_a_number_only_takes_numbers() {
+        assert_eq!(keep_number("9000"), "9000");
+        assert_eq!(keep_number("1.5"), "1.5");
+        assert_eq!(keep_number("-1"), "-1");
+        assert_eq!(keep_number("12a34"), "1234");
+        assert_eq!(keep_number("1.2.3"), "1.23");
+        assert_eq!(keep_number("a-1"), "1");
+        assert_eq!(keep_number(""), "");
+    }
 }

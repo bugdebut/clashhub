@@ -84,6 +84,28 @@ pub fn set_value_at(root: &mut Value, path: &str, value: Value, unknown_message:
         .insert(Value::from(last), value);
 }
 
+/// Removes a value from the tree.
+///
+/// A path that is not in the tree is ignored: removing an option that is not there is not an
+/// error, the tree simply does not have it.
+pub fn remove_value_at(root: &mut Value, path: &str) {
+    let mut current = root;
+    let mut parts = path.split('.').peekable();
+    while let Some(part) = parts.next() {
+        let Some(mapping) = current.as_mapping_mut() else {
+            return;
+        };
+        if parts.peek().is_none() {
+            mapping.remove(Value::from(part));
+            return;
+        }
+        let Some(next) = mapping.get_mut(Value::from(part)) else {
+            return;
+        };
+        current = next;
+    }
+}
+
 pub fn scalar_text(value: &Value) -> String {
     match value {
         Value::String(value) => value.clone(),
