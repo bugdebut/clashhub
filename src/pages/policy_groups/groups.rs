@@ -46,6 +46,12 @@ const SHOWN_CANDIDATES: usize = 60;
 /// How many members a card shows when it is expanded.
 const SHOWN_MEMBERS: usize = 40;
 
+/// How tall the members of an expanded card may be.
+///
+/// The members scroll inside the card ✓, so one group with many members does
+/// not push the other groups off the page ✓.
+const MEMBER_LIST_HEIGHT: f32 = 420.0;
+
 /// The label of a member that is an exit group.
 const KIND_EXIT: &str = "出口分组";
 
@@ -294,23 +300,43 @@ fn fallback_member_cards(
         };
         cards = cards.child(exit_group_card(app, &scope, &exit, None, None, cx));
     }
-    // The core's own entries ✓.
+    // The core's own entries ✓: the group can point at them ✓.
     cards = cards.child(builtin_card(
         &CardId::new(&scope, "direct"),
         DIRECT,
         DIRECT_KIND,
+        CardActions {
+            on_click: super::pick_member(
+                Some(FALLBACK_EXIT_NAME),
+                DIRECT,
+                GroupKind::Select,
+                false,
+            ),
+            active: false,
+        },
         cx,
     ));
     cards = cards.child(builtin_card(
         &CardId::new(&scope, "reject"),
         REJECT,
         REJECT_KIND,
+        CardActions {
+            on_click: super::pick_member(
+                Some(FALLBACK_EXIT_NAME),
+                REJECT,
+                GroupKind::Select,
+                false,
+            ),
+            active: false,
+        },
         cx,
     ));
     div()
         .flex()
         .flex_col()
         .gap_2()
+        .max_h(px(MEMBER_LIST_HEIGHT))
+        .overflow_y_scrollbar()
         .child(cards)
         .into_any_element()
 }
@@ -621,6 +647,15 @@ fn member_names(
                     &CardId::new(&scope, "default-nodes"),
                     policy_groups::DEFAULT_GROUP_NAME,
                     "内置分组",
+                    CardActions {
+                        on_click: super::pick_member(
+                            Some(&group.name),
+                            policy_groups::DEFAULT_GROUP_NAME,
+                            group.kind,
+                            false,
+                        ),
+                        active: picked.as_deref() == Some(policy_groups::DEFAULT_GROUP_NAME),
+                    },
                     cx,
                 )
             }
@@ -636,17 +671,26 @@ fn member_names(
     }
 
     // The core's own entries are in every policy group, so they get a card too.
+    // The group can point at them ✓, so the cards can be clicked ✓.
     let builtin = format!("policy-{}-builtin", group.id);
     cards = cards.child(builtin_card(
         &CardId::new(&builtin, "direct"),
         DIRECT,
         DIRECT_KIND,
+        CardActions {
+            on_click: super::pick_member(Some(&group.name), DIRECT, group.kind, false),
+            active: picked.as_deref() == Some(DIRECT),
+        },
         cx,
     ));
     cards = cards.child(builtin_card(
         &CardId::new(&builtin, "reject"),
         REJECT,
         REJECT_KIND,
+        CardActions {
+            on_click: super::pick_member(Some(&group.name), REJECT, group.kind, false),
+            active: picked.as_deref() == Some(REJECT),
+        },
         cx,
     ));
 
@@ -654,6 +698,11 @@ fn member_names(
         .flex()
         .flex_col()
         .gap_2()
+        // The members have a height of their own ✓, so an expanded card does
+        // not push the rest of the page away ✓ and the members that do not fit
+        // can be scrolled to ✓.
+        .max_h(px(MEMBER_LIST_HEIGHT))
+        .overflow_y_scrollbar()
         .child(cards)
         .when(total > SHOWN_MEMBERS, |this| {
             this.child(

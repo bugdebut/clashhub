@@ -286,11 +286,13 @@ pub fn group_card(
 /// The card of one of the core's own entries, `DIRECT` or `REJECT`.
 ///
 /// The core's entries are not nodes: they have no subscription, no protocol
-/// and no delay, so the card shows only their name and their type.
+/// and no delay, so the card shows only their name and their type. A group
+/// that picks by hand can point at them ✓, so the card can be clicked ✓.
 pub fn builtin_card(
     id: &CardId,
     name: &str,
     kind_label: &str,
+    actions: CardActions,
     cx: &mut Context<App>,
 ) -> AnyElement {
     proxy_card(
@@ -301,8 +303,8 @@ pub fn builtin_card(
             subtitle: None,
             tags: vec![Tag::secondary().outline().child(kind_label.to_string())],
             delay: None,
-            on_click: None,
-            active: false,
+            on_click: actions.on_click,
+            active: actions.active,
         },
         cx,
     )

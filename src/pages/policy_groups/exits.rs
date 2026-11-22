@@ -45,6 +45,9 @@ use crate::pages::policy_groups::preview::GroupDragPreview;
 use crate::pages::settings::app_entity;
 
 /// How many matched node names a group shows when it is expanded.
+/// How tall the members of an expanded card may be.
+const MEMBER_LIST_HEIGHT: f32 = 420.0;
+
 const SHOWN_NODES: usize = 40;
 
 /// The drag payload of an exit group card.
@@ -442,6 +445,11 @@ pub(crate) fn member_cards(
         .flex()
         .flex_col()
         .gap_2()
+        // The members have a height of their own ✓, so an expanded card does
+        // not push the rest of the page away ✓ and the members that do not fit
+        // can be scrolled to ✓.
+        .max_h(px(MEMBER_LIST_HEIGHT))
+        .overflow_y_scrollbar()
         .child(cards)
         .when(members.len() > SHOWN_NODES, |this| {
             this.child(
