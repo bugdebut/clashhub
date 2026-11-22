@@ -6,6 +6,7 @@ use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::input::{
     Input, InputEvent, InputGroup, InputGroupTextarea, InputState, TextareaState,
 };
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
 use gpui_kit::component::switch::Switch;
@@ -21,12 +22,11 @@ use crate::features::network_interfaces;
 use super::interface_picker;
 
 /// Page ID: page.mihomo
-pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
-    let columns = if window.viewport_size().width >= px(1200.0) {
-        2
-    } else {
-        1
-    };
+pub fn render(_window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
+    // One column ✓: the page of the settings has a sidebar of its own ✓, so
+    // there is not enough room for two ✓, and two columns let the long texts
+    // run past the edge of the page ✓.
+    let columns = 1;
     let pages = ConfigCategory::ALL
         .into_iter()
         .map(|category| {
@@ -160,17 +160,33 @@ fn form_field(
             textarea_field(path, title.clone(), window, cx).into_any_element()
         }
     };
-    let item = field()
+    // The text under the option sits under the control ✓, so it has the width of
+    // the control ✓ and a long one wraps ✓ instead of running past the page ✓.
+    let description = field_description(&key, description.as_deref(), scope);
+    let description_id = SharedString::from(format!("mihomo-description-{key}"));
+    let control = div()
+        .w_full()
+        .min_w_0()
+        .flex_col()
+        .gap_1()
+        // A single line ✓ does not need the whole width ✓, so the fields
+        // stay readable ✓.
+        .when(!span_all, |this| this.max_w(px(420.)))
+        .child(control)
+        .when_some(description, |this, description| {
+            this.child(
+                Label::new(description)
+                    .id(description_id.clone())
+                    .w_full()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            )
+        });
+    field()
         .label(title)
         .items_center()
         .when(span_all, |this| this.col_span(columns as u16))
-        .child(control);
-
-    if let Some(description) = field_description(&key, description.as_deref(), scope) {
-        item.description(description)
-    } else {
-        item
-    }
+        .child(control)
 }
 
 /// The text under an option: its key in the file, what it does and where it does not apply.
