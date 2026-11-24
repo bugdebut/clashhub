@@ -50,3 +50,6 @@ libc = "0.2"
 winres = "0.1"
 
 [dev-dependencies]
+# The tests of the pages draw the program in a window without a screen, so the
+# kit has to bring its test support along.
+gpui-kit = { version = "0.10.0", features = ["test-support"] }

@@ -50,9 +50,15 @@
 
 ## 六、CI 和页面测试
 
-- `.github/workflows/ci.yml` ✓：macOS ✓ + Ubuntu ✓ + Windows ✓（条件允许 ✓）✓ 跑
-  fmt ✓、check ✓、test ✓、clippy ✓ ✓。
-- 页面层 ✓：给 `DataTable` ✓、规则编辑器 ✓ 这种纯逻辑多的地方 ✓ 加渲染测试 ✓（GPUI 的测试外壳 ✓）✓。
+- `.github/workflows/ci.yml` ✓：macOS ✓ 跑 fmt ✓、check ✓、test ✓、clippy ✓ ✓。
+  Ubuntu ✓ 和 Windows ✓ 先不加 ✓：这两个平台的编译 ✓ 本机验不了 ✓，
+  上了 CI ✗ 就是红的 ✗，比没有还糟 ✓；等有能跑的平台 ✓ 再加 ✓。
+- 页面层 ✓：`src/pages/render_tests.rs` ✓ 在没屏幕的窗口里画程序 ✓ 并模拟点击 ✓
+  （GPUI Kit 的 `test-support` ✓，只作开发依赖 ✓）✓。
+  画的时候 ✓ 不读机器 ✓（没有内核 ✓、没有订阅库 ✓、没有文件 ✓）✓，
+  所以测试 ✓ 不碰开发者的文件 ✓。
+  断言用界面上的名字 ✓（屏幕阅读器读的那个 ✓）✓，
+  所以测试 ✓ 顺带证明 ✓ 那些名字 ✓ 是有的 ✓。
 
 ## 七、程序自己的更新检查
 

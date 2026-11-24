@@ -35,6 +35,7 @@
 | image | 已采用 | `0.25`，仅 `png` 特性 | 解码应用图标（PNG）与托盘图标的像素 | 仅 `src/tray.rs` | https://docs.rs/image/ |
 | winres | 已采用（仅 Windows 目标，构建期） | `0.1` | 把 `src/icon/windows/CatHead-color.ico` 嵌进可执行文件的资源 | 仅 `build.rs`（`cfg(windows)` 分支） | https://docs.rs/winres/ |
 | Rust 测试工具链 | 已采用 | 随 Rust 工具链及所选测试依赖 | 单元测试、集成测试与质量门禁 | `src/` 与 `tests/` | https://doc.rust-lang.org/book/ch11-00-testing.html |
+| GPUI Kit 测试支持 | 已采用（仅开发依赖） | `gpui-kit` 的 `test-support` 特性 ✓（`[dev-dependencies]` ✓，与正式依赖同版本 ✓） | 在无屏幕的窗口里画出程序 ✓ 并模拟点击 ✓，页面层的测试靠它 ✓ | 仅 `src/pages/render_tests.rs` ✓；正式构建 ✓ 不带这个特性 ✓ | https://docs.rs/gpui-kit/ |
 
 > 上表记录的是项目设计约定，不代表已在所有操作系统完成验证。依赖的实际解析版本以 lockfile 和构建结果为准。
 

@@ -418,18 +418,53 @@ fn node_source_from_core(
 
 impl Default for App {
     fn default() -> Self {
-        let current_version = core_manager::installed_version()
-            .unwrap_or_else(|error| format!("版本读取失败：{error}"));
+        Self::build_state(true)
+    }
+}
+
+impl App {
+    /// The app of the tests ✓.
+    ///
+    /// The machine is not read ✓: the core ✓, the subscriptions ✓ and the
+    /// files of the program ✓ are left alone ✓, so a test that draws a page ✓
+    /// does not touch the machine of the developer ✓.
+    #[cfg(test)]
+    pub fn build_for_test(page: Page) -> Self {
+        let mut app = Self::build_state(false);
+        app.current_page = page;
+        app
+    }
+
+    /// Builds the state of the program ✓.
+    ///
+    /// `with_the_machine` ✓ says whether the machine is read ✓: the core ✓,
+    /// the subscriptions ✓ and the files of the program ✓. A test that only
+    /// draws a page ✓ does not need any of it ✓, so it builds the state
+    /// without it ✓ — and the machine of the developer ✓ is left alone ✓.
+    fn build_state(with_the_machine: bool) -> Self {
+        let current_version = if with_the_machine {
+            core_manager::installed_version()
+                .unwrap_or_else(|error| format!("版本读取失败：{error}"))
+        } else {
+            "版本未知".to_string()
+        };
         let settings = SettingsState {
             current_version,
             ..SettingsState::default()
         };
-        let (current_page, initialization) = if core_manager::is_mihomo_installed() {
-            (Page::Dashboard, InitializationState::NotNeeded)
+        let (current_page, initialization) =
+            if with_the_machine && core_manager::is_mihomo_installed() {
+                (Page::Dashboard, InitializationState::NotNeeded)
+            } else if with_the_machine {
+                (Page::Initialization, InitializationState::Checking)
+            } else {
+                (Page::Dashboard, InitializationState::NotNeeded)
+            };
+        let subscription_store = if with_the_machine {
+            SubscriptionStore::from_app_data().ok()
         } else {
-            (Page::Initialization, InitializationState::Checking)
+            None
         };
-        let subscription_store = SubscriptionStore::from_app_data().ok();
         let mut subscriptions = SubscriptionListState::default();
         match &subscription_store {
             Some(store) => match store.list() {
@@ -441,11 +476,15 @@ impl Default for App {
             }
         }
 
-        let core_run = match core_paths() {
-            Ok((executable, pid_path, log_path)) => {
-                probe_recorded(&executable, &pid_path, &log_path)
+        let core_run = if with_the_machine {
+            match core_paths() {
+                Ok((executable, pid_path, log_path)) => {
+                    probe_recorded(&executable, &pid_path, &log_path)
+                }
+                Err(_) => CoreRunState::Stopped,
             }
-            Err(_) => CoreRunState::Stopped,
+        } else {
+            CoreRunState::Stopped
         };
 
         let mut app = Self {
@@ -462,7 +501,11 @@ impl Default for App {
             routing_rules: RoutingRulesState::default(),
             policy_presets: PolicyPresetsState::default(),
             logs: LogsState {
-                program: logging::read_log_file(logging::APP_LOG_NAME),
+                program: if with_the_machine {
+                    logging::read_log_file(logging::APP_LOG_NAME)
+                } else {
+                    Default::default()
+                },
                 ..LogsState::default()
             },
             tests: TestsState::default(),
@@ -493,12 +536,14 @@ impl Default for App {
         };
         // The nodes of the subscriptions that were added before the database
         // held them are written now.
-        app.seed_default_policy();
-        app.sync_stored_nodes();
-        app.import_legacy_groups();
-        app.load_node_catalog();
-        app.load_policy_groups();
-        app.load_routing_rules();
+        if with_the_machine {
+            app.seed_default_policy();
+            app.sync_stored_nodes();
+            app.import_legacy_groups();
+            app.load_node_catalog();
+            app.load_policy_groups();
+            app.load_routing_rules();
+        }
         app
     }
 }

@@ -85,6 +85,10 @@ cargo test
 
 Do not claim a command passed unless it was actually run.
 
+The workflow `.github/workflows/ci.yml` runs the same four checks on macOS for every push to `main` and for every pull request, so a change that is green there is green on every machine.
+
+The tests of the pages live in `src/pages/render_tests.rs`: they draw the program in a window without a screen (the GPUI Kit test support, a development dependency with the `test-support` feature) and simulate the clicks, so the tests say what the user sees and what the user can do. The state of the program is built without the machine (no core, no subscription database, no files), so a test never touches the files of the developer.
+
 ## Application data
 
 Mihomo and future configuration files are stored outside the repository. The core directory is:

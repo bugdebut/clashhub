@@ -1,0 +1,156 @@
+//! Tests of the pages ✓.
+//!
+//! The program is drawn in a window without a screen ✓, and the clicks ✓ are
+//! simulated ✓, so the tests say what the user sees ✓ and what the user can
+//! do ✓.
+
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    px, size, AppContext, Bounds, ElementId, Entity, Point, TestAppContext, Window, WindowBounds,
+    WindowHandle, WindowOptions,
+};
+
+use crate::app::App;
+use crate::pages::Page;
+
+/// The parts of the program the pages need ✓.
+///
+/// The program does the same when it starts ✓; the tray and the log are left
+/// out ✓, so the test writes nothing ✓.
+fn init(cx: &mut gpui_kit::App) {
+    gpui_kit::init(cx);
+    crate::features::application_config::init(cx);
+    crate::features::network_interfaces::init(cx);
+    crate::features::mihomo_config::init(cx);
+    crate::features::icons::init(cx);
+}
+
+/// Opens a window with the program in it ✓.
+fn open(cx: &mut TestAppContext, page: Page) -> (WindowHandle<gpui_kit::base::Root>, Entity<App>) {
+    cx.update(|cx| {
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: size(px(1400.), px(1000.)),
+        };
+        let (window, content) = gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            move |_, cx| cx.new(|_| App::build_for_test(page)),
+        )
+        .expect("the window of the test opens");
+        (
+            window
+                .downcast::<gpui_kit::base::Root>()
+                .expect("the root of the window"),
+            content,
+        )
+    })
+}
+
+/// Draws the window once ✓ and hands it to the check ✓.
+fn draw<R>(
+    cx: &mut TestAppContext,
+    window: WindowHandle<gpui_kit::base::Root>,
+    check: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R,
+) -> R {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        check(window, cx)
+    })
+    .expect("the window of the test is there")
+}
+
+/// The id of the element with the given name ✓.
+///
+/// The name is the one a screen reader reads ✓, so the test says what the
+/// user hears ✓.
+fn id_of(window: &Window, label: &str) -> ElementId {
+    window
+        .find_by_label(label)
+        .path()
+        .last()
+        .cloned()
+        .unwrap_or_else(|| panic!("the element {label} has no id of its own"))
+}
+
+/// The page of the mihomo settings is drawn with its fields ✓.
+///
+/// The fields carry the name a screen reader reads ✓, so the test says the
+/// page is reachable ✓ and that the fields are named ✓.
+#[gpui_kit::test]
+fn the_mihomo_page_is_drawn_with_its_fields(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Mihomo);
+    draw(cx, window, |window, _cx| {
+        // The first field is in sight ✓; the others are further down ✓, so
+        // they are only there ✓ but not in sight ✓.
+        assert!(window.find_by_label("本机代理端口").visible());
+        for label in ["API 密钥", "外部控制器地址", "禁用 Keep Alive"] {
+            assert!(
+                window.try_find_by_label(label).is_some(),
+                "the field {label} is not there"
+            );
+        }
+    });
+}
+
+/// The switch that is not there yet says so ✓.
+///
+/// The switch for the start at boot ✓ is greyed out ✓, because writing a
+/// login item needs the rights of an administrator ✓.
+#[gpui_kit::test]
+fn the_switch_for_the_start_at_boot_is_out(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Settings);
+    draw(cx, window, |window, _cx| {
+        let switch = window.find_by_label("开机自启动");
+        assert_eq!(switch.disabled(), Some(true));
+    });
+}
+
+/// A switch that is out does not react to a click ✓.
+#[gpui_kit::test]
+fn the_switch_that_is_out_does_not_react(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Settings);
+    let before =
+        cx.update(|cx| crate::features::application_config::ApplicationSettings::auto_launch(cx));
+    draw(cx, window, |window, cx| {
+        let id = id_of(window, "开机自启动");
+        window.click(id, cx);
+    });
+    let after =
+        cx.update(|cx| crate::features::application_config::ApplicationSettings::auto_launch(cx));
+    assert_eq!(before, after, "the switch is out, so nothing changed");
+}
+
+/// Clicking a tab of the policy page switches the page ✓.
+#[gpui_kit::test]
+fn clicking_a_tab_of_the_policy_page_switches_the_page(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, app) = open(cx, Page::PolicyGroups);
+    draw(cx, window, |window, cx| {
+        let id = id_of(window, "策略组");
+        window.click(id, cx);
+    });
+    let tab = cx.update(|cx| app.read(cx).policy_groups.tab);
+    assert_eq!(tab, 1, "the second tab is the groups");
+}
+
+/// The tabs of the policy page are there ✓.
+#[gpui_kit::test]
+fn the_policy_page_has_all_of_its_tabs(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::PolicyGroups);
+    draw(cx, window, |window, _cx| {
+        for label in ["路由规则", "策略组", "出口分组", "策略视图"] {
+            assert!(
+                window.try_find_by_label(label).is_some(),
+                "the tab {label} is not there"
+            );
+        }
+    });
+}

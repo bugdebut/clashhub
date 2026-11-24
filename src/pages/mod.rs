@@ -13,6 +13,8 @@ pub mod initialization;
 mod logs;
 mod nodes;
 pub mod policy_groups;
+#[cfg(test)]
+mod render_tests;
 pub mod settings;
 mod subscriptions;
 mod tests;

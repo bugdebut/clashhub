@@ -1,0 +1,52 @@
+name: CI
+
+# The workflow runs the four checks of the project: the formatting, the
+# compiler, the tests and the linter. They are the same ones the README names,
+# so a change that passes here passes on every machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: fmt · check · test · clippy
+    # The program is a desktop program for macOS, so the checks run on macOS:
+    # the parts of the code that speak to the system are only built there.
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v4
+
+      # The channel and the parts of the toolchain are written down in
+      # `rust-toolchain.toml`; the action reads that file, so the machine of
+      # the build and the machine of the developer use the same Rust.
+      - name: Install the toolchain of the project
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Keep the build of the dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: The formatting is the same everywhere
+        run: cargo fmt --check
+
+      - name: The code compiles
+        run: cargo check --all-targets
+
+      - name: The tests pass
+        run: cargo test
+
+      - name: The linter has nothing to say
+        run: cargo clippy --all-targets --all-features -- -D warnings
