@@ -64,7 +64,12 @@ fn main() {
         if tray::install(cx) {
             cx.set_quit_mode(QuitMode::Explicit);
         }
-        tray::open_main_window(cx);
+        // The window is opened when the program starts ✓, unless it is set to
+        // start silently ✓: then the icon in the menu bar ✓ is the only way
+        // into the program ✓.
+        if !features::application_config::ApplicationSettings::silent_launch(cx) {
+            tray::open_main_window(cx);
+        }
     });
 }
 

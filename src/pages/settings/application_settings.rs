@@ -48,17 +48,16 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                     .child(theme_mode_field(cx)),
                                 field()
                                     .label("开机自启动")
-                                    .description("当前仅保存配置；系统登录项接入尚未实现。")
-                                    .child(switch_field(
+                                    .description("还没有做：开机自启要往系统的登录项里写东西，得管理员权限，所以这一版还不行。")
+                                    .child(disabled_switch_field(
                                         "auto-launch",
                                         "开机自启动",
                                         ApplicationSettings::auto_launch,
-                                        ApplicationSettings::set_auto_launch,
                                         cx,
                                     )),
                                 field()
                                     .label("静默启动")
-                                    .description("当前仅保存配置；启动时隐藏窗口尚未实现。")
+                                    .description("打开之后，程序启动时不开窗口，菜单栏图标是唯一的入口。")
                                     .child(switch_field(
                                         "silent-launch",
                                         "静默启动",
@@ -97,7 +96,7 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                 .child(subscription_interval_field(window, cx)),
                             field()
                                 .label("更新后重启内核")
-                                .description("当前仅保存配置；内核进程管理尚未实现。")
+                                .description("打开之后，订阅更新完了内核会自己重启，好让新节点生效。")
                                 .child(switch_field(
                                     "subscription-restart-core",
                                     "更新后重启内核",
@@ -666,6 +665,23 @@ fn switch_field(
         .accessibility_label(title)
         .checked(value(cx))
         .on_click(move |checked, _, cx| set_value(cx, *checked))
+}
+
+/// A switch that cannot be moved.
+///
+/// It is for the settings that are not in the program yet ✓: the switch is
+/// greyed out ✓, so nobody turns it on ✓ and waits for something that does
+/// not happen ✓.
+fn disabled_switch_field(
+    id: &'static str,
+    title: &'static str,
+    value: fn(&App) -> bool,
+    cx: &App,
+) -> Switch {
+    Switch::new(SharedString::from(format!("application-switch-{id}")))
+        .accessibility_label(title)
+        .checked(value(cx))
+        .disabled(true)
 }
 
 /// The switches of the items the panel of the menu bar icon shows.

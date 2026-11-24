@@ -285,6 +285,9 @@ impl ApplicationSettings {
         Theme::change(mode, None, cx);
     }
 
+    /// The switch of the auto-launch is greyed out ✓ (the login item is not
+    /// in the program yet ✓), so nothing writes this value ✓.
+    #[allow(dead_code)]
     pub fn set_auto_launch(cx: &mut App, value: bool) {
         Self::set_value(cx, "auto-launch", Value::from(value));
     }

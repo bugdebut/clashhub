@@ -1475,6 +1475,10 @@ impl App {
                                 // gone are left out ✓.
                                 app.tidy_policy_groups();
                                 app.regenerate_runtime(cx);
+                                // The nodes of the subscription changed ✓, so
+                                // the core is restarted ✓ when the setting says
+                                // so ✓.
+                                app.restart_core_after_subscription(cx);
                                 cx.notify();
                             })
                             .ok();
@@ -1818,6 +1822,9 @@ impl App {
                 this.update(&mut cx, |app, cx| {
                     app.refresh_subscriptions();
                     app.regenerate_runtime(cx);
+                    // The nodes changed ✓, so the core is restarted ✓ when
+                    // the setting says so ✓.
+                    app.restart_core_after_subscription(cx);
                     crate::features::logging::info(
                         "subscription",
                         &format!("定期更新完成，{} 个订阅失败", failed),
@@ -2177,6 +2184,18 @@ impl App {
         crate::features::logging::info("core", "重启内核");
         self.pending_core_start = true;
         self.stop_core(cx);
+    }
+
+    /// Restarts the core after a subscription update ✓.
+    ///
+    /// The nodes of the subscription changed ✓, so the core has to read the
+    /// configuration again ✓. The setting says whether it should ✓.
+    fn restart_core_after_subscription(&mut self, cx: &mut Context<Self>) {
+        if !ApplicationSettings::subscription_restart_core(cx) {
+            return;
+        }
+        crate::features::logging::info("core", "订阅更新了，重启内核");
+        self.restart_core(cx);
     }
 
     /// Reads the CleanIP report of the address the machine goes out by.
