@@ -177,6 +177,54 @@ fn rule_sets(document: &Value) -> Result<std::collections::HashMap<String, RuleS
     Ok(sets)
 }
 
+/// The default policy as a configuration of the policy management.
+///
+/// The configuration is what the policy management can apply ✓: the policy
+/// groups ✓, the routing rules ✓ and the rule sets the rules point at ✓.
+///
+/// The exit groups are not part of it ✓: the default policy has none ✓, and
+/// the exit groups of the machine ✓ are the user's own ✓.
+pub fn preset(
+    geo: crate::features::policy_presets::GeoSettings,
+) -> Result<crate::features::policy_presets::PolicyConfig, String> {
+    use crate::features::policy_presets::{MemberFile, PolicyConfig, PolicyGroupFile};
+
+    let groups = groups()?;
+    let rules = rules(&groups)?;
+    let policy_groups = groups
+        .iter()
+        .map(|group| PolicyGroupFile {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            kind: group.kind,
+            params: group.params.clone(),
+            enabled: group.enabled,
+            position: group.position,
+            members: group
+                .members
+                .iter()
+                .map(|member| MemberFile {
+                    source: match member {
+                        PolicyMember::Group { .. } => "group".to_string(),
+                        PolicyMember::Node { .. } => "node".to_string(),
+                    },
+                    reference: member.reference().to_string(),
+                    name: None,
+                })
+                .collect(),
+            icon: group.icon.clone(),
+        })
+        .collect();
+    Ok(PolicyConfig {
+        version: crate::features::policy_presets::FILE_VERSION,
+        name: crate::features::policy_presets::store::BUILTIN_NAME.to_string(),
+        geo,
+        exit_groups: Vec::new(),
+        policy_groups,
+        rules,
+    })
+}
+
 /// Writes the default groups and rules into the database.
 ///
 /// It only does so when the database holds nothing yet: a database with
@@ -334,6 +382,32 @@ mod tests {
             crate::features::core_check::check_with_core(&executable, &data_dir, &runtime.value);
         assert!(result.is_ok(), "{:?}", result.err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_default_policy_is_a_configuration_of_the_policy_management() {
+        let config = preset(crate::features::policy_presets::GeoSettings::default()).unwrap();
+        // The policy groups of the file ✓.
+        assert_eq!(config.policy_groups.len(), 10);
+        assert!(config
+            .policy_groups
+            .iter()
+            .any(|group| group.name == "国外AI"));
+        // The rules of the file ✓, with the rule sets they point at ✓.
+        assert_eq!(config.rules.len(), 38);
+        let rule = config
+            .rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::RuleSet)
+            .expect("there is a rule set");
+        let set = rule.rule_set.as_ref().expect("the rule set is there");
+        assert_eq!(
+            set.url,
+            "https://ruleset.skk.moe/Clash/non_ip/stream_hk.txt"
+        );
+        assert_eq!(set.behavior, RuleSetBehavior::Classical);
+        // The exit groups are the user's own ✓.
+        assert!(config.exit_groups.is_empty());
     }
 
     #[test]

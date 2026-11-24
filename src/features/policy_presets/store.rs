@@ -15,6 +15,12 @@ pub fn presets_dir() -> Result<PathBuf, String> {
     Ok(directory.join("policies"))
 }
 
+/// The name of the configuration that comes with the program.
+///
+/// It is not a file ✓: it is the default policy of the program ✓, so it can be
+/// applied to a machine that already has groups and rules of its own ✓.
+pub const BUILTIN_NAME: &str = "默认策略";
+
 /// A saved configuration.
 #[derive(Clone, Debug)]
 pub struct Preset {
@@ -26,6 +32,27 @@ pub struct Preset {
     pub counts: (usize, usize, usize),
     /// The geo settings it was written with.
     pub geo: super::GeoSettings,
+    /// Whether the configuration comes with the program ✓.
+    ///
+    /// It has no file ✓, so it cannot be deleted ✓ nor exported as it is ✓.
+    pub built_in: bool,
+}
+
+impl Preset {
+    /// The configuration that comes with the program.
+    ///
+    /// The default policy of the program ✓: the policy groups and the routing
+    /// rules of `src/config/default_policy.yaml` ✓.
+    pub fn built_in(geo: super::GeoSettings) -> Result<Self, String> {
+        let config = crate::features::default_policy::preset(geo)?;
+        Ok(Self {
+            counts: config.counts(),
+            geo: config.geo,
+            name: BUILTIN_NAME.to_string(),
+            path: PathBuf::new(),
+            built_in: true,
+        })
+    }
 }
 
 /// Lists the saved configurations.
@@ -55,6 +82,7 @@ pub fn list(directory: &Path) -> Vec<Preset> {
                 geo: config.geo,
                 name,
                 path,
+                built_in: false,
             })
         })
         .collect();
@@ -119,6 +147,19 @@ mod tests {
         assert_eq!(sanitize("我的配置"), "我的配置");
         assert_eq!(sanitize("a/b"), "a-b");
         assert_eq!(sanitize("  "), "未命名");
+    }
+
+    #[test]
+    fn the_built_in_configuration_is_the_default_policy() {
+        let preset =
+            Preset::built_in(crate::features::policy_presets::GeoSettings::default()).unwrap();
+        assert!(preset.built_in);
+        assert_eq!(preset.name, BUILTIN_NAME);
+        // The policy groups and the rules of the default policy ✓.
+        assert_eq!(preset.counts.1, 10, "the policy groups");
+        assert_eq!(preset.counts.0, 38, "the rules");
+        // It has no file ✓.
+        assert!(preset.path.as_os_str().is_empty());
     }
 
     #[test]

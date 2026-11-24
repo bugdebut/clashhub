@@ -540,10 +540,23 @@ fn preset_list(
                         .min_w_0()
                         .child(
                             div()
-                                .text_sm()
-                                .font_semibold()
-                                .truncate()
-                                .child(preset.name.clone()),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .truncate()
+                                        .child(preset.name.clone()),
+                                )
+                                // The configuration that comes with the program
+                                // ✓ is marked ✓, so it is told apart from the
+                                // saved ones ✓.
+                                .when(preset.built_in, |this| {
+                                    this.child(soft_tag(cx.theme().muted_foreground).child("内置"))
+                                }),
                         )
                         .child(
                             div()
@@ -580,8 +593,13 @@ fn preset_list(
                                     }
                                 }),
                         )
-                        .child(
-                            Button::new(SharedString::from(format!("policy-preset-delete-{name}")))
+                        // The built-in configuration ✓ has no file ✓, so it
+                        // cannot be deleted ✓.
+                        .when(!preset.built_in, |this| {
+                            this.child(
+                                Button::new(SharedString::from(format!(
+                                    "policy-preset-delete-{name}"
+                                )))
                                 .ghost()
                                 .small()
                                 .label("删除")
@@ -595,7 +613,8 @@ fn preset_list(
                                         }
                                     }
                                 }),
-                        ),
+                            )
+                        }),
                 ),
         );
     }

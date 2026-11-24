@@ -2301,7 +2301,7 @@ impl App {
             self.load_node_groups(cx);
             self.load_policy_groups();
             self.load_routing_rules();
-            self.load_policy_presets();
+            self.load_policy_presets(cx);
             // The core says which member every group has picked, so the page
             // can show the delay of the node a group is really using.
             self.refresh_policy_selections(cx);
@@ -3156,11 +3156,22 @@ impl App {
     }
 
     /// Reads the saved configurations from the folder.
-    pub fn load_policy_presets(&mut self) {
+    ///
+    /// The configuration that comes with the program ✓ is the first one ✓:
+    /// it is the default policy ✓, so a machine that already has groups and
+    /// rules of its own ✓ can take it ✓.
+    pub fn load_policy_presets(&mut self, cx: &mut Context<Self>) {
+        let geo = Self::geo_settings(cx.global::<MihomoSettings>());
+        let built_in = policy_presets::store::Preset::built_in(geo).ok();
         let Ok(directory) = policy_presets::store::presets_dir() else {
+            self.policy_presets.presets = built_in.into_iter().collect();
             return;
         };
-        self.policy_presets.presets = policy_presets::store::list(&directory);
+        let mut presets = policy_presets::store::list(&directory);
+        if let Some(built_in) = built_in {
+            presets.insert(0, built_in);
+        }
+        self.policy_presets.presets = presets;
     }
 
     /// Writes the current configuration to a file, so it can be shared.
@@ -3181,7 +3192,7 @@ impl App {
             self.policy_presets.error = Some(error);
         } else {
             self.policy_presets.notice = Some(format!("已导出到 {}", path.display()));
-            self.load_policy_presets();
+            self.load_policy_presets(cx);
         }
         cx.notify();
     }
@@ -3193,23 +3204,37 @@ impl App {
     pub fn export_policy_preset(&mut self, name: String, path: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
-        let source = self
+        let preset = self
             .policy_presets
             .presets
             .iter()
             .find(|preset| preset.name == name)
-            .map(|preset| preset.path.clone());
-        let Some(source) = source else {
+            .cloned();
+        let Some(preset) = preset else {
             self.policy_presets.error = Some(format!("没有找到「{name}」"));
             cx.notify();
             return;
         };
-        let text = match policy_presets::store::read(&source) {
-            Ok(text) => text,
-            Err(error) => {
-                self.policy_presets.error = Some(error);
-                cx.notify();
-                return;
+        let text = if preset.built_in {
+            // The configuration that comes with the program ✓ has no file ✓,
+            // so it is written out from the default policy ✓.
+            let geo = Self::geo_settings(cx.global::<MihomoSettings>());
+            match default_policy::preset(geo).and_then(|config| config.to_yaml()) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            match policy_presets::store::read(&preset.path) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
             }
         };
         let path = std::path::PathBuf::from(path);
@@ -3252,7 +3277,7 @@ impl App {
         let current = Self::geo_settings(cx.global::<MihomoSettings>());
         let differences = config.geo.differences(&current);
         if differences.is_empty() {
-            self.keep_policy_config(name, &config);
+            self.keep_policy_config(name, &config, cx);
         } else {
             // The difference is shown with the diff component, so the user can
             // see what the file would change.
@@ -3321,7 +3346,7 @@ impl App {
         }
         // The runtime configuration carries the geo settings.
         self.regenerate_runtime(cx);
-        self.keep_policy_config(pending.name, &pending.config);
+        self.keep_policy_config(pending.name, &pending.config, cx);
         cx.notify();
     }
 
@@ -3332,7 +3357,12 @@ impl App {
     }
 
     /// Keeps a configuration in the policy management.
-    fn keep_policy_config(&mut self, name: String, config: &policy_presets::PolicyConfig) {
+    fn keep_policy_config(
+        &mut self,
+        name: String,
+        config: &policy_presets::PolicyConfig,
+        cx: &mut Context<Self>,
+    ) {
         let directory = match policy_presets::store::presets_dir() {
             Ok(directory) => directory,
             Err(error) => {
@@ -3354,15 +3384,20 @@ impl App {
         }
         self.policy_presets.error = None;
         self.policy_presets.notice = Some(format!("「{name}」已存入策略管理，还没有生效"));
-        self.load_policy_presets();
+        self.load_policy_presets(cx);
     }
 
     /// Saves the current configuration into the policy management.
     pub fn save_current_policy_config(&mut self, name: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
+        if name.trim() == policy_presets::store::BUILTIN_NAME {
+            self.policy_presets.error = Some("这个名字是内置的配置，换一个".to_string());
+            cx.notify();
+            return;
+        }
         let config = self.current_policy_config(&name, cx.global::<MihomoSettings>());
-        self.keep_policy_config(name, &config);
+        self.keep_policy_config(name, &config, cx);
         cx.notify();
     }
 
@@ -3370,6 +3405,17 @@ impl App {
     pub fn delete_policy_preset(&mut self, name: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
+        if self
+            .policy_presets
+            .presets
+            .iter()
+            .any(|preset| preset.name == name && preset.built_in)
+        {
+            // The configuration that comes with the program ✓ is not a file ✓.
+            self.policy_presets.error = Some("内置的配置不能删除".to_string());
+            cx.notify();
+            return;
+        }
         let path = self
             .policy_presets
             .presets
@@ -3386,7 +3432,7 @@ impl App {
             self.policy_presets.error = Some(error);
         } else {
             self.policy_presets.notice = Some(format!("已删除「{name}」"));
-            self.load_policy_presets();
+            self.load_policy_presets(cx);
         }
         cx.notify();
     }
@@ -3399,24 +3445,45 @@ impl App {
     pub fn apply_policy_preset(&mut self, name: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
-        let Ok(directory) = policy_presets::store::presets_dir() else {
+        let Some(preset) = self
+            .policy_presets
+            .presets
+            .iter()
+            .find(|preset| preset.name == name)
+            .cloned()
+        else {
+            self.policy_presets.error = Some(format!("没有找到「{name}」"));
+            cx.notify();
             return;
         };
-        let path = policy_presets::store::path_of(&directory, &name);
-        let text = match policy_presets::store::read(&path) {
-            Ok(text) => text,
-            Err(error) => {
-                self.policy_presets.error = Some(error);
-                cx.notify();
-                return;
+        let config = if preset.built_in {
+            // The configuration that comes with the program ✓: the default
+            // policy ✓.
+            let geo = Self::geo_settings(cx.global::<MihomoSettings>());
+            match default_policy::preset(geo) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
             }
-        };
-        let config = match policy_presets::PolicyConfig::from_yaml(&text) {
-            Ok(config) => config,
-            Err(error) => {
-                self.policy_presets.error = Some(format!("配置文件无法解析：{error}"));
-                cx.notify();
-                return;
+        } else {
+            let text = match policy_presets::store::read(&preset.path) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            };
+            match policy_presets::PolicyConfig::from_yaml(&text) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.policy_presets.error = Some(format!("配置文件无法解析：{error}"));
+                    cx.notify();
+                    return;
+                }
             }
         };
         // The node members point at the nodes of this machine.
