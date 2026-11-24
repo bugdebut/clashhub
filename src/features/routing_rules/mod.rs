@@ -579,7 +579,10 @@ pub struct RoutingRule {
     /// The settings of the rule set the rule points at.
     ///
     /// Only the rules of the kind 规则集 have one.
-    #[serde(default)]
+    ///
+    /// The setting is left out when there is none ✓, so a file of a
+    /// configuration ✓ does not carry an empty field for every rule ✓.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_set: Option<RuleSet>,
     /// The order the user arranged the rules in. The top rule is tried first.
     #[serde(default)]

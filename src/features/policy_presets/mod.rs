@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::features::node_groups::{GroupKind, GroupParams, NodeGroup};
 use crate::features::policy_groups::{PolicyGroup, PolicyMember};
-use crate::features::routing_rules::RoutingRule;
+use crate::features::routing_rules::{RoutingRule, RuleSet};
 use crate::features::subscription_manager::nodes::NodeEntry;
 
 /// The version of the file format.
@@ -36,6 +36,15 @@ pub struct GeoSettings {
     /// Whether the core reads the geo files as databases or as text.
     #[serde(rename = "geodata-mode", default)]
     pub geodata_mode: bool,
+    /// The loader the core reads the geo files with.
+    #[serde(rename = "geodata-loader", default)]
+    pub geodata_loader: String,
+    /// Whether the core updates the geo files by itself.
+    #[serde(rename = "geo-auto-update", default)]
+    pub geo_auto_update: bool,
+    /// How often the core updates the geo files, in hours.
+    #[serde(rename = "geo-update-interval", default)]
+    pub geo_update_interval: u64,
     /// Where the geo files are downloaded from, by the name of the file.
     #[serde(rename = "geox-url", default)]
     pub geox_url: BTreeMap<String, String>,
@@ -51,9 +60,33 @@ impl GeoSettings {
         if self.geodata_mode != current.geodata_mode {
             differences.push(GeoDifference {
                 path: "geodata-mode".to_string(),
-                label: "geodata-mode".to_string(),
+                label: "GEOIP 用 dat".to_string(),
                 current: current.geodata_mode.to_string(),
                 incoming: self.geodata_mode.to_string(),
+            });
+        }
+        if self.geodata_loader != current.geodata_loader {
+            differences.push(GeoDifference {
+                path: "geodata-loader".to_string(),
+                label: "GEO 文件加载模式".to_string(),
+                current: text_of(&current.geodata_loader),
+                incoming: text_of(&self.geodata_loader),
+            });
+        }
+        if self.geo_auto_update != current.geo_auto_update {
+            differences.push(GeoDifference {
+                path: "geo-auto-update".to_string(),
+                label: "自动更新 GEO".to_string(),
+                current: current.geo_auto_update.to_string(),
+                incoming: self.geo_auto_update.to_string(),
+            });
+        }
+        if self.geo_update_interval != current.geo_update_interval {
+            differences.push(GeoDifference {
+                path: "geo-update-interval".to_string(),
+                label: "GEO 更新间隔".to_string(),
+                current: current.geo_update_interval.to_string(),
+                incoming: self.geo_update_interval.to_string(),
             });
         }
         let mut names: Vec<&String> = self
@@ -82,11 +115,41 @@ impl GeoSettings {
     /// The settings as the text the diff shows.
     pub fn to_yaml(&self) -> String {
         let mut text = format!("geodata-mode: {}\n", self.geodata_mode);
+        text.push_str(&format!("geodata-loader: \"{}\"\n", self.geodata_loader));
+        text.push_str(&format!("geo-auto-update: {}\n", self.geo_auto_update));
+        text.push_str(&format!(
+            "geo-update-interval: {}\n",
+            self.geo_update_interval
+        ));
         text.push_str("geox-url:\n");
         for (name, url) in &self.geox_url {
             text.push_str(&format!("  {name}: \"{url}\"\n"));
         }
         text
+    }
+}
+
+/// The rule sets the rules point at, by their name.
+///
+/// The name of a rule set is the content of the rule that points at it ✓, so
+/// two rules with the same content point at the same set ✓.
+pub fn rule_providers_of(rules: &[RoutingRule]) -> BTreeMap<String, RuleSet> {
+    let mut providers = BTreeMap::new();
+    for rule in rules {
+        let Some(set) = rule.rule_set.as_ref() else {
+            continue;
+        };
+        providers.insert(rule.value.trim().to_string(), set.clone());
+    }
+    providers
+}
+
+/// The text of a setting that is a text ✓.
+fn text_of(value: &str) -> String {
+    if value.trim().is_empty() {
+        "没有".to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -181,6 +244,12 @@ pub struct PolicyConfig {
     /// The policy groups.
     #[serde(rename = "policy-groups", default)]
     pub policy_groups: Vec<PolicyGroupFile>,
+    /// The rule sets the rules point at, by their name.
+    ///
+    /// The name of a rule set is the content of the rule that points at it ✓,
+    /// so the rules and this section say the same thing ✓.
+    #[serde(rename = "rule-providers", default)]
+    pub rule_providers: BTreeMap<String, RuleSet>,
     /// The routing rules.
     #[serde(default)]
     pub rules: Vec<RoutingRule>,
@@ -224,23 +293,51 @@ impl PolicyConfig {
                 .iter()
                 .map(|group| PolicyGroupFile::capture(group, node_names))
                 .collect(),
+            rule_providers: rule_providers_of(rules),
             rules: rules.to_vec(),
         }
     }
 
     /// The configuration as it is written to a file.
+    ///
+    /// The rule sets go into the section of their own ✓, so the rules point
+    /// at them by their name ✓ and the settings of a set are written once ✓.
     pub fn to_yaml(&self) -> Result<String, String> {
-        serde_yaml::to_string(self).map_err(|error| error.to_string())
+        let mut file = self.clone();
+        // The rule sets of the rules ✓ are the ones of the section ✓, so the
+        // settings of a set are written once ✓.
+        for (name, set) in rule_providers_of(&self.rules) {
+            file.rule_providers.insert(name, set);
+        }
+        file.rules = self
+            .rules
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule.rule_set = None;
+                rule
+            })
+            .collect();
+        serde_yaml::to_string(&file).map_err(|error| error.to_string())
     }
 
     /// Reads a configuration from a file.
+    ///
+    /// A file that keeps the rule sets in the section of their own ✓ gives
+    /// the rules their settings from there ✓. A file that keeps them in the
+    /// rules ✓ is read as it is ✓.
     pub fn from_yaml(text: &str) -> Result<Self, String> {
-        let config: Self = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
+        let mut config: Self = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
         if config.version > FILE_VERSION {
             return Err(format!(
                 "配置文件的版本是 {}，这个版本的程序只认到 {}",
                 config.version, FILE_VERSION
             ));
+        }
+        for rule in &mut config.rules {
+            if rule.rule_set.is_none() {
+                rule.rule_set = config.rule_providers.get(rule.value.trim()).cloned();
+            }
         }
         Ok(config)
     }
@@ -557,6 +654,9 @@ mod tests {
         );
         GeoSettings {
             geodata_mode: false,
+            geodata_loader: "memconservative".to_string(),
+            geo_auto_update: false,
+            geo_update_interval: 24,
             geox_url,
         }
     }
@@ -648,8 +748,113 @@ mod tests {
     fn the_geo_settings_read_as_the_text_the_diff_shows() {
         let text = geo().to_yaml();
         assert!(text.contains("geodata-mode: false"), "{text}");
+        assert!(text.contains("geodata-loader:"), "{text}");
+        assert!(text.contains("geo-auto-update:"), "{text}");
+        assert!(text.contains("geo-update-interval:"), "{text}");
         assert!(text.contains("geosite:"), "{text}");
         assert!(text.contains("https://example.com/geosite.dat"), "{text}");
+    }
+
+    #[test]
+    fn every_geo_setting_says_how_it_differs() {
+        let current = geo();
+        let mut other = current.clone();
+        other.geodata_loader = "standard".to_string();
+        other.geo_auto_update = true;
+        other.geo_update_interval = 48;
+        let paths: Vec<String> = other
+            .differences(&current)
+            .into_iter()
+            .map(|difference| difference.path)
+            .collect();
+        assert!(paths.contains(&"geodata-loader".to_string()), "{paths:?}");
+        assert!(paths.contains(&"geo-auto-update".to_string()), "{paths:?}");
+        assert!(
+            paths.contains(&"geo-update-interval".to_string()),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    fn the_file_carries_the_rule_sets_in_a_section_of_their_own() {
+        let mut config = config();
+        config.rules[0].kind = RuleKind::RuleSet;
+        config.rules[0].value = "hk-media".to_string();
+        config.rules[0].rule_set = Some(crate::features::routing_rules::RuleSet {
+            kind: crate::features::routing_rules::RuleSetKind::Http,
+            url: "https://example.com/hk.txt".to_string(),
+            behavior: crate::features::routing_rules::RuleSetBehavior::Classical,
+            format: crate::features::routing_rules::RuleSetFormat::Text,
+            interval: 86400,
+            path: "./ruleset/hk.txt".to_string(),
+            payload: String::new(),
+        });
+        let text = config.to_yaml().unwrap();
+        // The section of the rule sets ✓.
+        assert!(text.contains("rule-providers:"), "{text}");
+        assert!(text.contains("hk-media:"), "{text}");
+        assert!(text.contains("https://example.com/hk.txt"), "{text}");
+        // The rule points at the set by its name ✓.
+        assert!(text.contains("value: hk-media"), "{text}");
+        // The settings are not written twice ✓.
+        assert_eq!(
+            text.matches("https://example.com/hk.txt").count(),
+            1,
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_rule_takes_its_rule_set_from_the_section_of_the_file() {
+        let mut config = config();
+        config.rules[0].kind = RuleKind::RuleSet;
+        config.rules[0].value = "hk-media".to_string();
+        config.rules[0].rule_set = Some(crate::features::routing_rules::RuleSet {
+            kind: crate::features::routing_rules::RuleSetKind::Http,
+            url: "https://example.com/hk.txt".to_string(),
+            behavior: crate::features::routing_rules::RuleSetBehavior::Classical,
+            format: crate::features::routing_rules::RuleSetFormat::Text,
+            interval: 86400,
+            path: "./ruleset/hk.txt".to_string(),
+            payload: String::new(),
+        });
+        let text = config.to_yaml().unwrap();
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        let set = restored.rules[0]
+            .rule_set
+            .as_ref()
+            .expect("the rule set is there");
+        assert_eq!(set.url, "https://example.com/hk.txt");
+        assert_eq!(set.interval, 86400);
+        assert_eq!(restored.rules, config.rules);
+    }
+
+    #[test]
+    fn a_file_that_keeps_the_rule_set_in_the_rule_is_read_as_it_is() {
+        // A file of an older build ✓: the settings of the set are in the
+        // rule ✓.
+        let text = r#"
+version: 1
+name: 旧文件
+rules:
+- id: r1
+  kind: rule-set
+  value: hk-media
+  target: p1
+  rule_set:
+    kind: http
+    url: https://example.com/hk.txt
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./ruleset/hk.txt
+"#;
+        let config = PolicyConfig::from_yaml(text).unwrap();
+        let set = config.rules[0]
+            .rule_set
+            .as_ref()
+            .expect("the rule set is there");
+        assert_eq!(set.url, "https://example.com/hk.txt");
     }
 
     #[test]

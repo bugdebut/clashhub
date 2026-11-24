@@ -3305,6 +3305,9 @@ impl App {
         }
         policy_presets::GeoSettings {
             geodata_mode: settings.bool_at("geodata-mode"),
+            geodata_loader: settings.text_at("geodata-loader"),
+            geo_auto_update: settings.bool_at("geo-auto-update"),
+            geo_update_interval: settings.number_at("geo-update-interval") as u64,
             geox_url,
         }
     }
@@ -3513,10 +3516,18 @@ impl App {
             if choice != policy_presets::MergeChoice::Incoming {
                 continue;
             }
-            if difference.path == "geodata-mode" {
-                MihomoSettings::set_bool(cx, &difference.path, difference.incoming == "true");
-            } else {
-                MihomoSettings::set_text(cx, &difference.path, difference.incoming.clone());
+            match difference.path.as_str() {
+                "geodata-mode" | "geo-auto-update" => {
+                    MihomoSettings::set_bool(cx, &difference.path, difference.incoming == "true");
+                }
+                "geo-update-interval" => {
+                    if let Ok(hours) = difference.incoming.trim().parse::<f64>() {
+                        MihomoSettings::set_number(cx, &difference.path, hours);
+                    }
+                }
+                _ => {
+                    MihomoSettings::set_text(cx, &difference.path, difference.incoming.clone());
+                }
             }
         }
         // The runtime configuration carries the geo settings.

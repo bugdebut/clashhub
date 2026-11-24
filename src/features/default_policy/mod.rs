@@ -221,6 +221,8 @@ pub fn preset(
         geo,
         exit_groups: Vec::new(),
         policy_groups,
+        // The rule sets the rules point at ✓, in the section of their own ✓.
+        rule_providers: crate::features::policy_presets::rule_providers_of(&rules),
         rules,
     })
 }

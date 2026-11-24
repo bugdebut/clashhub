@@ -278,7 +278,7 @@ pub fn open_export_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(
-                                "导出的是明文 YAML，里面有路由规则、策略组、出口分组和 geo 设置。",
+                                "导出的是明文 YAML，里面有路由规则、规则集、策略组、出口分组和 geo 设置（geo 文件的下载路径也在里面）。",
                             ),
                     )
                     .children(notice.map(|notice| {

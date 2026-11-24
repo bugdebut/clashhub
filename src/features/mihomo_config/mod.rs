@@ -219,6 +219,11 @@ impl MihomoSettings {
         self.value(path).as_bool().unwrap_or_default()
     }
 
+    /// The number of a setting, by its path.
+    pub fn number_at(&self, path: &str) -> f64 {
+        self.value(path).as_f64().unwrap_or_default()
+    }
+
     pub fn set_bool(cx: &mut App, path: &str, value: bool) {
         Self::set_value(cx, path, Value::from(value), false);
     }
