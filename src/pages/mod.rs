@@ -13,10 +13,8 @@ pub mod initialization;
 mod logs;
 mod nodes;
 pub mod policy_groups;
-pub mod projects;
 pub mod settings;
 mod subscriptions;
-pub mod tasks;
 mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,10 +32,6 @@ pub enum Page {
     Core,
     Mihomo,
     About,
-    #[allow(dead_code)]
-    Projects,
-    #[allow(dead_code)]
-    Tasks,
 }
 
 impl Page {
@@ -55,8 +49,6 @@ impl Page {
             Self::Core => "page.core",
             Self::Mihomo => "page.mihomo",
             Self::About => "page.about",
-            Self::Projects => "page.projects",
-            Self::Tasks => "page.tasks",
         }
     }
 
@@ -74,8 +66,6 @@ impl Page {
             Self::Core => "内核管理",
             Self::Mihomo => "Mihomo 配置",
             Self::About => "关于",
-            Self::Projects => "项目管理",
-            Self::Tasks => "任务中心",
         }
     }
 }
@@ -96,8 +86,6 @@ pub fn render(page: Page, app: &App, window: &mut Window, cx: &mut Context<App>)
         Page::Core => settings::core::render(app, window, cx),
         Page::Mihomo => settings::global_settings::render(window, cx),
         Page::About => about::render(cx),
-        Page::Projects => projects::render(cx),
-        Page::Tasks => tasks::render(cx),
     }
 }
 

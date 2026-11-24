@@ -139,7 +139,7 @@ Before a node group, a policy group or a routing rule is saved, the application 
 
 The core's RESTful interface is reached over a local socket: `mihomo.sock` in the application data directory on macOS and Linux, a named pipe on Windows. The application writes the path into `runtime.yaml` itself, so no network port has to be opened for the interface and the Mihomo settings page does not offer the socket path. The HTTP address (`external-controller`) stays a user setting and is used as a fallback.
 
-On startup, overrides are recursively merged with the defaults. Runtime YAML removes null and empty values while preserving `false` and `0`; applying that configuration to a running mihomo process is not implemented yet.
+On startup, overrides are recursively merged with the defaults. Runtime YAML removes null and empty values while preserving `false` and `0`; applying that configuration to a running mihomo process is done by the 重新加载运行时配置 button on the Core management page (the file is read back, so the change is kept for the next time the runtime configuration is written).
 
 ## Multi-page architecture
 

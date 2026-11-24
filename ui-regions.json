@@ -68,24 +68,6 @@
       "source": "src/pages/initialization.rs"
     },
     {
-      "id": "page.projects",
-      "name": "项目管理页",
-      "aliases": [
-        "项目列表",
-        "项目页面"
-      ],
-      "source": "src/pages/projects.rs"
-    },
-    {
-      "id": "page.tasks",
-      "name": "任务中心页",
-      "aliases": [
-        "任务列表",
-        "Agent任务"
-      ],
-      "source": "src/pages/tasks.rs"
-    },
-    {
       "id": "page.subscriptions",
       "name": "订阅",
       "aliases": [
