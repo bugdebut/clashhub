@@ -8,7 +8,6 @@ mod about;
 pub mod components;
 mod connections;
 pub mod dashboard;
-mod empty;
 pub mod initialization;
 mod logs;
 mod nodes;
@@ -87,7 +86,7 @@ pub fn render(page: Page, app: &App, window: &mut Window, cx: &mut Context<App>)
         Page::Settings => settings::render(app, window, cx),
         Page::Core => settings::core::render(app, window, cx),
         Page::Mihomo => settings::global_settings::render(window, cx),
-        Page::About => about::render(cx),
+        Page::About => about::render(app, cx),
     }
 }
 

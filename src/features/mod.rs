@@ -1,5 +1,6 @@
 //! Reusable business capabilities used by pages.
 
+pub mod app_update;
 pub mod application_config;
 pub mod cleanip;
 pub mod color_schemes;

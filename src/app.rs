@@ -11,6 +11,7 @@ use std::{
 use gpui_kit::*;
 
 use crate::{
+    features::app_update,
     features::application_config::ApplicationSettings,
     features::core_check,
     features::core_logs,
@@ -331,6 +332,8 @@ pub struct App {
     /// The CleanIP report of the address the machine goes out by.
     /// The state of the log page.
     pub logs: LogsState,
+    /// The state of the check for a new version of the program ✓.
+    pub app_update: app_update::UpdateState,
     /// The state of the tests page.
     pub tests: TestsState,
     /// The theme that is shown while the pointer is over a theme in the picker.
@@ -353,6 +356,8 @@ pub struct App {
     _subscription_round_task: Option<Task<()>>,
     /// The task that writes the runtime configuration.
     _runtime_task: Option<Task<()>>,
+    /// The task that looks for a new version of the program ✓.
+    _app_update_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     _latency_task: Option<Task<()>>,
@@ -509,6 +514,7 @@ impl App {
                 ..LogsState::default()
             },
             tests: TestsState::default(),
+            app_update: app_update::UpdateState::default(),
             theme_preview: None,
             core_run,
             pending_core_start: false,
@@ -520,6 +526,7 @@ impl App {
             _system_proxy_task: None,
             _subscription_round_task: None,
             _runtime_task: None,
+            _app_update_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _latency_task: None,
@@ -1673,6 +1680,61 @@ impl App {
         crate::features::logging::error("core", &message);
         self.settings.runtime_config_error = Some(message);
         cx.notify();
+    }
+
+    /// Looks for a new version of the program ✓.
+    ///
+    /// The releases of the repository the configuration names ✓ are read from
+    /// GitHub ✓. The work happens on a thread of its own ✓, so the interface
+    /// does not wait for the network ✓.
+    ///
+    /// A network that does not answer ✓ is not a failure ✓: the page says
+    /// that nothing was found ✓.
+    pub fn check_app_update(&mut self, cx: &mut Context<Self>) {
+        let repository = ApplicationSettings::update_repository(cx);
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        self.app_update.checking = true;
+        self.app_update.message = None;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<String, String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(app_update::fetch_latest_tag(&repository));
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let result = loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                };
+                this.update(&mut cx, |app, cx| {
+                    app.app_update.checking = false;
+                    app.app_update.available = None;
+                    app.app_update.message = Some(match result {
+                        Ok(tag) if core_manager::is_newer_version(&tag, &current) => {
+                            app.app_update.available = Some(tag.clone());
+                            format!("有新版本：{tag}")
+                        }
+                        Ok(_) => format!("已经是最新了（{current}）"),
+                        // The network did not answer ✓: that is not a failure
+                        // ✓, only that nothing was found ✓.
+                        Err(_) => "没查到新版本（可能没有网，或仓库里还没有发布）".to_string(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._app_update_task = Some(task);
     }
 
     /// Opens the PAC file of the system proxy in the editor of the system.

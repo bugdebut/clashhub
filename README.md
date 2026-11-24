@@ -89,6 +89,10 @@ The workflow `.github/workflows/ci.yml` runs the same four checks on macOS for e
 
 The tests of the pages live in `src/pages/render_tests.rs`: they draw the program in a window without a screen (the GPUI Kit test support, a development dependency with the `test-support` feature) and simulate the clicks, so the tests say what the user sees and what the user can do. The state of the program is built without the machine (no core, no subscription database, no files), so a test never touches the files of the developer.
 
+## Checking for a new version of the program
+
+The About page has a 检查更新 button. It asks GitHub for the newest release of the repository the program configuration names (`update-repository` in `application.yaml`, `yanet-clash/yanet-clash` by default) and says out loud whether there is a newer version; when there is one, a button opens the page of the releases. The request runs on a thread of its own, so the interface does not wait for the network, and a network that does not answer is not an error: the page then says that nothing was found.
+
 ## Application data
 
 Mihomo and future configuration files are stored outside the repository. The core directory is:

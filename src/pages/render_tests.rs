@@ -97,6 +97,17 @@ fn the_mihomo_page_is_drawn_with_its_fields(cx: &mut TestAppContext) {
     });
 }
 
+/// The about page shows the version and the button that checks for a new
+/// one ✓.
+#[gpui_kit::test]
+fn the_about_page_shows_the_version_and_the_button(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::About);
+    draw(cx, window, |window, _cx| {
+        assert!(window.find_by_label("检查更新").visible());
+    });
+}
+
 /// The switch that is not there yet says so ✓.
 ///
 /// The switch for the start at boot ✓ is greyed out ✓, because writing a

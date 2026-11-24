@@ -70,6 +70,23 @@ impl ApplicationSettings {
         Self::bool_value(cx, "subscription-restart-core")
     }
 
+    /// The repository the releases of the program are published in ✓.
+    ///
+    /// The configuration can name another one ✓; the default of the program
+    /// is used ✓ when it does not ✓.
+    pub fn update_repository(cx: &App) -> String {
+        let repository = cx.global::<Self>().text_value_or(
+            "update-repository",
+            crate::features::app_update::DEFAULT_REPOSITORY,
+        );
+        let repository = repository.trim();
+        if repository.is_empty() {
+            crate::features::app_update::DEFAULT_REPOSITORY.to_string()
+        } else {
+            repository.to_string()
+        }
+    }
+
     pub fn core_auto_start(cx: &App) -> bool {
         Self::bool_value(cx, "core-auto-start")
     }
