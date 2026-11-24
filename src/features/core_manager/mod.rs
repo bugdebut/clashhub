@@ -121,6 +121,20 @@ pub fn runtime_config_path() -> io::Result<PathBuf> {
     Ok(app_data_dir()?.join("runtime.yaml"))
 }
 
+/// Whether the core is running now.
+///
+/// The record of the process ✓ is read ✓ and the process is asked whether it
+/// is still there ✓, so a core that has ended ✓ does not count ✓.
+pub fn core_is_running() -> bool {
+    let Ok(path) = pid_path() else {
+        return false;
+    };
+    let Some(record) = process::read_record(&path) else {
+        return false;
+    };
+    process::observed_executable(record.pid).is_some()
+}
+
 /// The local socket the core's RESTful interface listens on.
 ///
 /// A Unix domain socket keeps the interface off the network: no port is

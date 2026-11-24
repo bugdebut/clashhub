@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::{App, Global, Task};
+use gpui_kit::{App, AsyncApp, Global, Task};
 use serde_yaml::{Mapping, Value};
 
 use crate::features::config_support::{
@@ -110,6 +110,8 @@ pub struct MihomoSettings {
     storage_path: Option<PathBuf>,
     persistence_error: Option<String>,
     save_task: Option<Task<()>>,
+    /// The task that writes the runtime configuration.
+    runtime_task: Option<Task<()>>,
     save_generation: u64,
 }
 
@@ -127,6 +129,7 @@ impl MihomoSettings {
             storage_path: None,
             persistence_error: None,
             save_task: None,
+            runtime_task: None,
             save_generation: 0,
         })
     }
@@ -324,26 +327,36 @@ impl MihomoSettings {
     }
 
     fn set_value(cx: &mut App, path: &str, value: Value, debounce: bool) {
-        let should_schedule = {
+        let (should_schedule, saved) = {
             let settings = cx.global_mut::<Self>();
             settings.set(path, value);
             if debounce {
                 if settings.storage_path.is_some() {
                     settings.save_generation += 1;
-                    true
+                    (true, true)
                 } else {
-                    false
+                    (false, true)
                 }
             } else {
                 let result = settings.save_overrides();
-                settings.persistence_error = result.err();
-                false
+                let error = result.err();
+                settings.persistence_error = error.clone();
+                (false, error.is_none())
             }
         };
         if should_schedule {
             Self::schedule_save(cx);
         }
         if !debounce {
+            // The runtime configuration follows the change ✓, so the core
+            // gets the new value ✓.
+            //
+            // A change that could not be saved ✓ is not written into the
+            // runtime configuration ✓, so the file and the saved settings
+            // stay the same ✓.
+            if saved {
+                regenerate_runtime(cx);
+            }
             cx.refresh_windows();
         }
     }
@@ -441,6 +454,14 @@ const GENERATED: [&str; 6] = [
 const GENERATED_NAMESERVERS: [&str; 2] =
     ["proxy-server-nameserver", "proxy-server-nameserver-policy"];
 
+/// Writes the runtime configuration ✓.
+///
+/// The work happens on a thread of its own ✓: reading the database and
+/// writing the file are not quick ✓, and the page should not wait for them
+/// ✓.
+///
+/// The result is put back into the settings ✓ when the thread is done ✓, so
+/// a problem is still shown on the page ✓.
 fn regenerate_runtime(cx: &mut App) {
     let settings = cx.global::<MihomoSettings>();
     let Some(directory) = settings
@@ -458,24 +479,63 @@ fn regenerate_runtime(cx: &mut App) {
             cx,
         ),
     };
-    let problem = match SubscriptionStore::from_app_data() {
-        Ok(store) => match runtime_config::regenerate(
-            &custom,
-            &store,
-            &directory.join("runtime.yaml"),
-            &health_check,
-        ) {
-            // The warnings are not a failure ✓: the configuration is written ✓.
-            Ok(warnings) if !warnings.is_empty() => Some(warnings.join("；")),
-            Ok(_) => None,
-            Err(problem) => Some(problem),
-        },
-        Err(error) => Some(format!("生成运行时配置失败：{error}")),
-    };
-    if let Some(problem) = problem {
-        let settings = cx.global_mut::<MihomoSettings>();
-        settings.persistence_error = Some(append_error(settings.persistence_error.take(), problem));
-    }
+    let (tx, rx) = std::sync::mpsc::channel::<(Result<Vec<String>, String>, Option<String>)>();
+    std::thread::spawn(move || {
+        let result = match SubscriptionStore::from_app_data() {
+            Ok(store) => runtime_config::regenerate(
+                &custom,
+                &store,
+                &directory.join("runtime.yaml"),
+                &health_check,
+            ),
+            Err(error) => Err(format!("生成运行时配置失败：{error}")),
+        };
+        // The core does not watch the file ✓, so it is told ✓ — that takes
+        // a moment ✓, so it happens here ✓ and not on the thread of the
+        // interface ✓.
+        let reload = crate::features::mihomo_controller::reload_runtime_config().err();
+        let _ = tx.send((result, reload));
+    });
+    let task = cx.spawn(move |cx: &mut AsyncApp| {
+        let cx = cx.clone();
+        async move {
+            let (result, reload) = loop {
+                match rx.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                }
+            };
+            cx.update(|cx| {
+                let problem = match result {
+                    // The warnings are not a failure ✓: the configuration is
+                    // written ✓.
+                    Ok(warnings) if !warnings.is_empty() => Some(warnings.join("；")),
+                    Ok(_) => None,
+                    Err(problem) => Some(problem),
+                };
+                if let Some(problem) = problem {
+                    let settings = cx.global_mut::<MihomoSettings>();
+                    settings.persistence_error =
+                        Some(append_error(settings.persistence_error.take(), problem));
+                }
+                // The core did not take the new configuration ✓, so the
+                // reason is written into the log ✓.
+                if let Some(error) = reload {
+                    crate::features::logging::warn(
+                        "core",
+                        &format!("内核没有收下新的配置：{error}"),
+                    );
+                }
+                cx.refresh_windows();
+            });
+        }
+    });
+    cx.global_mut::<MihomoSettings>().runtime_task = Some(task);
 }
 
 fn append_error(existing: Option<String>, problem: String) -> String {

@@ -13,7 +13,6 @@ main.rs
     │   │       ├── pages/dashboard.rs
     │   │       ├── pages/initialization.rs
     │   │       ├── pages/subscriptions/mod.rs    Subscription file manager
-    │   │       ├── pages/projects.rs and pages/tasks.rs (unlisted legacy pages)
     │   │       ├── pages/settings/mod.rs            Program settings dispatcher
     │   │       ├── pages/settings/application_settings.rs Application YAML settings form
     │   │       ├── pages/settings/core.rs           Core version management

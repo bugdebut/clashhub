@@ -351,6 +351,8 @@ pub struct App {
     /// It has a slot of its own, so a manual update of one subscription does
     /// not cancel the round that is running.
     _subscription_round_task: Option<Task<()>>,
+    /// The task that writes the runtime configuration.
+    _runtime_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     _latency_task: Option<Task<()>>,
@@ -474,6 +476,7 @@ impl Default for App {
             _subscription_task: None,
             _system_proxy_task: None,
             _subscription_round_task: None,
+            _runtime_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _latency_task: None,
@@ -1254,8 +1257,16 @@ impl App {
         }
     }
 
+    /// Writes the runtime configuration ✓.
+    ///
+    /// The work happens on a thread of its own ✓: reading the database and
+    /// writing the file are not quick ✓, and the interface should not wait for
+    /// them ✓.
+    ///
+    /// When the file is written ✓, the core is told to read it again ✓, so
+    /// the change takes effect ✓.
     fn regenerate_runtime(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = &self.subscription_store else {
+        let Some(store) = self.subscription_store.clone() else {
             return;
         };
         let custom = runtime_settings(cx);
@@ -1267,15 +1278,53 @@ impl App {
             }
         };
         let health_check = provider_health_check(cx);
-        match regenerate(&custom, store, &path, &health_check) {
-            // The warnings are not a failure ✓: the configuration is written ✓
-            // and the core can start ✓.
-            Ok(warnings) if !warnings.is_empty() => {
-                self.subscriptions.page_problem = Some(warnings.join("；"));
+        let (tx, rx) = channel::<(Result<Vec<String>, String>, Option<String>)>();
+        std::thread::spawn(move || {
+            let result = regenerate(&custom, &store, &path, &health_check);
+            // The core does not watch the file ✓, so it is told ✓ — that
+            // takes a moment ✓, so it happens here ✓ and not on the thread
+            // of the interface ✓.
+            let reload = mihomo_controller::reload_runtime_config().err();
+            let _ = tx.send((result, reload));
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let (result, reload) = loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                };
+                this.update(&mut cx, |app, cx| {
+                    match result {
+                        // The warnings are not a failure ✓: the configuration
+                        // is written ✓ and the core can start ✓.
+                        Ok(warnings) if !warnings.is_empty() => {
+                            app.subscriptions.page_problem = Some(warnings.join("；"));
+                        }
+                        Ok(_) => {}
+                        Err(problem) => app.subscriptions.page_problem = Some(problem),
+                    }
+                    // The core did not take the new configuration ✓, so the
+                    // reason is written into the log ✓.
+                    if let Some(error) = reload {
+                        crate::features::logging::warn(
+                            "core",
+                            &format!("内核没有收下新的配置：{error}"),
+                        );
+                    }
+                    cx.notify();
+                })
+                .ok();
             }
-            Ok(_) => {}
-            Err(problem) => self.subscriptions.page_problem = Some(problem),
-        }
+        });
+        self._runtime_task = Some(task);
     }
 
     pub fn add_subscription(

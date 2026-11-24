@@ -610,7 +610,9 @@ fn local_request_with(url: &Url, secret: &str, method: &str, body: &str) -> Stri
             body.len()
         ));
     }
-    request.push_str(if secret.is_empty() { "\r\n" } else { "" });
+    // The headers end with an empty line ✓, so the body is read as the body
+    // ✓ and not as another header ✓.
+    request.push_str("\r\n");
     request.push_str(body);
     request.push_str("\r\n");
     request
@@ -674,6 +676,23 @@ fn request_over_local_with(
         }
     };
     parse_http_response(&response)
+}
+
+/// Tells the core to read the runtime configuration again.
+///
+/// The file the program wrote ✓ is the one the core is told to read ✓, so a
+/// change takes effect ✓.
+///
+/// A core that is not running ✓ has nothing to read ✓, so nothing is done
+/// ✓.
+pub fn reload_runtime_config() -> Result<(), String> {
+    if !crate::features::core_manager::core_is_running() {
+        return Ok(());
+    }
+    let path = crate::features::core_manager::runtime_config_path()
+        .map_err(|error| format!("找不到运行时配置：{error}"))?;
+    let controller = read_controller(&path)?;
+    reload_config(&controller, &path)
 }
 
 /// Tells the core to read its configuration again.
@@ -856,6 +875,26 @@ mod tests {
             secret: secret.to_string(),
             local: None,
         }
+    }
+
+    #[test]
+    fn the_request_ends_the_headers_before_the_body() {
+        let url = Url::parse("http://127.0.0.1:9090/configs?force=true").unwrap();
+        let request = local_request_with(&url, "the-secret", "PUT", "{\"path\":\"a.yaml\"}");
+        let (head, body) = request.split_once("\r\n\r\n").expect("the headers end");
+        assert!(head.starts_with("PUT /configs?force=true HTTP/1.1"));
+        assert!(head.contains("Authorization: Bearer the-secret"));
+        assert!(head.contains("Content-Length: 17"));
+        assert_eq!(body, "{\"path\":\"a.yaml\"}\r\n");
+    }
+
+    #[test]
+    fn the_request_without_a_secret_is_read_as_well() {
+        let url = Url::parse("http://127.0.0.1:9090/proxies").unwrap();
+        let request = local_request_with(&url, "", "GET", "");
+        let (head, body) = request.split_once("\r\n\r\n").expect("the headers end");
+        assert!(!head.contains("Authorization"));
+        assert_eq!(body, "\r\n");
     }
 
     #[test]
