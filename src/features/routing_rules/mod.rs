@@ -181,7 +181,27 @@ impl RuleSet {
         if self.kind == RuleSetKind::Inline && self.payload.trim().is_empty() {
             return Err("规则集的内容不能为空".to_string());
         }
+        if !self.path_inside_the_data_directory() {
+            return Err("规则集的路径要在内核的数据目录里（用相对路径）".to_string());
+        }
         Ok(())
+    }
+
+    /// Whether the file of the set is inside the data directory of the core.
+    ///
+    /// The core only reads the file of a set from its own directory ✓ (the one
+    /// the `-d` ✓ gives it), so the path has to be a relative one ✓ that does
+    /// not climb out ✓. An empty path ✓ is fine ✓: the core names the file
+    /// after the address ✓ and puts it there ✓.
+    pub fn path_inside_the_data_directory(&self) -> bool {
+        let path = self.path.trim();
+        if path.is_empty() {
+            return true;
+        }
+        if path.starts_with('/') || path.starts_with('~') {
+            return false;
+        }
+        !path.split('/').any(|part| part == "..")
     }
 }
 
@@ -724,6 +744,26 @@ mod tests {
         assert!(RuleKind::RuleSet.is_target_address());
         assert!(!RuleKind::Domain.is_target_address());
         assert!(!RuleKind::DstPort.is_target_address());
+    }
+
+    #[test]
+    fn the_path_of_a_rule_set_has_to_be_inside_the_data_directory() {
+        let mut set = RuleSet {
+            kind: RuleSetKind::Http,
+            url: "https://example.com/a.txt".to_string(),
+            behavior: RuleSetBehavior::Classical,
+            format: RuleSetFormat::Text,
+            interval: 86400,
+            path: String::new(),
+            payload: String::new(),
+        };
+        assert!(set.validate().is_ok(), "an empty path is fine");
+        set.path = "./ruleset/a.txt".to_string();
+        assert!(set.validate().is_ok());
+        set.path = "/tmp/a.txt".to_string();
+        assert!(set.validate().unwrap_err().contains("数据目录"));
+        set.path = "../a.txt".to_string();
+        assert!(set.validate().is_err());
     }
 
     #[test]

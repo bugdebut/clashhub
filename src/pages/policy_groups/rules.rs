@@ -555,6 +555,23 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
         let kind_select = state.read(cx).kind_select.clone();
         let kind = state.read(cx).kind;
         let value_input = state.read(cx).value.clone();
+        // The name of a rule set is the content of the rule ✓, so two rules
+        // with the same content ✓ point at the same set ✓.
+        let name_taken = {
+            let name = value_input.read(cx).value().trim().to_string();
+            let id = state.read(cx).id.clone();
+            !name.is_empty()
+                && app_entity(window, cx)
+                    .map(|app| {
+                        let app = app.read(cx);
+                        app.routing_rules.rules.iter().any(|rule| {
+                            rule.id != id
+                                && rule.kind == RuleKind::RuleSet
+                                && rule.value.trim() == name
+                        })
+                    })
+                    .unwrap_or(false)
+        };
         let no_resolve = state.read(cx).no_resolve;
         let src = state.read(cx).src;
         let target_button = target_picker(&state, cx);
@@ -599,6 +616,16 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                                     .label("匹配内容")
                                     .child(Input::new(&value_input).aria_label("匹配内容"))]),
                         )
+                            // Two rules with the same name point at the same
+                            // set ✓, so the runtime writes it once ✓.
+                            .when(kind == RuleKind::RuleSet && name_taken, |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().warning)
+                                        .child("已经有别的规则用这个名字了：它们指着同一个规则集，内核只存一份。"),
+                                )
+                            })
                     })
                     .when(kind == RuleKind::RuleSet, |this| {
                         this.child(rule_set_fields)
