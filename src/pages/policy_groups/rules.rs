@@ -12,6 +12,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::list::ListState;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{
@@ -31,6 +32,7 @@ use crate::features::routing_rules::{
     self, RoutingRule, RuleGroup, RuleKind, RuleSet, RuleSetBehavior, RuleSetFormat, RuleSetKind,
 };
 use crate::pages::components::node_card::soft_tag;
+use crate::pages::policy_groups::rule_set_names;
 use crate::pages::settings::app_entity;
 
 /// The drag payload of a rule card.
@@ -423,6 +425,9 @@ struct RuleEditorState {
     kind_select: Entity<SelectState<RuleKindDelegate>>,
     /// The content the rule matches.
     value: Entity<InputState>,
+    /// The names of the rule sets that are in use, offered under the field
+    /// that names one ✓.
+    rule_set_names: Entity<ListState<rule_set_names::RuleSetNames>>,
     /// Where the rule set of the rule comes from.
     rule_set_kind: RuleSetKind,
     /// What the entries of the rule set are.
@@ -487,7 +492,11 @@ impl RuleEditorState {
 }
 
 /// Opens the rule editor. `rule` is `None` for a new rule.
-fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<RoutingRule>) {
+pub(crate) fn open_rule_dialog(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    rule: Option<RoutingRule>,
+) {
     // A new rule has no id of its own yet, so the dialog knows it is new.
     let is_new = rule.is_none();
     let target = rule.unwrap_or_else(|| RoutingRule::new(RuleKind::DomainSuffix, String::new()));
@@ -503,6 +512,9 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
 
     // The picker offers the policy groups that exist right now.
     let targets = read_targets(window, cx);
+    // The names of the rule sets that are in use ✓ are offered under the
+    // field that names one ✓.
+    let rule_set_names = rule_set_names::read_names(window, cx);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
@@ -525,11 +537,21 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
             let interval = rule_set.interval.to_string();
             let path = rule_set.path.clone();
             let payload = rule_set.payload.clone();
+            let value = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let names = rule_set_names.clone();
+            let rule_set_names = cx.new(|cx| {
+                ListState::new(
+                    rule_set_names::RuleSetNames::new(names, value.clone()),
+                    window,
+                    cx,
+                )
+            });
             RuleEditorState {
                 id: id.clone(),
                 kind,
                 kind_select,
-                value: cx.new(|cx| InputState::new(window, cx).default_value(value)),
+                value,
+                rule_set_names,
                 rule_set_kind: rule_set.kind,
                 rule_set_behavior: rule_set.behavior,
                 rule_set_format: rule_set.format,
@@ -614,7 +636,21 @@ fn open_rule_dialog(window: &mut Window, cx: &mut gpui_kit::App, rule: Option<Ro
                                 .label_width(px(96.0))
                                 .children([field()
                                     .label("匹配内容")
-                                    .child(Input::new(&value_input).aria_label("匹配内容"))]),
+                                    .child({
+                                        // The names of the rule sets that are
+                                        // in use ✓ are offered under the field
+                                        // ✓, so the user picks one ✓ instead
+                                        // of typing the name exactly ✓.
+                                        let input =
+                                            Input::new(&value_input).aria_label("匹配内容");
+                                        if kind == RuleKind::RuleSet {
+                                            let names =
+                                                state.read(cx).rule_set_names.clone();
+                                            input.list(&names)
+                                        } else {
+                                            input
+                                        }
+                                    })]),
                         )
                             // Two rules with the same name point at the same
                             // set ✓, so the runtime writes it once ✓.

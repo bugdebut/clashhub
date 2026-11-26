@@ -18,6 +18,7 @@ pub mod groups;
 pub mod identity;
 pub mod presets;
 pub mod preview;
+pub mod rule_set_names;
 pub mod rules;
 pub mod view;
 

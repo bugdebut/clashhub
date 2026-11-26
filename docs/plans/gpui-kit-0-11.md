@@ -81,7 +81,7 @@
 
 - `cargo fmt --check` ✓
 - `cargo check --all-targets` ✓
-- `cargo test` ✓（585 个通过 ✓）
+- `cargo test` ✓（587 个通过 ✓）
 - `cargo clippy --all-targets --all-features -- -D warnings` ✓
 - `cargo tree -i gpui-kit -d` ✓：只有一份 gpui-kit ✓；`cargo tree -i gpui-component -d` ✓：只
   有一份 gpui-component ✓；`cargo tree -i tree-sitter` ✓：找不到了 ✓。

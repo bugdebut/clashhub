@@ -151,6 +151,52 @@ fn clicking_a_tab_of_the_policy_page_switches_the_page(cx: &mut TestAppContext) 
     assert_eq!(tab, 1, "the second tab is the groups");
 }
 
+/// The names of the rule sets that are in use are read from the rules ✓.
+///
+/// Two rules with the same name ✓ point at the same set ✓, so the name is
+/// only in the list once ✓.
+#[gpui_kit::test]
+fn the_names_of_the_rule_sets_come_from_the_rules(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, app) = open(cx, Page::PolicyGroups);
+    let rule = |id: &str, value: &str| crate::features::routing_rules::RoutingRule {
+        id: id.to_string(),
+        kind: crate::features::routing_rules::RuleKind::RuleSet,
+        value: value.to_string(),
+        target: crate::features::routing_rules::DIRECT.to_string(),
+        enabled: true,
+        no_resolve: false,
+        src: false,
+        rule_set: None,
+        position: 0,
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.routing_rules.rules = vec![
+                rule("r1", "hk-media"),
+                rule("r2", "hk-media"),
+                rule("r3", "tw-media"),
+            ];
+        })
+    });
+    draw(cx, window, |window, cx| {
+        let names = crate::pages::policy_groups::rule_set_names::read_names(window, cx);
+        assert_eq!(names, vec!["hk-media".to_string(), "tw-media".to_string()]);
+    });
+}
+
+/// The rule editor opens ✓.
+#[gpui_kit::test]
+fn the_rule_editor_opens(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::PolicyGroups);
+    draw(cx, window, |window, cx| {
+        crate::pages::policy_groups::rules::open_rule_dialog(window, cx, None);
+        window.render_frame(cx);
+        assert!(window.find_by_label("匹配内容").visible());
+    });
+}
+
 /// The tabs of the policy page are there ✓.
 #[gpui_kit::test]
 fn the_policy_page_has_all_of_its_tabs(cx: &mut TestAppContext) {
