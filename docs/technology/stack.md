@@ -16,8 +16,8 @@
 |---|---|---|---|---|---|
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
-| GPUI Kit | 已采用 | `0.10.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
-| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.10.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
+| GPUI Kit | 已采用 | `0.11.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
+| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.11.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
 | rustls 与 rustls-native-certs | 已采用（直接依赖，与 reqwest 共用同一实例） | `rustls 0.23`（ring 提供者，默认特性关闭）、`rustls-native-certs 0.8`；版本随 reqwest 的 rustls-tls 特性走 | 自己量线路的往返时间：连上代理、和站点做完 TLS 握手（ADR 0032） | 仅 `src/features/handshake/`；其余模块不得直接用 rustls | https://docs.rs/rustls/、https://docs.rs/rustls-native-certs/ |
@@ -27,8 +27,8 @@
 | rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
 | base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置与国旗的 data URI | `src/features/subscription_manager/`、`src/features/flags/` | https://docs.rs/base64/ |
 | rs-grid-icons | 已采用 | `0.1`；精确版本见 lockfile，升级前复核上游来源 | 内嵌 254 面国旗的 SVG（源自 lipis/flag-icons v7.5.0，MIT）；emoji 的国旗在有的系统上画不出来（macOS 没有台湾的旗帜） | 仅 `src/features/flags/`；其余模块不得直接引用 | https://docs.rs/rs-grid-icons/、https://github.com/lipis/flag-icons |
-| gpui-component | 已采用（直接依赖，与 GPUI Kit 同版本） | `0.10.0`，启用 `tree-sitter-yaml`；与 `gpui-kit` 解析为同一实例 | 代码编辑器（运行时配置查看器）的 YAML 语法高亮与折叠 | 仅 `src/pages/settings/core.rs` 等使用编辑器的页面；其余 UI 仍经 `gpui_kit` 重导出 | https://docs.rs/gpui-component/ |
-| tree-sitter 与 tree-sitter-yaml | 已采用（经 gpui-component 特性引入） | `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`（gpui-component 的 tree-sitter 特性依赖）；以 lockfile 为准 | 增量语法解析，驱动 YAML 高亮与折叠区间 | 仅经 gpui-component 间接使用，项目代码不直接调用 tree-sitter API | https://tree-sitter.github.io/tree-sitter/ |
+| gpui-component | 已采用（经 GPUI Kit 重导出，不再直接依赖 ✓） | 与 GPUI Kit 同版本（当前 0.11.0 ✓）；锁文件里只有一个实例 ✓ | 组件：按钮 ✓、表单 ✓、表格 ✓、差异视图 ✓ 等 | 全部经 `gpui_kit::component::` 使用 ✓；项目代码不直接引用 `gpui_component::` ✓ | https://docs.rs/gpui-component/ |
+| tree-sitter 与 tree-sitter-yaml | 已移除 ✓（ADR 0034 ✓） | 不再进依赖树 ✓ | 原为内置代码编辑器的 YAML 高亮与折叠 ✓，那个编辑器已经没有了 ✓ | 项目代码不调用 tree-sitter API ✓ | https://tree-sitter.github.io/tree-sitter/ |
 | objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData`；问菜单栏所在屏幕的缩放（`-[NSScreen backingScaleFactor]`，托盘图标的位置是物理像素，要换算成点） | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
 | tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |
 | log | 已采用 | `0.4`；实际版本见 lockfile | 日志的门面：程序用 `log::info!` 一类的宏写日志，由 `features/logging` 里的 logger 写进轮转的日志文件 | 仅 `src/features/logging/` 放 logger；其余模块只调 `features::logging` 的 `info/warn/error` | https://docs.rs/log/ |
@@ -39,23 +39,32 @@
 
 > 上表记录的是项目设计约定，不代表已在所有操作系统完成验证。依赖的实际解析版本以 lockfile 和构建结果为准。
 
-### GPUI Kit 0.10.0
+### GPUI Kit 0.11.0
 
-- **状态：** 已采用（2026-11-16 发布的 0.10.0 ✓，见 `docs/plans/gpui-kit-0-10.md` ✓）。
-- **版本策略：** `gpui-kit = "0.10.0"` ✓；`gpui-component` 与它同版本 ✓（ADR 0009 ✓），锁文件
-  里各只有一个实例 ✓。
-- **用上的新东西：** 可搜索的下拉框把匹配的字高亮（`Combobox::highlight_matches` ✓）；忙着
-  的按钮转圈（`Button::loading` ✓）；表格的滚动条一直看得见（`DataTable::scrollbar_mode` ✓）。
-- **破坏性改动：** `TextareaMode::Extras` 变成 `TextareaExtras` ✓、`EditorState::
-  text_gutter_margin()` 变成 `text_origin_offset()` ✓、GPUI Fast 0.1.16 的 `IntoElement` ✓——
-  项目都没有用到 ✓，编译不受影响 ✓。
+- **状态：** 已采用（2026-11-23 发布的 0.11.0 ✓，见 `docs/plans/gpui-kit-0-11.md` ✓）。
+- **版本策略：** `gpui-kit = "0.11.0"` ✓（开发依赖同版本 ✓）；`gpui-component` ✓ 与它同版本 ✓
+  （经 `gpui-kit` 重导出 ✓，ADR 0034 ✓），锁文件里各只有一个实例 ✓。
+- **用上的新东西：** 输入框下面挂候选列表（`Input::list` ✓）——规则编辑器的「匹配内容」下面挂着
+  机器上已有的规则集名字 ✓，选中就填进去 ✓。
+- **破坏性改动：** Linux 的 X11 变成默认特性 ✓（项目用默认特性 ✓）；日历 ✓、日期选择器 ✓、
+  时间输入框 ✓ 改用 `jiff` ✓（项目不用这些组件 ✓）；GPUI 给每个 `Element` 加了通用的
+  `IntoElement` ✓ → 项目自己的 `FlipCard` ✓ 那份删掉 ✓；`Path` ✓ 不再是泛型 ✓、
+  `WindowBounds::centered` ✓ 改了参数 ✓、`FillOptions::tolerance` ✓ 没了 ✓（项目都没用到 ✓）。
 - **验证命令：** `cargo check --all-targets`、`cargo test`、`cargo clippy --all-targets
   --all-features -- -D warnings`、`cargo tree -i gpui-kit -d`、`cargo tree -i gpui-component
-  -d`；运行应用看主要页面。
-- **风险与约束：** 小版本会改组件的行为（表格重绘 ✓、标签页键盘导航 ✓），所以要看一眼主要页
-  面 ✓；依赖树里 `gpui-base` 也一起升 ✓，没有新 crate ✓。
-- **回退策略：** 版本约束改回 `0.9.1` 并 `cargo update` ✓，去掉用上的新属性 ✓；没有数据迁移
-  ✓。
+  -d`、`cargo tree -i tree-sitter`（应当找不到 ✓）；运行应用看主要页面 ✓。
+- **风险与约束：** 小版本会改组件的行为（表格 ✓、标签页 ✓、菜单 ✓、滚动条 ✓、弹窗 ✓），所以要
+  看一眼主要页面 ✓；依赖树里 `gpui-pre` ✓ 也升了（0.3.12 → 0.3.14 ✓）。
+- **回退策略：** 版本约束改回 `0.10.0` 并 `cargo update` ✓，把 `FlipCard` ✓ 那份
+  `IntoElement` ✓ 改回来 ✓，去掉候选列表 ✓；没有数据迁移 ✓。
+- **关联文档：** `docs/plans/gpui-kit-0-11.md`、`docs/designs/gpui-kit-0-11.md`。
+
+### GPUI Kit 0.10.0（历史）
+
+- **状态：** 曾经采用 ✓（2026-11-16 发布的 0.10.0 ✓，见 `docs/plans/gpui-kit-0-10.md` ✓），
+  2026-11-25 升到 0.11.0 ✓。
+- **用上的新东西：** 可搜索的下拉框把匹配的字高亮（`Combobox::highlight_matches` ✓）；忙着
+  的按钮转圈（`Button::loading` ✓）；表格的滚动条一直看得见（`DataTable::scrollbar_mode` ✓）。
 - **关联文档：** `docs/plans/gpui-kit-0-10.md`、`docs/designs/gpui-kit-0-10.md`。
 
 ### GPUI Kit Assets（Lucide 图标）
@@ -121,23 +130,18 @@
 - **回退策略：** 移除 Base64 支持会影响需求，不建议；如回退必须先发布格式说明。
 - **关联文档：** `docs/decisions/0007-subscription-sqlite-flat-mihomo-config.md`。
 
-### gpui-component 与 tree-sitter（YAML 高亮与折叠）
+### gpui-component 与 tree-sitter
 
-- **状态：** 已采用（见 `docs/decisions/0009-tree-sitter-yaml-highlighting.md`）。
-- **用途：** 运行时配置查看器的 YAML 语法高亮与代码折叠。
-- **版本策略：** `gpui-component = "0.8.1"`，与 `gpui-kit` 的版本一致，避免两份组件类型并存。`tree-sitter` 等由 gpui-component 的可选特性拉入，锁定在 lockfile 中。
-- **使用范围：** 仅经 gpui-component 的编辑器组件使用；项目代码不直接调用 tree-sitter API。
-- **禁止范围：** 不为其他语言启用高亮特性（只启用 `tree-sitter-yaml`，不启用 `tree-sitter-languages`）。
-- **选择理由：** gpui-component 提供的 YAML 高亮只在 tree-sitter 路径下存在（syntect 路径不含 YAML）；只启用 YAML 特性，新增依赖最少。
-- **替代方案：** 只做搜索、行号、只读，不做高亮与折叠（零新依赖，但不满足需求）；自实现 YAML 着色与折叠（维护成本高）。
-- **依赖入口：** `Cargo.toml` 中的 `gpui-component`。
-- **许可证：** `tree-sitter` 与 `tree-sitter-yaml`、`tree-sitter-json`、`tree-sitter-language` 为 MIT；`streaming-iterator` 为 MIT OR Apache-2.0。已在 crates.io 核对，均未撤回。
-- **构建前提：** `tree-sitter` 包含 C 代码，需要 C 编译器（macOS 上的 Apple clang 已验证可用）。`tree-sitter-language` 要求 Rust 1.90 或更新版本，当前工具链 1.99.1 满足。
-- **新增依赖（已验证）：** `tree-sitter 0.26.13`、`tree-sitter-yaml 0.7.2`、`tree-sitter-json 0.24.8`、`tree-sitter-language 0.1.9`、`streaming-iterator 0.1.9`。
-- **验证命令：** `cargo check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`；运行应用中目视确认高亮与折叠。
-- **风险与约束：** 增加编译时间与二进制体积（未测量具体数值，后续若作为性能指标需补充基线）；tree-sitter 语法版本随 gpui-component 升级一起核对。
-- **升级策略：** 随 gpui-component 升级，检查 `tree-sitter` 主版本变化与 YAML 高亮是否仍正常。
-- **回退策略：** 从 `Cargo.toml` 移除 `gpui-component` 依赖，并把编辑器替换回只读文本视图（运行时配置查看器已有的降级形式）。
+- **状态：** 已移除 ✓（2026-11-25，见 `docs/decisions/0034-drop-tree-sitter-dependency.md` ✓）。
+  `gpui-component` ✓ 仍然经 `gpui-kit` ✓ 用着 ✓，只是不再直接依赖 ✓。
+- **原因：** 内置的代码编辑器（运行时配置查看器 ✓）已经没有了 ✓，运行时配置现在用系统的编辑器
+  打开 ✓；那份直接依赖只是为了 `tree-sitter-yaml` ✓，于是白带着 5 个 crate ✓ 和一次 C 编译 ✓。
+- **验证命令：** `cargo tree -i tree-sitter`（应当找不到 ✓）、`cargo tree -i gpui-component -d`
+  ✓（只有一份 ✓）。
+- **以后要内置代码编辑器的时候** ✓：把 `gpui-component` ✓ 和 `tree-sitter-yaml` ✓ 加回来 ✓，
+  写新的 ADR ✓。
+- **关联文档：** `docs/decisions/0009-tree-sitter-yaml-highlighting.md`（前提没了 ✓）、
+  `docs/decisions/0034-drop-tree-sitter-dependency.md` ✓。
 
 ### rustls 与 rustls-native-certs
 

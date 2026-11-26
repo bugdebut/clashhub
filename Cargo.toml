@@ -9,10 +9,9 @@ name = "Yanet-Clash"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "0.10.0"
+gpui-kit = "0.11.0"
 # The standard facade for logging: the program writes its log through it.
 log = "0.4"
-gpui-component = { version = "0.10.0", features = ["tree-sitter-yaml"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 # The TLS handshake is measured on its own, so the delay of a route can be
 # shown the way other clients show it (ADR 0032). Both crates are already in
@@ -52,4 +51,4 @@ winres = "0.1"
 [dev-dependencies]
 # The tests of the pages draw the program in a window without a screen, so the
 # kit has to bring its test support along.
-gpui-kit = { version = "0.10.0", features = ["test-support"] }
+gpui-kit = { version = "0.11.0", features = ["test-support"] }

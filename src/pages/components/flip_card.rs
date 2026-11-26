@@ -66,14 +66,6 @@ impl FlipCard {
     }
 }
 
-impl IntoElement for FlipCard {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for FlipCard {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
