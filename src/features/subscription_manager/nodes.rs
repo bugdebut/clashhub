@@ -368,6 +368,8 @@ pub enum NodeSort {
     NameDescending,
     /// Fastest measured round trip first; untested and failed nodes last.
     LatencyAscending,
+    /// Slowest measured round trip first; untested and failed nodes last.
+    LatencyDescending,
 }
 
 impl NodeSort {
@@ -377,6 +379,7 @@ impl NodeSort {
             NodeSort::NameAscending => "name-ascending",
             NodeSort::NameDescending => "name-descending",
             NodeSort::LatencyAscending => "latency-ascending",
+            NodeSort::LatencyDescending => "latency-descending",
         }
     }
 
@@ -389,6 +392,7 @@ impl NodeSort {
         match key {
             "name-descending" => NodeSort::NameDescending,
             "latency-ascending" => NodeSort::LatencyAscending,
+            "latency-descending" => NodeSort::LatencyDescending,
             _ => NodeSort::NameAscending,
         }
     }
@@ -477,16 +481,21 @@ pub fn nodes_for_tab(
     selected.sort_by(|a, b| match sort {
         NodeSort::NameAscending => natural_cmp(&a.node, &b.node),
         NodeSort::NameDescending => natural_cmp(&a.node, &b.node).reverse(),
-        NodeSort::LatencyAscending => {
+        NodeSort::LatencyAscending | NodeSort::LatencyDescending => {
             let rtt = |node: &NodeEntry| match latency.get(&node.runtime_name) {
                 Some(Latency::Measured { rtt, .. }) => Some(*rtt),
                 _ => None,
             };
-            match (rtt(a), rtt(b)) {
+            let order = match (rtt(a), rtt(b)) {
                 (Some(x), Some(y)) => x.cmp(&y).then_with(|| natural_cmp(&a.node, &b.node)),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => natural_cmp(&a.node, &b.node),
+            };
+            if sort == NodeSort::LatencyDescending {
+                order.reverse()
+            } else {
+                order
             }
         }
     });

@@ -1,4 +1,5 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ScrollbarMode;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -7,23 +8,23 @@ use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitl
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
-    ActiveTheme as _, Colorize as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Colorize as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::application_config::ApplicationSettings;
-use crate::features::node_latency::Latency;
 use crate::features::subscription_manager::nodes::{
     nodes_for_tab, source_subscriptions, NodeSort, NodeSource,
 };
-use crate::pages::components::flip_card::FlipCard;
-use crate::pages::components::node_card::{card_columns, node_card, CardId, NodeState};
+use crate::pages::components::data_table::TableControls;
 use crate::pages::settings::app_entity;
+
+pub mod table;
 
 /// Page ID: page.nodes
 /// Aliases: 节点, 节点列表
@@ -211,6 +212,7 @@ fn node_toolbar(app: &App, cx: &mut Context<App>) -> Div {
                         NodeSort::NameAscending,
                         NodeSort::NameDescending,
                         NodeSort::LatencyAscending,
+                        NodeSort::LatencyDescending,
                     ] {
                         let checked = sort == current_sort;
                         menu = menu.item(
@@ -235,6 +237,7 @@ fn sort_label(sort: NodeSort) -> &'static str {
         NodeSort::NameAscending => "名称 A→Z",
         NodeSort::NameDescending => "名称 Z→A",
         NodeSort::LatencyAscending => "延迟从低到高",
+        NodeSort::LatencyDescending => "延迟从高到低",
     }
 }
 
@@ -247,7 +250,7 @@ fn effective_tab(app: &App) -> Option<String> {
     }
 }
 
-fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement {
+fn node_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
     let nodes = match &app.subscriptions.node_source {
         NodeSource::Idle | NodeSource::Loading => return loading_state(),
         NodeSource::NotRunning { nodes } => nodes,
@@ -281,11 +284,10 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
     div()
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
-        .p_4()
         .flex()
         .flex_col()
         .gap_3()
+        .p_4()
         .when(app.subscriptions.node_source.core_is_down(), |this| {
             this.child(warning_banner(
                 "node-core-down",
@@ -294,45 +296,89 @@ fn node_content(app: &App, window: &Window, cx: &mut Context<App>) -> AnyElement
                 cx,
             ))
         })
+        .child(node_table(app, window, cx, shown))
+        .into_any_element()
+}
+
+/// The table of the nodes.
+///
+/// The table keeps its own state — the scroll position, the order of the
+/// columns and the widths of them — so it is kept in the window and not made
+/// anew every frame.
+fn node_table(
+    app: &App,
+    window: &mut Window,
+    cx: &mut Context<App>,
+    nodes: Vec<crate::features::subscription_manager::nodes::NodeEntry>,
+) -> AnyElement {
+    let table_state = node_table_state(window, cx);
+    // The nodes come from the core, so the delegate is given the newest ones.
+    // The table is not refreshed: the columns do not change, and refreshing
+    // them would throw the widths the user dragged out away.
+    table_state.update(cx, |table, cx| {
+        table.delegate_mut().set_rows(
+            &nodes,
+            &app.subscriptions.latency,
+            &app.subscriptions.node_caps,
+            app.subscriptions.latency_target.as_deref(),
+        );
+        cx.notify();
+    });
+    let controls = window.use_keyed_state(
+        SharedString::from("node-table-controls"),
+        cx,
+        |window, cx| TableControls::new(window, cx, table_state.clone(), "node-table", &[]),
+    );
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .p_3()
+        .child(div().flex().items_center().justify_end().child(controls))
         .child(
             div()
-                .grid()
-                .grid_cols(card_columns(window))
-                .gap_4()
-                .children(shown.iter().map(|node| {
-                    let latency = app
-                        .subscriptions
-                        .latency
-                        .get(&node.runtime_name)
-                        .cloned()
-                        .unwrap_or(Latency::Pending);
-                    let testing = app.subscriptions.latency_target.as_deref()
-                        == Some(node.runtime_name.as_str());
-                    let caps = app
-                        .subscriptions
-                        .node_caps
-                        .get(&node.runtime_name)
-                        .copied()
-                        .unwrap_or_default();
-                    // The card slides to its place when the order changes.
-                    FlipCard::new(
-                        node.runtime_name.clone(),
-                        node_card(
-                            &CardId::new("node", &node.runtime_name),
-                            node,
-                            NodeState {
-                                caps,
-                                latency: &latency,
-                                testing,
-                                active: false,
-                            },
-                            None,
-                            cx,
-                        ),
-                    )
-                })),
+                .id(SharedString::from("node-table-content"))
+                .aria_label("节点内容")
+                // The table takes the room that is left, so its last rows are
+                // never covered by the status bar.
+                .flex_1()
+                .min_h_0()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    DataTable::new(&table_state)
+                        .stripe(true)
+                        .bordered(true)
+                        // The scrollbars are always there, so the reader sees
+                        // there is more to scroll to.
+                        .scrollbar_mode(ScrollbarMode::Always)
+                        .with_size(Size::Small)
+                        .accessibility_label("节点"),
+                ),
         )
         .into_any_element()
+}
+
+/// The state of the table of the nodes.
+fn node_table_state(
+    window: &mut Window,
+    cx: &mut Context<App>,
+) -> Entity<TableState<table::NodeDelegate>> {
+    window.use_keyed_state("node-table", cx, |window, cx| {
+        TableState::new(table::NodeDelegate::new(), window, cx)
+            // The columns of the name ✓ and of the delay ✓ can be sorted by
+            // clicking them ✓.
+            .sortable(true)
+            .row_selectable(true)
+            .col_selectable(false)
+    })
 }
 
 /// Same responsive breakpoints as the subscriptions grid.

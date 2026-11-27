@@ -398,6 +398,10 @@ impl<D: ShellDelegate> TableControls<D> {
                         let delegate = table.delegate_mut();
                         delegate.shell_mut().set_keyword(keyword);
                         delegate.rebuild_rows();
+                        // The rows of the table changed ✓, so the table has to
+                        // read them again ✓ — otherwise the old ones stay on
+                        // the screen ✓.
+                        table.refresh(cx);
                         cx.notify();
                     });
                 },

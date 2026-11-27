@@ -330,7 +330,7 @@ fn delay_element(id: &CardId, delay: &Delay, cx: &mut Context<App>) -> AnyElemen
             .w(px(64.))
             .child(Spinner::new().with_size(Size::Small))
     } else {
-        let (text, color) = delay_text(&delay.latency, cx);
+        let (text, color) = delay_text(&delay.latency, cx.theme());
         div()
             .id(SharedString::from(format!(
                 "{}-node-speed-{}",
@@ -356,19 +356,22 @@ fn delay_element(id: &CardId, delay: &Delay, cx: &mut Context<App>) -> AnyElemen
 }
 
 /// The delay as text and the colour it is shown in.
-fn delay_text(latency: &Latency, cx: &mut Context<App>) -> (String, Hsla) {
+///
+/// The node page shows the delay in a card ✓ and the table of the nodes shows
+/// it in a cell ✓, so both use this ✓.
+pub fn delay_text(latency: &Latency, theme: &gpui_kit::component::Theme) -> (String, Hsla) {
     match latency {
         Latency::Measured { rtt, .. } => {
             let text = format!("{} ms", rtt.as_millis());
             let color = match band(*rtt) {
-                Band::Fast => cx.theme().success,
-                Band::Medium => cx.theme().warning,
-                Band::Slow => cx.theme().danger,
+                Band::Fast => theme.success,
+                Band::Medium => theme.warning,
+                Band::Slow => theme.danger,
             };
             (text, color)
         }
-        Latency::Failed(_) => ("error".to_string(), cx.theme().danger),
-        Latency::Pending => ("未测试".to_string(), cx.theme().muted_foreground),
+        Latency::Failed(_) => ("error".to_string(), theme.danger),
+        Latency::Pending => ("未测试".to_string(), theme.muted_foreground),
     }
 }
 
