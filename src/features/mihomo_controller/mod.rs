@@ -61,6 +61,26 @@ impl LocalEndpoint {
     }
 }
 
+/// Why a request over the local socket did not work out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalError {
+    /// The socket is not there: the core is not running.
+    NotRunning(String),
+    /// The core did not answer in time.
+    Timeout(String),
+    /// The answer could not be read or was not understood.
+    Failed(String),
+}
+
+impl LocalError {
+    /// The message shown to the reader.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotRunning(detail) | Self::Timeout(detail) | Self::Failed(detail) => detail,
+        }
+    }
+}
+
 /// Why a speed test did not produce a delay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DelayError {
@@ -85,6 +105,17 @@ pub enum DelayError {
     BadResponse(String),
     /// The node answered with a delay of zero, which mihomo uses for "unreachable".
     Unreachable,
+}
+
+impl From<LocalError> for DelayError {
+    fn from(error: LocalError) -> Self {
+        match error {
+            // The socket is not there, so the core is not running.
+            LocalError::NotRunning(_) => Self::CoreNotRunning,
+            LocalError::Timeout(_) => Self::Timeout,
+            LocalError::Failed(detail) => Self::BadResponse(detail),
+        }
+    }
 }
 
 impl DelayError {
@@ -541,20 +572,18 @@ pub fn healthcheck_provider(
 
 /// Sends a GET request and returns the body when the core answers with success.
 ///
-/// The local socket is tried first: it is the channel the core listens on by
-/// default and it needs no network port. The network address is the fallback
-/// for a core that was started without the socket.
+/// The local socket is the way the program talks to its own core: it needs no
+/// network port, so the HTTP address of the controller is not used. The
+/// network address is only for a core that was not started by the program.
 fn get(controller: &Controller, url: Url, timeout: Duration) -> Result<String, DelayError> {
     if let Some(local) = &controller.local {
-        // The socket is not there; the network address may still work.
-        if let Ok((status, body)) = request_over_local(local, &url, &controller.secret, timeout) {
-            return match status {
-                200..=299 => Ok(body),
-                401 | 403 => Err(DelayError::Unauthorized),
-                404 => Err(DelayError::NodeNotFound),
-                code => Err(DelayError::Status(code)),
-            };
-        }
+        let (status, body) = request_over_local(local, &url, &controller.secret, timeout)?;
+        return match status {
+            200..=299 => Ok(body),
+            401 | 403 => Err(DelayError::Unauthorized),
+            404 => Err(DelayError::NodeNotFound),
+            code => Err(DelayError::Status(code)),
+        };
     }
     let client = Client::builder()
         .timeout(timeout)
@@ -624,7 +653,7 @@ fn request_over_local(
     url: &Url,
     secret: &str,
     timeout: Duration,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String), LocalError> {
     request_over_local_with(endpoint, url, secret, timeout, "GET", "")
 }
 
@@ -637,26 +666,32 @@ fn request_over_local_with(
     timeout: Duration,
     method: &str,
     body: &str,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String), LocalError> {
     let request = local_request_with(url, secret, method, body);
     let response = match endpoint {
         LocalEndpoint::Unix(path) => {
             use std::io::{Read, Write};
             let mut stream = std::os::unix::net::UnixStream::connect(path)
-                .map_err(|error| format!("无法连接本地套接字：{error}"))?;
+                .map_err(|error| LocalError::NotRunning(format!("无法连接本地套接字：{error}")))?;
             stream
                 .set_read_timeout(Some(timeout))
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| LocalError::Failed(error.to_string()))?;
             stream
                 .set_write_timeout(Some(timeout))
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| LocalError::Failed(error.to_string()))?;
             stream
                 .write_all(request.as_bytes())
-                .map_err(|error| format!("发送请求失败：{error}"))?;
+                .map_err(|error| LocalError::Failed(format!("发送请求失败：{error}")))?;
             let mut buffer = Vec::new();
-            stream
-                .read_to_end(&mut buffer)
-                .map_err(|error| format!("读取响应失败：{error}"))?;
+            stream.read_to_end(&mut buffer).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut
+                {
+                    LocalError::Timeout(format!("读取响应失败：{error}"))
+                } else {
+                    LocalError::Failed(format!("读取响应失败：{error}"))
+                }
+            })?;
             buffer
         }
         LocalEndpoint::Pipe(path) => {
@@ -665,17 +700,18 @@ fn request_over_local_with(
                 .read(true)
                 .write(true)
                 .open(path)
-                .map_err(|error| format!("无法连接本地管道：{error}"))?;
+                .map_err(|error| LocalError::NotRunning(format!("无法连接本地管道：{error}")))?;
             pipe.write_all(request.as_bytes())
-                .map_err(|error| format!("发送请求失败：{error}"))?;
-            pipe.flush().map_err(|error| error.to_string())?;
+                .map_err(|error| LocalError::Failed(format!("发送请求失败：{error}")))?;
+            pipe.flush()
+                .map_err(|error| LocalError::Failed(error.to_string()))?;
             let mut buffer = Vec::new();
             pipe.read_to_end(&mut buffer)
-                .map_err(|error| format!("读取响应失败：{error}"))?;
+                .map_err(|error| LocalError::Failed(format!("读取响应失败：{error}")))?;
             buffer
         }
     };
-    parse_http_response(&response)
+    parse_http_response(&response).map_err(LocalError::Failed)
 }
 
 /// Tells the core to read the runtime configuration again.
@@ -711,7 +747,8 @@ pub fn reload_config(controller: &Controller, path: &std::path::Path) -> Result<
             Duration::from_secs(10),
             "PUT",
             &body,
-        )?,
+        )
+        .map_err(|error| error.message().to_string())?,
         None => {
             let client = Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -753,7 +790,8 @@ pub fn select_member(controller: &Controller, group: &str, member: &str) -> Resu
             Duration::from_secs(10),
             "PUT",
             &body,
-        )?,
+        )
+        .map_err(|error| error.message().to_string())?,
         None => {
             let client = Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -844,8 +882,14 @@ pub fn test_node_delay(
         None => delay_url(controller, node, test_url, timeout_ms),
     }
     .map_err(DelayError::BadResponse)?;
+    let timeout = Duration::from_millis(timeout_ms) + HTTP_MARGIN;
+    // The local socket is the way the program talks to its own core.
+    if let Some(local) = &controller.local {
+        let (status, body) = request_over_local(local, &url, &controller.secret, timeout)?;
+        return parse_delay(status_code(status), &body);
+    }
     let client = Client::builder()
-        .timeout(Duration::from_millis(timeout_ms) + HTTP_MARGIN)
+        .timeout(timeout)
         .build()
         .map_err(|error| DelayError::BadResponse(error.to_string()))?;
     let mut request = client.get(url);
@@ -858,6 +902,11 @@ pub fn test_node_delay(
         .text()
         .map_err(|error| DelayError::BadResponse(error.to_string()))?;
     parse_delay(status, &body)
+}
+
+/// The status of a reply that came over the local socket.
+fn status_code(code: u16) -> StatusCode {
+    StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 #[cfg(test)]
@@ -1507,6 +1556,94 @@ mod tests {
         let port = closed_port();
         let base = controller(&format!("http://127.0.0.1:{port}/"), "");
         assert_eq!(fetch_providers(&base), Err(DelayError::CoreNotRunning));
+    }
+
+    /// A socket file of its own, so the tests do not step on each other.
+    #[cfg(not(windows))]
+    fn socket_path() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "yanet-clash-test-{}-{number}.sock",
+            std::process::id()
+        ))
+    }
+
+    /// Serves one canned HTTP response over a Unix socket.
+    #[cfg(not(windows))]
+    fn serve_over_socket(
+        response: &'static str,
+    ) -> (std::path::PathBuf, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let path = socket_path();
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let length = stream.read(&mut buffer).unwrap();
+            let _ = tx.send(String::from_utf8_lossy(&buffer[..length]).into_owned());
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (path, rx)
+    }
+
+    /// The core is asked over the local socket, not over the network.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_core_is_asked_over_the_local_socket() {
+        let (path, requests) = serve_over_socket(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 88}",
+        );
+        // The address of the controller points at nothing: the socket is the
+        // only way to the core.
+        let base = Controller {
+            base: Url::parse(&format!("http://127.0.0.1:{}/", closed_port())).unwrap(),
+            secret: "s3cret".to_string(),
+            local: Some(LocalEndpoint::Unix(path.to_string_lossy().to_string())),
+        };
+        assert_eq!(
+            test_node_delay(&base, None, "HK 01", DEFAULT_TEST_URL, TEST_TIMEOUT_MS),
+            Ok(88)
+        );
+        let request = requests.recv().unwrap();
+        let line = request.lines().next().unwrap();
+        assert_eq!(
+            line,
+            "GET /proxies/HK%2001/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    /// The network address is not used when the socket is there.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_network_address_is_not_used_when_the_socket_is_there() {
+        let (port, requests) = serve_once("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = Controller {
+            base: Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
+            secret: String::new(),
+            // The socket is not there: the core is not running.
+            local: Some(LocalEndpoint::Unix(
+                socket_path().to_string_lossy().to_string(),
+            )),
+        };
+        assert_eq!(
+            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
+            Err(DelayError::CoreNotRunning)
+        );
+        assert!(
+            requests.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the network address must not be used"
+        );
     }
 
     #[test]

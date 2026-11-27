@@ -135,11 +135,6 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
             description: "always 强制匹配所有进程，strict 由内核判断，off 不匹配进程（路由器上推荐）",
             scope: PlatformScope::Any,
         },
-        "external-controller" => FieldMeta {
-            title: "外部控制器地址",
-            description: "内核 RESTful API 的监听地址；程序自己用它来控制内核",
-            scope: PlatformScope::Any,
-        },
         "external-controller-cors.allow-origins" => FieldMeta {
             title: "允许的来源",
             description: "API 的 CORS 白名单，`*` 是所有来源",

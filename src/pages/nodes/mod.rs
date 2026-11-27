@@ -31,10 +31,6 @@ pub mod table;
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     let source = &app.subscriptions.node_source;
     let problems = &app.subscriptions.node_problems;
-    let missing = match source {
-        NodeSource::Ready { missing, .. } => *missing,
-        _ => 0,
-    };
 
     div()
         .size_full()
@@ -60,16 +56,6 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                     })
                 }),
         )
-        .when(missing > 0, |this| {
-            this.child(warning_banner(
-                "node-missing-from-core",
-                format!(
-                    "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
-                ),
-                restart_core_button(app),
-                cx,
-            ))
-        })
         .children(app.subscriptions.latency_error.iter().map(|error| {
             Alert::error(SharedString::from("node-latency-error"), error.clone())
                 .banner()
@@ -80,13 +66,16 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                 })
         }))
         .children(app.subscriptions.speed_test_error.iter().map(|error| {
-            Alert::error(SharedString::from("node-speed-settings-error"), error.clone())
-                .banner()
-                .on_close(|_, window, cx| {
-                    if let Some(app) = app_entity(window, cx) {
-                        app.update(cx, |app, _| app.subscriptions.speed_test_error = None);
-                    }
-                })
+            Alert::error(
+                SharedString::from("node-speed-settings-error"),
+                error.clone(),
+            )
+            .banner()
+            .on_close(|_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, _| app.subscriptions.speed_test_error = None);
+                }
+            })
         }))
         .when(matches!(source, NodeSource::Ready { .. }), |this| {
             this.child(node_toolbar(app, cx))
@@ -435,29 +424,6 @@ fn start_core_button(_cx: &mut Context<App>) -> AnyElement {
         .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(app) = crate::pages::settings::app_entity(window, cx) {
                 app.update(cx, |app, cx| app.start_core(cx));
-            }
-        })
-        .into_any_element()
-}
-
-/// The button that restarts the core, shown next to the warning about nodes
-/// that the core does not know.
-///
-/// The core is restarted because that regenerates the runtime configuration
-/// from the subscriptions, which is what puts the missing nodes into it.
-fn restart_core_button(app: &App) -> AnyElement {
-    let busy = app.core_run.is_busy();
-    Button::new("node-restart-core")
-        .warning()
-        .small()
-        .label("重启内核")
-        // The core is stopped and started again, so the button waits. The
-        // icon becomes a spinner while it does.
-        .icon(Icon::new(IconName::RefreshCw))
-        .loading(busy)
-        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
-            if let Some(app) = crate::pages::settings::app_entity(window, cx) {
-                app.update(cx, |app, cx| app.restart_core(cx));
             }
         })
         .into_any_element()

@@ -75,20 +75,13 @@ impl<T: Read + Write> Stream for T {}
 /// Opens a stream of the core.
 ///
 /// `path` is the path and the query of the interface, e.g. `/logs`.
+///
+/// The local socket is the way the program talks to its own core: it needs no
+/// network port, so the HTTP address of the controller is not used. The
+/// network address is only for a core that was not started by the program.
 pub fn connect(controller: &Controller, path: &str) -> Result<Socket, String> {
-    // The local socket first, the address of the controller second: the same
-    // order the rest of the program uses.
     if let Some(local) = &controller.local {
-        match connect_over_local(local, controller, path) {
-            Ok(socket) => return Ok(socket),
-            Err(error) => {
-                // The socket may not be there; the network address may still
-                // work. Only the local failure is remembered for the message.
-                if controller.base.port().is_none() {
-                    return Err(error);
-                }
-            }
-        }
+        return connect_over_local(local, controller, path);
     }
     connect_over_tcp(controller, path)
 }

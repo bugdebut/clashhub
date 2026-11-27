@@ -88,12 +88,18 @@ fn the_mihomo_page_is_drawn_with_its_fields(cx: &mut TestAppContext) {
         // The first field is in sight ✓; the others are further down ✓, so
         // they are only there ✓ but not in sight ✓.
         assert!(window.find_by_label("本机代理端口").visible());
-        for label in ["API 密钥", "外部控制器地址", "禁用 Keep Alive"] {
+        for label in ["API 密钥", "禁用 Keep Alive"] {
             assert!(
                 window.try_find_by_label(label).is_some(),
                 "the field {label} is not there"
             );
         }
+        // The core is reached through the local socket ✓, so the address of
+        // the HTTP controller is not offered ✓.
+        assert!(
+            window.try_find_by_label("外部控制器地址").is_none(),
+            "the controller address is the program's own"
+        );
     });
 }
 

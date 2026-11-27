@@ -394,7 +394,7 @@ pub struct App {
 ///
 /// The second value lists the subscriptions whose proxy provider the core does
 /// not have, which happens when the runtime config changed and the core was not
-/// restarted.
+/// restarted. It is written into the log only: the page does not show it.
 fn node_source_from_core(
     subscription_nodes: &[subscription_manager::nodes::NodeEntry],
     result: Result<Vec<CoreProvider>, DelayError>,
@@ -5070,7 +5070,22 @@ impl App {
                 .latency
                 .retain(|name, _| current.contains(name));
         }
-        self.subscriptions.node_problems = problems;
+        // The nodes the core does not have are only written into the log: the
+        // program knows it, and the page does not need a banner for it.
+        if let subscription_manager::nodes::NodeSource::Ready { missing, .. } = &source {
+            if *missing > 0 {
+                logging::warn(
+                    "nodes",
+                    &format!(
+                        "有 {missing} 个订阅节点未在内核中找到，可能需要重新生成运行时配置（重启内核或更新订阅）。"
+                    ),
+                );
+            }
+        }
+        for problem in &problems {
+            logging::warn("nodes", problem);
+        }
+        self.subscriptions.node_problems.clear();
         self.subscriptions.node_source = source;
     }
 

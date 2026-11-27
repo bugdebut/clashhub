@@ -411,7 +411,9 @@ pub fn build_runtime(
     }
 
     // The core's RESTful interface listens on a local socket, so no network
-    // port has to be opened for it.
+    // port has to be opened for it. The HTTP address of the controller is
+    // left out: the program talks to its core through the socket alone.
+    runtime.remove(Value::from("external-controller"));
     if let Some(local) = local_controller() {
         runtime.insert(local.0, local.1);
     }
@@ -1207,6 +1209,18 @@ pub fn regenerate(
         Ok(runtime) => {
             if let Err(error) = write_runtime(path, &runtime.value) {
                 return Err(format!("生成运行时配置失败：{error}"));
+            }
+            // The address of the controller is the program's own: the core is
+            // reached through the local socket. An address in the custom
+            // configuration is said out loud, so it is not ignored in silence.
+            if custom
+                .as_mapping()
+                .is_some_and(|mapping| mapping.contains_key(Value::from("external-controller")))
+            {
+                crate::features::logging::info(
+                    "core",
+                    "自定义配置里的 external-controller 已被忽略：程序只用本地套接字和内核说话，内核不开网络端口",
+                );
             }
             problems.extend(runtime.warnings);
             Ok(problems)
@@ -3321,6 +3335,24 @@ mod tests {
         // The local socket ✓ and the built-in group ✓, which holds the core's
         // own entries ✓.
         assert_eq!(mapping.len(), 2);
+        assert!(
+            mapping.contains_key("external-controller-unix")
+                || mapping.contains_key("external-controller-pipe"),
+            "the core always listens on the local socket: {mapping:?}"
+        );
+    }
+
+    #[test]
+    fn the_http_address_of_the_controller_is_not_written_into_the_runtime_config() {
+        let custom = custom("external-controller: 127.0.0.1:9090\n");
+        let runtime = build(&custom, &[]).unwrap();
+        let mapping = runtime.value.as_mapping().unwrap();
+        // The program talks to its core through the local socket ✓, so the
+        // core opens no network port ✓.
+        assert!(
+            !mapping.contains_key("external-controller"),
+            "the core opens no network port: {mapping:?}"
+        );
         assert!(
             mapping.contains_key("external-controller-unix")
                 || mapping.contains_key("external-controller-pipe"),

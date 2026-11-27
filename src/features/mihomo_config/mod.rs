@@ -28,6 +28,13 @@ pub const DEFAULT_CONFIG_YAML: &str = include_str!("../../config/default.yaml");
 /// option is set, so a configuration that still carries it is cleaned up when it is read.
 const REMOVED_OPTIONS: [&str; 1] = ["global-client-fingerprint"];
 
+/// The options the program owns.
+///
+/// The controller of the core is reached through the local socket, so the address of the HTTP
+/// controller is the program's own: it is not shown on the page and it is not written into the
+/// runtime configuration. A configuration that still carries it is cleaned up when it is read.
+const OWNED_OPTIONS: [&str; 1] = ["external-controller"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigCategory {
     Global,
@@ -141,6 +148,9 @@ impl MihomoSettings {
             Ok(Some(overrides)) => {
                 settings.values = deep_merge(&settings.default_root, &overrides);
                 for path in REMOVED_OPTIONS {
+                    remove_value_at(&mut settings.values, path);
+                }
+                for path in OWNED_OPTIONS {
                     remove_value_at(&mut settings.values, path);
                 }
             }
@@ -410,6 +420,11 @@ impl MihomoSettings {
             // they are not taken ✓: the nodes would be written twice ✓.
             let mut user = value.as_mapping().cloned().unwrap_or_default();
             for key in GENERATED {
+                user.remove(key);
+            }
+            // The address of the controller is the program's own ✓, so it is
+            // not taken back ✓.
+            for key in OWNED_OPTIONS {
                 user.remove(key);
             }
             // The nameservers the program writes itself ✓.
