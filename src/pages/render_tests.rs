@@ -197,6 +197,38 @@ fn the_rule_editor_opens(cx: &mut TestAppContext) {
     });
 }
 
+/// Clicking the delay of a node tests that node ✓.
+///
+/// The delay of a row is clickable ✓, so one node alone can be tested ✓.
+#[gpui_kit::test]
+fn clicking_the_delay_of_a_node_tests_it(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, app) = open(cx, Page::Nodes);
+    let node = crate::features::subscription_manager::nodes::NodeEntry {
+        id: "sub/01".to_string(),
+        subscription: "sub".to_string(),
+        node: "香港 01".to_string(),
+        runtime_name: "香港 01".to_string(),
+        kind: "Vless".to_string(),
+        server: String::new(),
+        port: None,
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.subscriptions.node_source =
+                crate::features::subscription_manager::nodes::NodeSource::Ready {
+                    nodes: vec![node],
+                    missing: 0,
+                };
+        })
+    });
+    draw(cx, window, |window, cx| {
+        window.click("node-cell-0-1-delay", cx);
+    });
+    let running = cx.update(|cx| app.read(cx).subscriptions.latency_running);
+    assert!(running, "the node is being tested");
+}
+
 /// The tabs of the policy page are there ✓.
 #[gpui_kit::test]
 fn the_policy_page_has_all_of_its_tabs(cx: &mut TestAppContext) {

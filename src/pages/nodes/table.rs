@@ -9,7 +9,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use gpui_kit::base::plot::label::measure_text_width;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
@@ -287,6 +288,32 @@ impl TableDelegate for NodeDelegate {
         }
     }
 
+    /// The menu of a row ✓.
+    ///
+    /// Right-clicking a node ✓ offers to test its delay ✓ — the same test
+    /// the delay of the row runs ✓.
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let Some(&row) = self.visible.get(row_ix) else {
+            return menu;
+        };
+        let node = self.rows[row].clone();
+        menu.item(
+            PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
+                if let Some(app) = app_entity(window, &*cx) {
+                    let provider = node.subscription.clone();
+                    let name = node.runtime_name.clone();
+                    app.update(cx, |app, cx| app.measure_node_speed(provider, name, cx));
+                }
+            }),
+        )
+    }
+
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -376,32 +403,27 @@ fn delay_cell(
     testing: bool,
     cx: &mut Context<TableState<NodeDelegate>>,
 ) -> AnyElement {
-    let element = if testing {
+    let provider = node.subscription.clone();
+    let name = node.runtime_name.clone();
+    if testing {
         // The spinner takes the place of the delay, so the row does not
         // change size while the node is being tested.
-        div()
+        return div()
             .id(SharedString::from(format!("{id}-testing")))
             .flex()
             .items_center()
             .justify_end()
             .w(px(64.))
             .child(Spinner::new().with_size(Size::Small))
-    } else {
-        let (text, color) = delay_text(latency, cx.theme());
-        div()
-            .id(SharedString::from(format!("{id}-delay")))
-            .flex()
-            .justify_end()
-            .text_sm()
-            .font_semibold()
-            .text_color(color)
-            .child(text)
-    };
-    let provider = node.subscription.clone();
-    let name = node.runtime_name.clone();
-    element
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
+            .into_any_element();
+    }
+    let (text, color) = delay_text(latency, cx.theme());
+    Button::new(SharedString::from(format!("{id}-delay")))
+        .label(text)
+        .text_color(color)
+        // The button looks like the text ✓, so the row does not change ✓.
+        .ghost()
+        .on_click(move |_, window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(app) = app_entity(window, cx) {
                 let provider = provider.clone();
                 let name = name.clone();
@@ -410,7 +432,6 @@ fn delay_cell(
         })
         .into_any_element()
 }
-
 #[cfg(test)]
 mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
