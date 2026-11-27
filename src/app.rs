@@ -214,6 +214,12 @@ enum RuntimeChange {
         group: NodeGroup,
         groups: Vec<NodeGroup>,
     },
+    /// A few node groups at once ✓, with the groups as they would be after the
+    /// change ✓.
+    ///
+    /// The preset groups come in a batch ✓, and the core is asked about the
+    /// whole batch ✓ (a group it refuses ✓ keeps the rest out ✓).
+    NodeGroups { groups: Vec<NodeGroup> },
     /// A policy group, with the policy groups as they would be after the change.
     PolicyGroup {
         group: PolicyGroup,
@@ -545,6 +551,7 @@ impl App {
         // held them are written now.
         if with_the_machine {
             app.seed_default_policy();
+            app.seed_exit_groups();
             app.sync_stored_nodes();
             app.import_legacy_groups();
             app.load_node_catalog();
@@ -2591,6 +2598,44 @@ impl App {
         }
     }
 
+    /// Writes the exit groups the program ships with, when the machine has
+    /// none.
+    ///
+    /// A new installation has no exit groups of its own ✓, so it starts with
+    /// the ones the program ships with ✓. A machine that has groups of its own
+    /// keeps them ✓: those are the user's ✓, and the preset ones are added
+    /// when the user asks for them ✓ (the 导入预置分组 button ✓).
+    fn seed_exit_groups(&mut self) {
+        let Some(store) = &self.subscription_store else {
+            return;
+        };
+        let existing = match node_groups::store::load(store) {
+            Ok(groups) => groups,
+            Err(error) => {
+                logging::error("app", &format!("读取出口分组失败：{error}"));
+                return;
+            }
+        };
+        if !existing.is_empty() {
+            return;
+        }
+        let presets = match node_groups::preset::groups() {
+            Ok(presets) => presets,
+            Err(error) => {
+                logging::error("app", &format!("读取预置出口分组失败：{error}"));
+                return;
+            }
+        };
+        for (position, mut preset) in presets.into_iter().enumerate() {
+            preset.position = position as i64;
+            if let Err(error) = node_groups::store::save(store, &preset) {
+                logging::error("app", &format!("写入预置出口分组失败：{error}"));
+                return;
+            }
+        }
+        logging::info("app", "已写入预置的出口分组");
+    }
+
     /// Writes the nodes of the subscriptions that have none in the database.
     ///
     /// Subscriptions that were added before the database held the nodes are
@@ -2876,6 +2921,15 @@ impl App {
                 self.policy_groups.fallback.as_ref(),
                 health_check,
             ),
+            RuntimeChange::NodeGroups { groups } => runtime_config::candidate_runtime(
+                custom,
+                store,
+                Some(groups),
+                None,
+                None,
+                self.policy_groups.fallback.as_ref(),
+                health_check,
+            ),
             RuntimeChange::PolicyGroup { policies, .. } => runtime_config::candidate_runtime(
                 custom,
                 store,
@@ -2942,6 +2996,27 @@ impl App {
                     }
                     Err(error) => self.node_groups.error = Some(error),
                 }
+            }
+            RuntimeChange::NodeGroups { groups } => {
+                // Every group of the batch is written ✓; one that cannot be
+                // written ✓ stops the rest ✓ and says why ✓.
+                for group in groups {
+                    if let Err(error) = node_groups::store::save(&store, group) {
+                        self.node_groups.error = Some(error);
+                        return;
+                    }
+                }
+                self.node_groups.groups = groups.clone();
+                self.node_groups.error = None;
+                self.sync_group_members(cx);
+                // The new exit groups join the built-in group with the exit
+                // groups ✓, so every policy group gets them ✓.
+                for group in groups {
+                    self.add_to_default_group(&store, &group.id);
+                }
+                // The node groups become the proxy groups of the core ✓, so
+                // the runtime configuration has to follow the change ✓.
+                self.regenerate_runtime(cx);
             }
             RuntimeChange::PolicyGroup { group, policies } => {
                 match policy_groups::store::save(&store, group) {
@@ -3049,6 +3124,55 @@ impl App {
                 return;
             }
         }
+    }
+
+    /// Adds the exit groups the program ships with.
+    ///
+    /// The groups the machine already has by name ✓ are left alone ✓: a name
+    /// the user gave comes first ✓.
+    ///
+    /// The core is asked about the configuration the groups would produce ✓
+    /// first ✓ (the check runs on a worker thread ✓), so a group the core
+    /// refuses ✓ keeps the whole batch out ✓.
+    pub fn import_exit_group_presets(&mut self, cx: &mut Context<Self>) {
+        if self.subscription_store.is_none() {
+            self.node_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        }
+        let presets = match node_groups::preset::groups() {
+            Ok(presets) => presets,
+            Err(error) => {
+                self.node_groups.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let mut groups = self.node_groups.groups.clone();
+        let mut added = 0usize;
+        for mut preset in node_groups::preset::missing(&presets, &groups) {
+            preset.position = groups.len() as i64;
+            groups.push(preset);
+            added += 1;
+        }
+        if added == 0 {
+            self.node_groups.notice = Some("这些预置分组机器上已经有了".to_string());
+            cx.notify();
+            return;
+        }
+        let count = added;
+        let change = RuntimeChange::NodeGroups { groups };
+        self.check_runtime_change(
+            change,
+            move |_cx, result| {
+                if let RuntimeCheck::Refused(reason) = result {
+                    crate::features::logging::error("node-groups", &reason);
+                }
+            },
+            cx,
+        );
+        self.node_groups.notice = Some(format!("正在导入 {count} 个预置分组"));
+        cx.notify();
     }
 
     /// Enables or disables an exit group.

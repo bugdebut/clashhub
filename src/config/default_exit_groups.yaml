@@ -1,0 +1,75 @@
+# 预置的出口分组。
+#
+# 每一项是一个出口分组：名字和挑节点的正则。正则作用在节点名称上（节点页上写的那个名字），
+# 模式自己说了算（大部分带着 (?i)，所以大小写无所谓）。
+#
+# 这些分组进了数据库以后就是普通的分组：可以改名、可以改条件、可以禁用、可以删除。
+# 机器上已经有同名的分组时，预置的那一个不再补上（用户自己起的名字优先）。
+
+groups:
+  - name: 香港
+    pattern: '(?i)(🇭🇰|(?:^|[^A-Za-z])HK(?:G)?(?:[^A-Za-z]|$)|香港|深港)'
+  - name: 台湾
+    pattern: '(?i)(🇹🇼|(?:^|[^A-Za-z])TW(?:[^A-Za-z]|$)|TPE|台[湾灣]|新北|彰化)'
+  - name: 日本
+    pattern: '(?i)(🇯🇵|(?:^|[^A-Za-z])JP(?:N)?(?:[^A-Za-z]|$)|TYO|NRT|KIX|日本|东京|大阪)'
+  - name: 新加坡
+    pattern: '(?i)(🇸🇬|(?:^|[^A-Za-z])SG(?:P)?(?:[^A-Za-z]|$)|SIN|新加坡|狮城)'
+  - name: 美国
+    pattern: '(?i)(🇺🇸|(?:^|[^A-Za-z])US(?:A)?(?:[^A-Za-z]|$)|LAX|SJC|SEA|NYC|ORD|美国|洛杉矶|圣何塞|西雅图|纽约)'
+  - name: 韩国
+    pattern: '(?i)(🇰🇷|(?:^|[^A-Za-z])KR(?:[^A-Za-z]|$)|KOR|ICN|SEL|韩[国國]|首尔)'
+  - name: 英国
+    pattern: '(?i)(🇬🇧|(?:^|[^A-Za-z])(?:UK|GB(?:R)?)(?:[^A-Za-z]|$)|LHR|LON|英国|伦敦)'
+  - name: 德国
+    pattern: '(?i)(🇩🇪|(?:^|[^A-Za-z])DE(?:U)?(?:[^A-Za-z]|$)|FRA|德国|法兰克福)'
+  - name: 加拿大
+    pattern: '(?i)(🇨🇦|(?:^|[^A-Za-z])CA(?:N)?(?:[^A-Za-z]|$)|YVR|YYZ|加拿大|温哥华|多伦多)'
+  - name: 澳大利亚
+    pattern: '(?i)(🇦🇺|(?:^|[^A-Za-z])AU(?:S)?(?:[^A-Za-z]|$)|SYD|MEL|澳大利[亚亞]|澳洲|悉尼|墨尔本)'
+  - name: 法国
+    pattern: '(?i)(🇫🇷|(?:^|[^A-Za-z])FR(?:[^A-Za-z]|$)|CDG|PAR|法国|巴黎)'
+  - name: 荷兰
+    pattern: '(?i)(🇳🇱|(?:^|[^A-Za-z])NL(?:D)?(?:[^A-Za-z]|$)|AMS|荷兰|阿姆斯特丹)'
+  - name: 俄罗斯
+    pattern: '(?i)(🇷🇺|(?:^|[^A-Za-z])RU(?:S)?(?:[^A-Za-z]|$)|MOW|俄罗斯|莫斯科)'
+  - name: 土耳其
+    pattern: '(?i)(🇹🇷|(?:^|[^A-Za-z])TR(?:[^A-Za-z]|$)|TUR|IST|土耳其|伊斯坦布尔)'
+  - name: 阿根廷
+    pattern: '(?i)(🇦🇷|(?:^|[^A-Za-z])AR(?:G)?(?:[^A-Za-z]|$)|EZE|阿根廷)'
+  - name: 印度
+    pattern: '(?i)(🇮🇳|(?:^|[^A-Za-z])IN(?:D)?(?:[^A-Za-z]|$)|BOM|DEL|印度|孟买)'
+  - name: 马来西亚
+    pattern: '(?i)(🇲🇾|(?:^|[^A-Za-z])MY(?:S)?(?:[^A-Za-z]|$)|KUL|马来西亚|大马|吉隆坡)'
+  - name: 泰国
+    pattern: '(?i)(🇹🇭|(?:^|[^A-Za-z])TH(?:A)?(?:[^A-Za-z]|$)|BKK|泰国|曼谷)'
+  - name: 越南
+    pattern: '(?i)(🇻🇳|(?:^|[^A-Za-z])VN(?:M)?(?:[^A-Za-z]|$)|SGN|HAN|越南|胡志明)'
+  - name: 菲律宾
+    pattern: '(?i)(🇵🇭|(?:^|[^A-Za-z])PH(?:L)?(?:[^A-Za-z]|$)|MNL|菲律宾|马尼拉)'
+  - name: 巴西
+    pattern: '(?i)(🇧🇷|(?:^|[^A-Za-z])BR(?:A)?(?:[^A-Za-z]|$)|GRU|巴西|圣保罗)'
+  - name: 专线节点
+    pattern: '(?i)(IPLC|IEPL|专线|内网|京德|沪日|沪美|深港|广港|莞港)'
+  - name: 精品优化
+    pattern: '(?i)(CN2|GIA|9929|CMIN2|AS4837|Cera|精品|优化)'
+  - name: 普通BGP
+    pattern: '(?i)(BGP|中转|公网|直连)'
+  - name: 原生家宽
+    pattern: '(?i)(原生|家宽|住宅|双ISP|ISP|Residential|Native|Static)'
+  - name: 低倍率
+    pattern: '(?i)(0\.[0-9]+|1\.0)\s*[xX倍率]'
+  - name: 标准倍率
+    pattern: '(?i)(?:^|[^0-9.])1(?:\.0+)?\s*[xX倍率]'
+  - name: 高倍率
+    pattern: '(?i)([2-9](\.\d+)?|[1-9]\d+)\s*[xX倍率]'
+  - name: AI专用
+    pattern: '(?i)^(?!.*(🇭🇰|HK|香港|🇷🇺|RU|俄罗斯|过期|到期|剩余|流量)).*(🇺🇸|US|美国|🇯🇵|JP|日本|🇸🇬|SG|新加坡|🇹🇼|TW|台湾|🇰🇷|KR|韩国|🇬🇧|UK|英国|🇩🇪|DE|德国|AI|ChatGPT|OpenAI|Claude|Gemini).*$'
+  - name: 流媒体解锁
+    pattern: '(?i)(Netflix|NF|Disney|D\+|YouTube|YTB|GPT|解锁|原生|流媒体|全解锁)'
+  - name: EMBY专线
+    pattern: '(?i)(Emby|服|专线|公益|0\.[0-5]\s*[xX倍率]|低倍率)'
+  - name: 大流量下载
+    pattern: '(?i)(下载|不限速|大带宽|0\.[0-5]\s*[xX倍率]|低倍率|Download|BT)'
+  - name: 游戏加速
+    pattern: '(?i)(游戏|Game|Gaming|低延迟|IPLC|IEPL|UDP|港区|日区|韩区)'

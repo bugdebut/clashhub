@@ -372,8 +372,13 @@ pub fn build_runtime(
     }
     // The policy groups become proxy groups as well: their members are picked
     // by hand, so they always hold `DIRECT` and `REJECT` as well.
-    let policy_groups =
-        build_policy_groups(&built_policies, profiles, &group_proxies, &mut warnings);
+    let policy_groups = build_policy_groups(
+        &built_policies,
+        profiles,
+        &group_proxies,
+        groups,
+        &mut warnings,
+    );
     proxy_groups.extend(policy_groups);
     if !proxy_groups.is_empty() {
         runtime.insert(Value::from(PROXY_GROUPS), Value::Sequence(proxy_groups));
@@ -638,6 +643,7 @@ fn build_policy_groups(
     built_policies: &[&crate::features::policy_groups::PolicyGroup],
     profiles: &[ProfileSource],
     group_proxies: &std::collections::HashMap<String, String>,
+    exit_groups: &[crate::features::node_groups::NodeGroup],
     warnings: &mut Vec<String>,
 ) -> Vec<Value> {
     use crate::features::policy_groups::MemberNames;
@@ -687,10 +693,23 @@ fn build_policy_groups(
                 }
             };
             if missing {
-                warnings.push(format!(
-                    "策略「{}」的成员已不存在，未生成该成员",
-                    policy.name
-                ));
+                // A member that is an exit group ✓ that has no nodes ✓ is not
+                // gone ✓ — it just has nothing in it ✓, so the warning says
+                // that ✓ and names it ✓.
+                let empty = match member {
+                    crate::features::policy_groups::PolicyMember::Group { id } => exit_groups
+                        .iter()
+                        .find(|group| group.id == *id && group.enabled)
+                        .map(|group| group.name.clone()),
+                    _ => None,
+                };
+                warnings.push(match empty {
+                    Some(name) => format!(
+                        "策略「{}」的成员「{}」没有节点，未生成该成员",
+                        policy.name, name
+                    ),
+                    None => format!("策略「{}」的成员已不存在，未生成该成员", policy.name),
+                });
             }
         }
         let proxies = members.proxies(policy);

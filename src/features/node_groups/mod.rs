@@ -12,10 +12,12 @@
 //! own. They become proxy groups of the core, so the core can route through
 //! them.
 
+pub mod preset;
 pub mod store;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +111,7 @@ impl ConditionField {
                 ConditionOperator::NotEquals,
                 ConditionOperator::StartsWith,
                 ConditionOperator::EndsWith,
+                ConditionOperator::Matches,
             ],
             Self::Kind | Self::Subscription => &[
                 ConditionOperator::Equals,
@@ -151,6 +154,12 @@ pub enum ConditionOperator {
     EndsWith,
     /// The property equals one of the values, separated by commas.
     OneOf,
+    /// The property matches the regular expression in the value.
+    ///
+    /// The expression is used as it is written ✓: the case is the
+    /// expression's business ✓ (a `(?i)` at the front makes it indifferent
+    /// ✓).
+    Matches,
 }
 
 impl ConditionOperator {
@@ -164,6 +173,7 @@ impl ConditionOperator {
             Self::StartsWith => "开头是",
             Self::EndsWith => "结尾是",
             Self::OneOf => "属于其一",
+            Self::Matches => "正则匹配",
         }
     }
 }
@@ -488,8 +498,13 @@ pub fn matches_condition(condition: &Condition, node: &NodeFacts) -> bool {
         ConditionField::Name => node.name,
         ConditionField::Kind => node.kind,
         ConditionField::Subscription => node.subscription,
+    };
+    // The regular expression is used as it is written ✓: the case is the
+    // expression's business ✓, so the text is not turned into lower case ✓.
+    if condition.operator == ConditionOperator::Matches {
+        return regex_matches(&condition.value, property);
     }
-    .to_lowercase();
+    let property = property.to_lowercase();
     let value = condition.value.trim().to_lowercase();
     match condition.operator {
         ConditionOperator::Contains => property.contains(&value),
@@ -502,6 +517,66 @@ pub fn matches_condition(condition: &Condition, node: &NodeFacts) -> bool {
             .values()
             .iter()
             .any(|candidate| candidate.to_lowercase() == property),
+        ConditionOperator::Matches => false,
+    }
+}
+
+/// Whether the text matches the regular expression.
+///
+/// An expression that cannot be compiled ✓ matches nothing ✓, so a broken
+/// expression never picks a node by accident ✓.
+pub fn regex_matches(pattern: &str, text: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return false;
+    }
+    match compiled_regex(pattern) {
+        Some(regex) => regex.is_match(text).unwrap_or(false),
+        None => false,
+    }
+}
+
+/// The compiled expression ✓, if it can be compiled ✓.
+///
+/// The expressions are compiled once ✓ and kept ✓, because every node is
+/// compared with every condition ✓ (there are thousands of those ✓).
+fn compiled_regex(pattern: &str) -> Option<fancy_regex::Regex> {
+    let cache = regex_cache();
+    let mut cache = cache.lock().ok()?;
+    if let Some(regex) = cache.get(pattern) {
+        return regex.clone();
+    }
+    let regex = fancy_regex::Regex::new(pattern).ok();
+    // The cache is a help, not a memory: when it grows too much ✓ it is
+    // emptied ✓ and the expressions are compiled again ✓.
+    if cache.len() >= MAX_CACHED_REGEX {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), regex.clone());
+    regex
+}
+
+/// The cache of the compiled expressions ✓.
+fn regex_cache() -> &'static Mutex<HashMap<String, Option<fancy_regex::Regex>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<fancy_regex::Regex>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How many expressions the cache keeps ✓ before it is emptied ✓.
+const MAX_CACHED_REGEX: usize = 256;
+
+/// Whether the expression can be compiled ✓.
+///
+/// The reason it cannot ✓ is what the page says ✓, so the user knows what to
+/// change ✓.
+pub fn regex_problem(pattern: &str) -> Option<String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Some("正则不能为空".to_string());
+    }
+    match fancy_regex::Regex::new(pattern) {
+        Ok(_) => None,
+        Err(error) => Some(format!("正则写错了：{error}")),
     }
 }
 
@@ -576,6 +651,11 @@ pub fn validate(group: &NodeGroup) -> Result<(), String> {
         if condition.operator == ConditionOperator::OneOf && condition.values().is_empty() {
             return Err(format!("第 {position} 个条件至少需要一个值"));
         }
+        if condition.operator == ConditionOperator::Matches {
+            if let Some(problem) = regex_problem(&condition.value) {
+                return Err(format!("第 {position} 个条件的{problem}"));
+            }
+        }
     }
     Ok(())
 }
@@ -597,6 +677,8 @@ pub struct NodeGroupsState {
     pub groups: Vec<NodeGroup>,
     /// Why the groups could not be read, written or validated.
     pub error: Option<String>,
+    /// What the last action did ✓.
+    pub notice: Option<String>,
     /// The groups whose nodes are shown.
     pub expanded: Vec<String>,
     /// The group whose nodes are being tested, if any.
@@ -851,5 +933,91 @@ mod tests {
         assert_eq!(condition.operator, ConditionOperator::Contains);
         condition.field = ConditionField::Kind;
         assert!(!condition.field.supports(condition.operator));
+    }
+
+    /// A condition that matches the name with a regular expression.
+    fn regex_condition(pattern: &str) -> Condition {
+        Condition {
+            field: ConditionField::Name,
+            operator: ConditionOperator::Matches,
+            value: pattern.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_regular_expression_picks_the_nodes_it_names() {
+        let condition = regex_condition("(?i)(🇭🇰|香港)");
+        let facts = NodeFacts {
+            name: "香港 01",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(matches_condition(&condition, &facts));
+        let other = NodeFacts {
+            name: "台湾 01",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(!matches_condition(&condition, &other));
+    }
+
+    #[test]
+    fn the_regular_expression_says_what_the_case_matters() {
+        // Without `(?i)` the case matters ✓.
+        let condition = regex_condition("HK");
+        let facts = NodeFacts {
+            name: "hk 01",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(!matches_condition(&condition, &facts));
+        let indifferent = regex_condition("(?i)HK");
+        assert!(matches_condition(&indifferent, &facts));
+    }
+
+    #[test]
+    fn a_regular_expression_can_look_ahead() {
+        // The expression of the preset group for the AI nodes ✓.
+        let condition = regex_condition("(?i)^(?!.*(🇭🇰|HK|香港|过期)).*(🇺🇸|US|美国|AI|ChatGPT).*$");
+        let wanted = NodeFacts {
+            name: "美国 AI 01",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(matches_condition(&condition, &wanted));
+        let unwanted = NodeFacts {
+            name: "香港 AI 01",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(!matches_condition(&condition, &unwanted));
+    }
+
+    #[test]
+    fn a_broken_regular_expression_picks_nothing() {
+        let condition = regex_condition("([unclosed");
+        let facts = NodeFacts {
+            name: "anything",
+            kind: "Vless",
+            subscription: "sub",
+        };
+        assert!(!matches_condition(&condition, &facts));
+        assert!(regex_problem("([unclosed").is_some());
+        assert!(regex_problem("(?i)香港").is_none());
+    }
+
+    #[test]
+    fn a_broken_regular_expression_is_refused_before_the_group_is_saved() {
+        let group = group(Combinator::All, vec![regex_condition("([unclosed")]);
+        let error = validate(&group).unwrap_err();
+        assert!(error.contains("第 1 个条件"), "{error}");
+        assert!(error.contains("正则"), "{error}");
+    }
+
+    #[test]
+    fn the_regular_expression_is_only_on_the_name() {
+        assert!(ConditionField::Name.supports(ConditionOperator::Matches));
+        assert!(!ConditionField::Kind.supports(ConditionOperator::Matches));
+        assert!(!ConditionField::Subscription.supports(ConditionOperator::Matches));
     }
 }

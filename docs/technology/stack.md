@@ -31,6 +31,7 @@
 | tree-sitter 与 tree-sitter-yaml | 已移除 ✓（ADR 0034 ✓） | 不再进依赖树 ✓ | 原为内置代码编辑器的 YAML 高亮与折叠 ✓，那个编辑器已经没有了 ✓ | 项目代码不调用 tree-sitter API ✓ | https://tree-sitter.github.io/tree-sitter/ |
 | objc2 与 objc2-foundation | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`；以 lockfile 为准 | 运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）与读取 `NSData`；问菜单栏所在屏幕的缩放（`-[NSScreen backingScaleFactor]`，托盘图标的位置是物理像素，要换算成点） | 仅 `src/tray.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-foundation/ |
 | tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |
+| fancy-regex | 已采用 | `0.20.0`；以 lockfile 为准 ✓ | 出口分组的正则条件 ✓（支持前后查找 ✓，ADR 0035 ✓） | 仅 `src/features/node_groups/` ✓；项目代码不直接写正则 ✓ | https://docs.rs/fancy-regex/ |
 | log | 已采用 | `0.4`；实际版本见 lockfile | 日志的门面：程序用 `log::info!` 一类的宏写日志，由 `features/logging` 里的 logger 写进轮转的日志文件 | 仅 `src/features/logging/` 放 logger；其余模块只调 `features::logging` 的 `info/warn/error` | https://docs.rs/log/ |
 | image | 已采用 | `0.25`，仅 `png` 特性 | 解码应用图标（PNG）与托盘图标的像素 | 仅 `src/tray.rs` | https://docs.rs/image/ |
 | winres | 已采用（仅 Windows 目标，构建期） | `0.1` | 把 `src/icon/windows/CatHead-color.ico` 嵌进可执行文件的资源 | 仅 `build.rs`（`cfg(windows)` 分支） | https://docs.rs/winres/ |
@@ -129,6 +130,21 @@
 - **升级策略：** 跟随兼容版本升级并运行订阅解析测试。
 - **回退策略：** 移除 Base64 支持会影响需求，不建议；如回退必须先发布格式说明。
 - **关联文档：** `docs/decisions/0007-subscription-sqlite-flat-mihomo-config.md`。
+
+### fancy-regex（出口分组的正则）
+
+- **状态：** 已采用（见 `docs/decisions/0035-regex-for-exit-groups.md` ✓）。
+- **用途：** 出口分组挑节点的正则 ✓（普通正则 ✓ 加上前后查找 ✓）✓。
+- **版本策略：** `fancy-regex = "0.20.0"` ✓，以 lockfile 为准 ✓。
+- **使用范围：** 仅 `src/features/node_groups/` ✓；编好的正则留在进程里 ✓（带锁的表 ✓）✓。
+- **禁止范围：** 不在别的模块里用正则 ✓（节点名和订阅名的匹配 ✓ 仍然是「包含」✓）。
+- **选择理由：** 用户给的分组清单里的正则 ✓ 原样就能用 ✓（其中一条用了前查找 ✓）✓。
+- **替代方案：** 用 `regex` ✓ 并把那条拆成两个条件 ✓（没有新依赖 ✓，但清单里的正则 ✗ 用不了 ✓）；
+  自己写正则引擎 ✗（边角太多 ✗）。
+- **许可证：** MIT ✓（已在 crates.io 核对 ✓）。
+- **风险与约束：** 前后查找是回溯的 ✓ → 写得不好的正则会慢 ✓ → 它自带回溯上限 ✓。
+- **验证命令：** `cargo check`、`cargo test`、`cargo clippy --all-targets --all-features -D warnings` ✓。
+- **升级策略：** 随项目一起升 ✓；换库之前 ✓ 先看清单里的正则还能不能用 ✓。
 
 ### gpui-component 与 tree-sitter
 

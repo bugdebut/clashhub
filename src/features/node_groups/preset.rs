@@ -1,0 +1,144 @@
+//! The exit groups the program ships with.
+//!
+//! The file `src/config/default_exit_groups.yaml` holds the groups: a name and
+//! the regular expression that picks the nodes. They are the groups a user
+//! usually wants, so a new installation starts with them.
+//!
+//! The groups are ordinary groups once they are in the database: they can be
+//! renamed, their conditions changed, disabled and deleted. A group the
+//! machine already has by name is not replaced — a name the user gave comes
+//! first.
+
+use serde_yaml::Value;
+
+use crate::features::node_groups::{Condition, ConditionField, ConditionOperator, NodeGroup};
+
+/// The file the preset groups come from.
+pub const DEFAULT_EXIT_GROUPS_YAML: &str = include_str!("../../config/default_exit_groups.yaml");
+
+/// The groups the program ships with.
+///
+/// Every group picks its nodes with one regular expression ✓, on the name the
+/// node page shows ✓.
+pub fn groups() -> Result<Vec<NodeGroup>, String> {
+    let document: Value = serde_yaml::from_str(DEFAULT_EXIT_GROUPS_YAML)
+        .map_err(|error| format!("预置出口分组文件解析失败：{error}"))?;
+    let list = document
+        .get("groups")
+        .and_then(Value::as_sequence)
+        .ok_or("预置出口分组文件里没有 groups")?;
+    let mut groups = Vec::new();
+    for (position, value) in list.iter().enumerate() {
+        let Some(mapping) = value.as_mapping() else {
+            continue;
+        };
+        let Some(name) = text(mapping, "name") else {
+            continue;
+        };
+        let Some(pattern) = text(mapping, "pattern") else {
+            continue;
+        };
+        let mut group = NodeGroup::new(name);
+        group.position = position as i64;
+        group.conditions = vec![Condition {
+            field: ConditionField::Name,
+            operator: ConditionOperator::Matches,
+            value: pattern,
+        }];
+        groups.push(group);
+    }
+    Ok(groups)
+}
+
+/// The preset groups the machine does not have yet.
+///
+/// A group the machine has by name ✓ is left alone ✓: the name the user gave
+/// comes first ✓.
+pub fn missing(presets: &[NodeGroup], existing: &[NodeGroup]) -> Vec<NodeGroup> {
+    presets
+        .iter()
+        .filter(|preset| !existing.iter().any(|group| group.name == preset.name))
+        .cloned()
+        .collect()
+}
+
+/// The text of a field of the file.
+fn text(mapping: &serde_yaml::Mapping, key: &str) -> Option<String> {
+    mapping
+        .get(Value::String(key.to_string()))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preset_groups_are_the_ones_the_file_names() {
+        let groups = groups().unwrap();
+        assert_eq!(groups.len(), 33);
+        let names: Vec<&str> = groups.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names[0], "香港");
+        assert_eq!(names[21], "专线节点");
+        assert_eq!(names[28], "AI专用");
+        assert_eq!(names[32], "游戏加速");
+    }
+
+    #[test]
+    fn every_preset_group_picks_its_nodes_with_one_regular_expression() {
+        for group in groups().unwrap() {
+            assert_eq!(group.conditions.len(), 1, "{}", group.name);
+            let condition = &group.conditions[0];
+            assert_eq!(condition.field, ConditionField::Name, "{}", group.name);
+            assert_eq!(
+                condition.operator,
+                ConditionOperator::Matches,
+                "{}",
+                group.name
+            );
+            assert!(
+                crate::features::node_groups::regex_problem(&condition.value).is_none(),
+                "{}: {:?}",
+                group.name,
+                condition.value
+            );
+            assert!(group.enabled, "{}", group.name);
+        }
+    }
+
+    #[test]
+    fn the_regular_expression_of_a_preset_group_is_the_one_that_was_given() {
+        let groups = groups().unwrap();
+        let hong_kong = groups
+            .iter()
+            .find(|group| group.name == "香港")
+            .expect("there is a group for Hong Kong");
+        assert_eq!(
+            hong_kong.conditions[0].value,
+            "(?i)(🇭🇰|(?:^|[^A-Za-z])HK(?:G)?(?:[^A-Za-z]|$)|香港|深港)"
+        );
+    }
+
+    #[test]
+    fn the_groups_the_machine_already_has_are_left_alone() {
+        let mut mine = NodeGroup::new("香港".to_string());
+        mine.conditions = vec![Condition {
+            field: ConditionField::Name,
+            operator: ConditionOperator::Contains,
+            value: "HK".to_string(),
+        }];
+        let missing = missing(&groups().unwrap(), &[mine]);
+        assert_eq!(
+            missing.len(),
+            32,
+            "the group the machine has is not added again"
+        );
+        assert!(
+            !missing.iter().any(|group| group.name == "香港"),
+            "the group of the machine is the one that stays"
+        );
+    }
+}

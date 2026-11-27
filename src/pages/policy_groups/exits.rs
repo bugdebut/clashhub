@@ -70,6 +70,15 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                     }
                 })
         }))
+        .children(app.node_groups.notice.iter().map(|notice| {
+            Alert::info(SharedString::from("exit-group-notice"), notice.clone())
+                .banner()
+                .on_close(|_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, _| app.node_groups.notice = None);
+                    }
+                })
+        }))
         .child(page_header(cx))
         .child(group_list(app, window, cx))
 }
@@ -90,13 +99,29 @@ fn page_header(cx: &mut Context<App>) -> Div {
                 .child("按条件把节点分成出口分组：名称包含某段文字、协议、订阅。拖动卡片可以排序，右键点击可以编辑或删除。"),
         )
         .child(
-            Button::new("exit-group-create")
-                .primary()
-                .small()
-                .label("新建出口分组")
-                .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
-                    open_group_dialog(window, cx, None);
-                }),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("exit-group-import-presets")
+                        .small()
+                        .label("导入预置分组")
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            if let Some(app) = app_entity(window, cx) {
+                                app.update(cx, |app, cx| app.import_exit_group_presets(cx));
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("exit-group-create")
+                        .primary()
+                        .small()
+                        .label("新建出口分组")
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            open_group_dialog(window, cx, None);
+                        }),
+                ),
         )
 }
 
@@ -1109,7 +1134,15 @@ fn condition_row(state: &Entity<GroupEditorState>, index: usize, cx: &gpui_kit::
         .child(operator_picker)
         .flex_1()
         .min_w_0()
-        .child(Input::new(&value).aria_label("条件值"))
+        .child(
+            Input::new(&value).aria_label(if operator == ConditionOperator::Matches {
+                // The value of a regular expression is a pattern ✓, so the field
+                // says so ✓.
+                "正则"
+            } else {
+                "条件值"
+            }),
+        )
         .child(remove)
         .into_any_element()
 }
