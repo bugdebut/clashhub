@@ -243,3 +243,57 @@ fn the_policy_page_has_all_of_its_tabs(cx: &mut TestAppContext) {
         }
     });
 }
+
+/// The reminder that a subscription is about to end is right after its name ✓.
+///
+/// The name is what the reader looks at ✓, so the reminder sits next to it ✓
+/// instead of a line below ✓.
+#[gpui_kit::test]
+fn the_reminder_of_an_expiring_subscription_is_after_its_name(cx: &mut TestAppContext) {
+    use crate::features::subscription_manager::model::{Subscription, SubscriptionUsage};
+
+    cx.update(init);
+    let (window, app) = open(cx, Page::Subscriptions);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let subscription = Subscription {
+        id: "s1".to_string(),
+        name: "示例订阅".to_string(),
+        url: "https://example.com/sub".to_string(),
+        user_agent: "clash.mate".to_string(),
+        enabled: true,
+        auto_update: true,
+        file_name: "s1.yaml".to_string(),
+        usage: SubscriptionUsage {
+            upload: 0,
+            download: 0,
+            total: 0,
+            expire: Some(now + 3 * 24 * 60 * 60),
+        },
+        updated_at: now,
+        created_at: now,
+        name_prefix: String::new(),
+        last_error: None,
+        node_count: 3,
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.subscriptions.items = vec![subscription];
+        })
+    });
+    draw(cx, window, |window, _cx| {
+        let name = window.find("subscription-name-s1").bounds();
+        let reminder = window.find("subscription-expiry-s1").bounds();
+        assert!(
+            reminder.origin.x + px(2.) >= name.origin.x + name.size.width,
+            "the reminder is not after the name"
+        );
+        assert!(
+            reminder.origin.y < name.origin.y + name.size.height
+                && name.origin.y < reminder.origin.y + reminder.size.height,
+            "the reminder is not on the same line as the name"
+        );
+    });
+}

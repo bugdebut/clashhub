@@ -17,6 +17,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::*;
 
 use crate::app::App;
@@ -497,10 +498,18 @@ fn subscription_card(
                 .child(enabled_dot(enabled, cx))
                 .child(
                     div()
+                        .id(SharedString::from(format!(
+                            "subscription-name-{}",
+                            subscription.id
+                        )))
                         .font_semibold()
                         .truncate()
-                        .child(subscription.name.clone()),
+                        .child(subscription.name.clone())
+                        .test_support(),
                 )
+                // A subscription that is about to end says so right after its
+                // name, so the reminder is where the name is read.
+                .children(expiry_badge(subscription, now, cx))
                 // A subscription that keeps out of the automatic update says
                 // so with a crossed out refresh right after its name.
                 .children(auto_update_off)
@@ -516,44 +525,36 @@ fn subscription_card(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap_3()
                 .text_sm()
+                .text_color(cx.theme().muted_foreground)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Icon::new(IconName::Network).with_size(Size::Small))
-                                .child(format!("{} 个节点", subscription.node_count)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Icon::new(IconName::RefreshCw).with_size(Size::Small))
-                                .child(format_relative_time(subscription.updated_at, now)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Icon::new(IconName::Calendar).with_size(Size::Small))
-                                .child(match subscription.usage.expire {
-                                    Some(expire) => format_unix_date(expire),
-                                    None => "无到期信息".to_string(),
-                                }),
-                        ),
+                        .gap_1()
+                        .child(Icon::new(IconName::Network).with_size(Size::Small))
+                        .child(format!("{} 个节点", subscription.node_count)),
                 )
-                .child(expiry_badge(subscription, now, cx)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(Icon::new(IconName::RefreshCw).with_size(Size::Small))
+                        .child(format_relative_time(subscription.updated_at, now)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(Icon::new(IconName::Calendar).with_size(Size::Small))
+                        .child(match subscription.usage.expire {
+                            Some(expire) => format_unix_date(expire),
+                            None => "无到期信息".to_string(),
+                        }),
+                ),
         )
         .child(
             div()
@@ -650,9 +651,23 @@ fn auto_update_off_icon(id: &str, cx: &mut Context<App>) -> impl IntoElement {
         )
 }
 
-fn expiry_badge(subscription: &Subscription, now: u64, cx: &mut Context<App>) -> Div {
-    if subscription.usage.expiring_soon(now) {
+/// The reminder that a subscription is about to end.
+///
+/// It sits right after the name of the subscription, so the reader meets it
+/// where the name is read. A subscription that is not about to end has no
+/// reminder, and no empty space is kept for one.
+fn expiry_badge(
+    subscription: &Subscription,
+    now: u64,
+    cx: &mut Context<App>,
+) -> Option<gpui_kit::base::ObservedElement<Stateful<Div>>> {
+    subscription.usage.expiring_soon(now).then(|| {
         div()
+            .id(SharedString::from(format!(
+                "subscription-expiry-{}",
+                subscription.id
+            )))
+            .flex_shrink_0()
             .rounded_full()
             .px_2()
             .py_0p5()
@@ -661,9 +676,8 @@ fn expiry_badge(subscription: &Subscription, now: u64, cx: &mut Context<App>) ->
             .bg(cx.theme().warning.opacity(0.14))
             .text_color(cx.theme().warning)
             .child("即将过期")
-    } else {
-        div()
-    }
+            .test_support()
+    })
 }
 
 struct EditSubscriptionDialogState {
