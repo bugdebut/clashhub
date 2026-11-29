@@ -5332,7 +5332,7 @@ mod node_ids_tests {
         // same time would otherwise open the same database.
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-node-ids-test-{}-{}",
+            "clashhub-node-ids-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));

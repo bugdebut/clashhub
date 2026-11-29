@@ -4,11 +4,11 @@
 
 ## 目标
 
-在 macOS 上阻止 Yanet-Clash 启动 `com.apple.SafariPlatformSupport.Helper` 形式的 "AutoFill (Yanet-Clash)" 辅助进程。
+在 macOS 上阻止 ClashHub 启动 `com.apple.SafariPlatformSupport.Helper` 形式的 "AutoFill (ClashHub)" 辅助进程。
 
 ## 验收标准（未达成）
 
-1. 切换到包含输入框的页面后，不再出现新的 `AutoFill (Yanet-Clash)` 进程。**未达成。**
+1. 切换到包含输入框的页面后，不再出现新的 `AutoFill (ClashHub)` 进程。**未达成。**
 2. 输入框功能不回退。
 3. 非 macOS 构建不受影响。
 4. 门禁通过。**已通过（补丁撤回后重新验证，见下）。**

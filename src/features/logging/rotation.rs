@@ -194,26 +194,26 @@ mod tests {
     fn names_the_rotated_files_after_the_day_and_the_time() {
         let at = moment(2026, 11, 5);
         assert_eq!(
-            rotated_name("yanet-clash", RotationReason::Date, &at),
-            "yanet-clash.2026-11-05.log"
+            rotated_name("clashhub", RotationReason::Date, &at),
+            "clashhub.2026-11-05.log"
         );
         assert_eq!(
-            rotated_name("yanet-clash", RotationReason::Size, &at),
-            "yanet-clash.2026-11-05.12-00-00.log"
+            rotated_name("clashhub", RotationReason::Size, &at),
+            "clashhub.2026-11-05.12-00-00.log"
         );
-        assert_eq!(current_name("yanet-clash"), "yanet-clash.log");
+        assert_eq!(current_name("clashhub"), "clashhub.log");
     }
 
     #[test]
     fn tells_the_rotated_files_from_the_one_that_is_written_to() {
-        assert!(is_rotated_file("yanet-clash", "yanet-clash.2026-11-05.log"));
+        assert!(is_rotated_file("clashhub", "clashhub.2026-11-05.log"));
         assert!(is_rotated_file(
-            "yanet-clash",
-            "yanet-clash.2026-11-05.12-00-00.log"
+            "clashhub",
+            "clashhub.2026-11-05.12-00-00.log"
         ));
-        assert!(!is_rotated_file("yanet-clash", "yanet-clash.log"));
-        assert!(!is_rotated_file("yanet-clash", "mihomo.log"));
-        assert!(!is_rotated_file("yanet-clash", "yanet-clash.txt"));
+        assert!(!is_rotated_file("clashhub", "clashhub.log"));
+        assert!(!is_rotated_file("clashhub", "mihomo.log"));
+        assert!(!is_rotated_file("clashhub", "clashhub.txt"));
     }
 
     #[test]

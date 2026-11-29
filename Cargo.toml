@@ -1,11 +1,11 @@
 [package]
-name = "yanet-clash"
+name = "clashhub"
 version = "0.1.0"
 edition = "2021"
 description = "A GPUI Kit desktop client for managing mihomo, subscriptions, and application settings."
 
 [[bin]]
-name = "Yanet-Clash"
+name = "ClashHub"
 path = "src/main.rs"
 
 [dependencies]

@@ -156,7 +156,7 @@ fn download_url(
 ) -> Result<(), String> {
     let mut response = client
         .get(url)
-        .header("User-Agent", "yanet-clash")
+        .header("User-Agent", "ClashHub")
         .send()
         .map_err(|error| format!("请求失败：{error}"))?;
     let status = response.status();
@@ -209,7 +209,7 @@ mod tests {
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "yanet-clash-geodata-test-{}-{name}",
+            "clashhub-geodata-test-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);

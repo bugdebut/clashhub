@@ -24,7 +24,7 @@ APP_ICON (256x256 PNG) ──decode──► RgbaImage ──► NSImage ──�
 
 - 图片直接从编译进可执行文件的 PNG 字节解码（`image` crate 已有）。
 - 用 `NSData::with_bytes` + `NSImage::initWithData:` 得到 `NSImage`，
-  不再写临时文件（原来写 `/tmp/yanet-clash-icon.png`）。
+  不再写临时文件（原来写 `/tmp/clashhub-icon.png`）。
 - 能力检测：`AnyClass::instance_method(sel!(setApplicationIconImage:))`。
   这里必须是**实例方法**检测；原来的 `class.responds_to(...)` 查的是类方法，
   永远为 `false`。
@@ -36,10 +36,10 @@ APP_ICON (256x256 PNG) ──decode──► RgbaImage ──► NSImage ──�
 ### macOS 打包：`scripts/build-macos-app.sh`
 
 ```text
-dist/Yanet-Clash.app/
+dist/ClashHub.app/
 └── Contents/
     ├── Info.plist
-    ├── MacOS/Yanet-Clash          ← cargo build --release 的产物
+    ├── MacOS/ClashHub          ← cargo build --release 的产物
     └── Resources/CatHead.icns     ← src/icon/macos/CatHead.icns
 ```
 
@@ -47,9 +47,9 @@ dist/Yanet-Clash.app/
 
 | 键 | 值 | 作用 |
 |---|---|---|
-| `CFBundleIdentifier` | `com.yanet.clash` | bundle 标识 |
-| `CFBundleName` / `CFBundleDisplayName` | `Yanet-Clash` | 名字 |
-| `CFBundleExecutable` | `Yanet-Clash` | 可执行文件名 |
+| `CFBundleIdentifier` | `com.clashhub.app` | bundle 标识 |
+| `CFBundleName` / `CFBundleDisplayName` | `ClashHub` | 名字 |
+| `CFBundleExecutable` | `ClashHub` | 可执行文件名 |
 | `CFBundleIconFile` | `CatHead` | 图标文件（不含扩展名） |
 | `CFBundlePackageType` | `APPL` | 应用类型 |
 | `LSUIElement` | 不设置 | 需要 Dock 图标和菜单栏，所以**不是**后台应用 |
@@ -57,14 +57,14 @@ dist/Yanet-Clash.app/
 脚本流程：
 
 1. `cargo build --release`；
-2. 建 `dist/Yanet-Clash.app` 目录结构；
+2. 建 `dist/ClashHub.app` 目录结构；
 3. 复制可执行文件到 `Contents/MacOS/`；
 4. 复制 `src/icon/macos/CatHead.icns` 到 `Contents/Resources/`；
 5. 生成 `Info.plist`；
 6. `codesign --force --deep --sign -`（ad-hoc 签名，避免 Gatekeeper 报
    「已损坏」；失败不致命）。
 
-启动：`open dist/Yanet-Clash.app`。`open` 交给 LaunchServices，
+启动：`open dist/ClashHub.app`。`open` 交给 LaunchServices，
 **不会**附带终端窗口。
 
 ### Windows：无控制台 + 资源图标
@@ -82,7 +82,7 @@ Rust 的 `windows_subsystem` 是 `[package]` 下的属性：
 
 ```toml
 [package]
-name = "yanet-clash"
+name = "clashhub"
 windows_subsystem = "windows"
 ```
 

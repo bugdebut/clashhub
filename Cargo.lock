@@ -976,6 +976,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clashhub"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fancy-regex",
+ "flate2",
+ "gpui-kit",
+ "image",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "reqwest",
+ "rs-grid-icons",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tray-icon",
+ "winres",
+ "zip",
+]
+
+[[package]]
 name = "cocoa"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9053,32 +9079,6 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
-
-[[package]]
-name = "yanet-clash"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "fancy-regex",
- "flate2",
- "gpui-kit",
- "image",
- "libc",
- "log",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "reqwest",
- "rs-grid-icons",
- "rusqlite",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serde_yaml",
- "tray-icon",
- "winres",
- "zip",
-]
 
 [[package]]
 name = "yazi"

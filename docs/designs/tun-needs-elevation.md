@@ -24,7 +24,7 @@ macOS 上让一个进程长期以 root 身份跑 ✓ 的办法 ✓ 是 launchd �
 
 所以 ✓：
 
-1. 程序把一份 plist 写到 `/Library/LaunchDaemons/com.yanet.clash.core.plist` ✓，内容是 ✓：
+1. 程序把一份 plist 写到 `/Library/LaunchDaemons/com.clashhub.core.plist` ✓，内容是 ✓：
    程序自己 ✓ + `--core-service` ✓ + 数据目录 ✓。
 2. 用 macOS 的授权框装它 ✓（`do shell script ... with administrator privileges` ✓）→ **系统问一次
    管理员密码** ✓。

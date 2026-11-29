@@ -9,7 +9,7 @@
 1. `shell.main_menu` 不显示任何导航项目，保留现有顶栏外观与应用标题。
 2. `shell.sidebar` 的“应用设置”入口保持可用，页面 ID 不变。
 3. `cargo run` 和发布版本均不把 `core/` 创建到仓库或进程当前工作目录。
-4. macOS 使用 `~/Library/Application Support/yanet-clash/core`；Linux 使用 `$XDG_DATA_HOME/yanet-clash/core`（未设置时为 `~/.local/share/yanet-clash/core`）；Windows 使用 `%APPDATA%/yanet-clash/core`。
+4. macOS 使用 `~/Library/Application Support/clashhub/core`；Linux 使用 `$XDG_DATA_HOME/clashhub/core`（未设置时为 `~/.local/share/clashhub/core`）；Windows 使用 `%APPDATA%/clashhub/core`。
 5. 下载、临时文件、版本读取与安装检查统一使用新路径。
 6. 无法确定平台数据目录时返回可见错误，不静默回退到仓库目录。
 

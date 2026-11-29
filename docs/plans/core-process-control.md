@@ -11,7 +11,7 @@
 - 本地版本只在 `App::default()` 中同步读取一次（`app.rs`），安装后更新；不会随页面切换或运行状态刷新。
 - `check_core_update` 检查的是 **远程**最新版本（GitHub），用于"更新内核"徽标，与本地版本检查不同。
 - 没有任何启动内核的代码。`runtime.yaml` 目前不被内核读取。
-- 内核二进制位于 `~/Library/Application Support/yanet-clash/core/mihomo`。
+- 内核二进制位于 `~/Library/Application Support/clashhub/core/mihomo`。
 
 ## 页面与区域
 

@@ -877,7 +877,7 @@ rules:
 
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-presets-test-{}-{}",
+            "clashhub-presets-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

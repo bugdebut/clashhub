@@ -28,16 +28,16 @@ ADR 0006 让程序有了托盘图标，也把窗口和托盘图标绑在一起�
    退回「没有图标」而不是崩溃。
 
 2. **图片从字节解码，不再写临时文件**。原来把 PNG 写到
-   `/tmp/yanet-clash-icon.png` 再让 AppKit 读文件。现在用 `NSData::with_bytes`
+   `/tmp/clashhub-icon.png` 再让 AppKit 读文件。现在用 `NSData::with_bytes`
    + `-[NSImage initWithData:]` 直接给字节，少一次磁盘往返，也不留临时文件。
 
 3. **bundle 是图标的正式来源，代码只是补位**。macOS 上 Dock 的图标来自 app
    bundle 的 `Info.plist`（`CFBundleIconFile`）。所以加了
-   `scripts/build-macos-app.sh`：产出 `dist/Yanet-Clash.app`，里面有
+   `scripts/build-macos-app.sh`：产出 `dist/ClashHub.app`，里面有
    `Contents/Resources/CatHead.icns` 和对应的 `Info.plist`。代码里的
    `setApplicationIconImage:` 只负责**裸可执行文件**（`cargo run`）的情况。
 
-4. **macOS 上「不显示终端窗口」靠 bundle 启动**。`open dist/Yanet-Clash.app`
+4. **macOS 上「不显示终端窗口」靠 bundle 启动**。`open dist/ClashHub.app`
    把应用交给 LaunchServices，不附带终端。这是 macOS 上唯一能做到的办法 ——
    任何从终端启动的进程都属于那个终端。
 
@@ -57,7 +57,7 @@ ADR 0006 让程序有了托盘图标，也把窗口和托盘图标绑在一起�
 ## 后果
 
 - `cargo run` 和裸可执行文件在 Dock 里显示 CatHead 图标。
-- `dist/Yanet-Clash.app` 有正式的应用图标（Finder、Dock、`open` 都对），并且
+- `dist/ClashHub.app` 有正式的应用图标（Finder、Dock、`open` 都对），并且
   启动不带终端窗口。
 - Windows 的可执行文件不弹控制台，并且有内嵌图标。
 - 应用多了一个 `scripts/` 目录和一个 `build.rs`。它们只做打包和资源嵌入，不进

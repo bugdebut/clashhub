@@ -4,9 +4,9 @@
 
 mihomo 内核、临时下载文件和后续配置统一从 `app_data_dir()` 派生，不使用进程当前工作目录。
 
-- macOS：`~/Library/Application Support/yanet-clash`
-- Linux：`$XDG_DATA_HOME/yanet-clash` 或 `~/.local/share/yanet-clash`
-- Windows：`%APPDATA%/yanet-clash`
+- macOS：`~/Library/Application Support/clashhub`
+- Linux：`$XDG_DATA_HOME/clashhub` 或 `~/.local/share/clashhub`
+- Windows：`%APPDATA%/clashhub`
 
 ## 原因
 

@@ -1142,7 +1142,7 @@ mod tests {
     fn temporary_store() -> (SubscriptionStore, PathBuf) {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-subscription-test-{}-{}-{}",
+            "clashhub-subscription-test-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1174,7 +1174,7 @@ mod tests {
     /// with one row, and returns its path.
     fn legacy_v1_database(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-subscription-legacy-{}-{name}",
+            "clashhub-subscription-legacy-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);

@@ -38,7 +38,7 @@ pub fn render(cx: &mut Context<App>) -> Div {
         .bg(theme.secondary)
         .border_b_1()
         .border_color(theme.border)
-        .child(div().text_sm().font_semibold().child("Yanet-Clash"))
+        .child(div().text_sm().font_semibold().child("ClashHub"))
         .child(div().flex_1())
         .child(
             Button::new("toggle-theme")

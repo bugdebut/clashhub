@@ -18,7 +18,7 @@ Set-Location $Root
 $Debug = $args -contains "-Debug"
 $Profile = if ($Debug) { "debug" } else { "release" }
 
-$AppName = "Yanet-Clash"
+$AppName = "ClashHub"
 $Dist = Join-Path $Root "dist"
 $Stage = Join-Path $Dist $AppName
 $Version = (Select-String -Path (Join-Path $Root "Cargo.toml") -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value

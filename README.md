@@ -1,4 +1,4 @@
-# Yanet-Clash
+# ClashHub
 
 A GPUI Kit desktop client for managing mihomo, subscriptions, and application settings.
 
@@ -38,10 +38,10 @@ macOS:
 ```bash
 scripts/build-macos-app.sh            # release build
 scripts/build-macos-app.sh --debug    # debug build
-open dist/Yanet-Clash.app
+open dist/ClashHub.app
 ```
 
-The script writes `dist/Yanet-Clash.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears. It needs `cargo` (Rust via <https://rustup.rs>) and the command line tools of Xcode (`xcode-select --install`).
+The script writes `dist/ClashHub.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears. It needs `cargo` (Rust via <https://rustup.rs>) and the command line tools of Xcode (`xcode-select --install`).
 
 Windows:
 
@@ -49,7 +49,7 @@ Windows:
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 ```
 
-The script writes `dist/Yanet-Clash-<version>-windows-x86_64.zip` with the executable in it. The executable never opens a console window (the program is built with `windows_subsystem = "windows"`), and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+The script writes `dist/ClashHub-<version>-windows-x86_64.zip` with the executable in it. The executable never opens a console window (the program is built with `windows_subsystem = "windows"`), and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
 
 Linux:
 
@@ -58,7 +58,7 @@ scripts/build-linux.sh               # release build
 sudo scripts/install-linux.sh        # install it (to /usr/local/bin and /usr/share)
 ```
 
-The build script writes `dist/yanet-clash-<version>-linux-x86_64.tar.gz` with the executable, the icon for the icon theme and the menu entry for the applications menu. The install script puts them in the usual places; it needs `tar` for the build and root for the install.
+The build script writes `dist/clashhub-<version>-linux-x86_64.tar.gz` with the executable, the icon for the icon theme and the menu entry for the applications menu. The install script puts them in the usual places; it needs `tar` for the build and root for the install.
 
 The Dock icon of the bare executable (without the bundle) is set at runtime through `-[NSApplication setApplicationIconImage:]`, so `cargo run` shows the CatHead icon as well.
 
@@ -91,17 +91,19 @@ The tests of the pages live in `src/pages/render_tests.rs`: they draw the progra
 
 ## Checking for a new version of the program
 
-The About page has a 检查更新 button. It asks GitHub for the newest release of the repository the program configuration names (`update-repository` in `application.yaml`, `yanet-clash/yanet-clash` by default) and says out loud whether there is a newer version; when there is one, a button opens the page of the releases. The request runs on a thread of its own, so the interface does not wait for the network, and a network that does not answer is not an error: the page then says that nothing was found.
+The About page has a 检查更新 button. It asks GitHub for the newest release of the repository the program configuration names (`update-repository` in `application.yaml`, `clashhub/clashhub` by default) and says out loud whether there is a newer version; when there is one, a button opens the page of the releases. The request runs on a thread of its own, so the interface does not wait for the network, and a network that does not answer is not an error: the page then says that nothing was found.
 
 ## Application data
 
 Mihomo and future configuration files are stored outside the repository. The core directory is:
 
-- macOS: `~/Library/Application Support/yanet-clash/core`
-- Linux: `$XDG_DATA_HOME/yanet-clash/core`, or `~/.local/share/yanet-clash/core`
-- Windows: `%APPDATA%/yanet-clash/core`
+- macOS: `~/Library/Application Support/clashhub/core`
+- Linux: `$XDG_DATA_HOME/clashhub/core`, or `~/.local/share/clashhub/core`
+- Windows: `%APPDATA%/clashhub/core`
 
-The Mihomo configuration page reads the embedded `src/config/default.yaml` Mihomo fields from the top level to build Global, DNS, TUN, and NTP settings with GPUI Kit. Edits are saved automatically as sparse top-level overrides in `settings.yaml` beside the `core` directory (for example, `~/Library/Application Support/yanet-clash/settings.yaml` on macOS), matching the mihomo configuration structure. Legacy `mihomo.root` override files are still read and are migrated on the next save. Continuous text edits are debounced; discrete controls and reset save immediately. The outgoing network card (`interface-name`) is empty by default, so the core picks it from the system routing table; pinning a card that has no IP address makes every node fail to connect and the per-node speed test answers with HTTP 503.
+The program was called `yanet-clash` before it was renamed to ClashHub, so its data directory was called `yanet-clash` too. The first start after the rename moves that directory to the new name — the whole directory when the new one is not there yet, and the entries of the old one into the new one when it is — so the subscriptions, the settings and the logs of the user are not lost. The core the program started is stopped before the move, because it still points at the old directory.
+
+The Mihomo configuration page reads the embedded `src/config/default.yaml` Mihomo fields from the top level to build Global, DNS, TUN, and NTP settings with GPUI Kit. Edits are saved automatically as sparse top-level overrides in `settings.yaml` beside the `core` directory (for example, `~/Library/Application Support/clashhub/settings.yaml` on macOS), matching the mihomo configuration structure. Legacy `mihomo.root` override files are still read and are migrated on the next save. Continuous text edits are debounced; discrete controls and reset save immediately. The outgoing network card (`interface-name`) is empty by default, so the core picks it from the system routing table; pinning a card that has no IP address makes every node fail to connect and the per-node speed test answers with HTTP 503.
 The embedded `src/config/default.yaml` holds the default Mihomo configuration of the program: the global settings, the DNS, the TUN, the NTP and the geo files. The rule sets are not part of it: a rule set belongs to the routing rule that points at it, so the program writes the `rule-providers` of the runtime configuration itself. The routing rules of the page know the kind `RULE-SET`, and the editor of such a rule asks for the settings of the set (the type — `http`, `file` or `inline` — the address, the behaviour — `classical`, `domain` or `ipcidr` — the format — `yaml`, `text` or `mrs` — the update interval in seconds and the path); the name of the set is the content of the rule. The core downloads the set itself, into the data directory, so a rule of that kind needs nothing else in the configuration. The rules about the target address (the IP ranges, the IP suffixes, the autonomous systems, the country codes and the rule sets) carry the extra parameters of the core: 不解析域名 (`no-resolve`) and 匹配来源 IP (`src`).
 
 A new installation starts with the policy groups and the routing rules of `src/config/default_policy.yaml`, which is in the Mihomo format: the `proxy-groups` give the settings of the groups (the name, the strategy, the health check URL, the interval, the lazy mode and the icon), the `rules` give the routing rules and the `rule-providers` give the settings of the rule sets the rules point at. The members of the groups are the application's own, so every group holds the built-in group with the exit groups first. The two built-in groups (默认节点 and 漏网之鱼) are the application's own as well. An installation that already has groups or rules of its own is left alone.

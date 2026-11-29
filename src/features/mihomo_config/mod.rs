@@ -826,7 +826,7 @@ mod tests {
     fn temporary_settings_path() -> PathBuf {
         let id = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "yanet-clash-test-{}-{id}/settings.yaml",
+            "clashhub-test-{}-{id}/settings.yaml",
             std::process::id()
         ))
     }

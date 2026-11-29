@@ -4,14 +4,14 @@
 
 ## 背景
 
-在 macOS 上启动 Yanet-Clash 并切换到包含输入框的页面（如 `page.mihomo`）时，系统会为应用启动 `com.apple.SafariPlatformSupport.Helper` 形式的 AutoFill 辅助进程，LaunchServices 中显示为 `AutoFill (Yanet-Clash)`。
+在 macOS 上启动 ClashHub 并切换到包含输入框的页面（如 `page.mihomo`）时，系统会为应用启动 `com.apple.SafariPlatformSupport.Helper` 形式的 AutoFill 辅助进程，LaunchServices 中显示为 `AutoFill (ClashHub)`。
 
 调试时的初步结论是：gpui-component 的输入框渲染时调用 `sync_native_content_type`，进而调用 gpui-base 的 `set_text_content_type`，给 NSView 挂上 `NSTextContent` 协议，从而触发 AutoFill。
 
 ## 尝试与结果
 
 1. 在 gpui-base 的 macOS `set_text_content_type` 中加入 no-op，并通过 `[patch.crates-io]` 指向 `vendor/gpui-base`。编译、fmt、clippy 均通过。
-2. 运行验证：补丁版本启动后，切换到包含输入框的页面，仍然出现 `AutoFill (Yanet-Clash)` 辅助进程。调试二进制中已不含 `NSTextContent` 字符串，说明补丁确实生效，但辅助进程并非由该路径触发。
+2. 运行验证：补丁版本启动后，切换到包含输入框的页面，仍然出现 `AutoFill (ClashHub)` 辅助进程。调试二进制中已不含 `NSTextContent` 字符串，说明补丁确实生效，但辅助进程并非由该路径触发。
 3. 进一步排查：
    - 焦点注册 `handle_input` 只在输入框聚焦时执行，不是触发源。
    - 原生右键菜单 `native_menu` 只在菜单打开时构建，不是触发源。
@@ -30,7 +30,7 @@
 
 ## 后续排查建议
 
-- 用 `sample` 或 `dtrace` 在切换页面时记录 Yanet 进程的 ObjC 调用，找出触发辅助进程的调用栈。
+- 用 `sample` 或 `dtrace` 在切换页面时记录 ClashHub 进程的 ObjC 调用，找出触发辅助进程的调用栈。
 - 若要再次尝试补丁，需要先确认触发点，并同时评估 IME 与密码管理器功能的影响。
 
 ## 关联

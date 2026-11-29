@@ -246,7 +246,7 @@ pub fn install(cx: &mut App) -> bool {
         .with_icon_templated(icon)
         .with_menu_on_left_click(false)
         .with_menu_on_right_click(true)
-        .with_tooltip("Yanet-Clash")
+        .with_tooltip("ClashHub")
         .build();
     let Ok(tray) = built else {
         return false;

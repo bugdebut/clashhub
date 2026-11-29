@@ -26,7 +26,7 @@ use crate::features::core_manager;
 pub use rotation::RotationPolicy;
 
 /// The name of the program's log, without the extension.
-pub const APP_LOG_NAME: &str = "yanet-clash";
+pub const APP_LOG_NAME: &str = "clashhub";
 
 /// How many bytes of a log file are read.
 pub const TAIL_BYTES: u64 = 128 * 1024;

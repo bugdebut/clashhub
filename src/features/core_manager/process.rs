@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn accepts_only_the_exact_managed_path() {
-        let expected = Path::new("/home/u/Library/Application Support/yanet-clash/core/mihomo");
+        let expected = Path::new("/home/u/Library/Application Support/clashhub/core/mihomo");
         assert!(is_managed_executable(expected, expected));
         assert!(!is_managed_executable(
             Path::new("/home/u/Library/Application Support/clashbar/core/mihomo"),
@@ -352,7 +352,7 @@ mod tests {
         use std::time::Duration;
 
         let dir = std::env::temp_dir().join(format!(
-            "yanet-clash-proc-test-{}/core dir",
+            "clashhub-proc-test-{}/core dir",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -381,10 +381,8 @@ mod tests {
 
     #[cfg(unix)]
     fn managed_fixture(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "yanet-clash-probe-test-{}-{name}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("clashhub-probe-test-{}-{name}", std::process::id()));
         let core = root.join("core dir");
         std::fs::create_dir_all(&core).unwrap();
         let executable = core.join("fakecore");

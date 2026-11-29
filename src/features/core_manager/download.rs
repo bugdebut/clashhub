@@ -90,7 +90,7 @@ pub struct Asset {
 fn fetch_latest_release(client: &Client) -> Result<Release, DownloadError> {
     let response = client
         .get(GITHUB_API_LATEST)
-        .header("User-Agent", "yanet-clash")
+        .header("User-Agent", "ClashHub")
         .send()?;
 
     if !response.status().is_success() {
@@ -117,7 +117,7 @@ pub fn fetch_all_releases() -> Result<Vec<Release>, DownloadError> {
         let response = client
             .get(GITHUB_API_RELEASES)
             .query(&[("per_page", "100"), ("page", &page.to_string())])
-            .header("User-Agent", "yanet-clash")
+            .header("User-Agent", "ClashHub")
             .send()?;
         if !response.status().is_success() {
             return Err(DownloadError::Api(format!("HTTP {}", response.status())));
@@ -156,7 +156,7 @@ fn download_asset(
     temp_path: &Path,
     progress: &Arc<RwLock<DownloadProgress>>,
 ) -> Result<(), DownloadError> {
-    let mut response = client.get(url).header("User-Agent", "yanet-clash").send()?;
+    let mut response = client.get(url).header("User-Agent", "ClashHub").send()?;
 
     let total = total.or_else(|| response.content_length());
 

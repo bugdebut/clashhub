@@ -10,9 +10,9 @@
 
 | 平台 | 应用数据根目录 |
 |---|---|
-| macOS | `$HOME/Library/Application Support/yanet-clash` |
-| Linux | `$XDG_DATA_HOME/yanet-clash`，未设置时为 `$HOME/.local/share/yanet-clash` |
-| Windows | `%APPDATA%/yanet-clash` |
+| macOS | `$HOME/Library/Application Support/clashhub` |
+| Linux | `$XDG_DATA_HOME/clashhub`，未设置时为 `$HOME/.local/share/clashhub` |
+| Windows | `%APPDATA%/clashhub` |
 
 内核目录为 `<应用数据根目录>/core`，二进制和下载临时文件均位于其中。后续配置目录或文件应继续从 `app_data_dir()` 派生，禁止重新使用当前工作目录。
 

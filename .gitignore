@@ -32,3 +32,7 @@
 ._*
 .Spotlight-V100
 .Trashes
+
+# Python 的字节码缓存（构建产物）
+__pycache__/
+*.pyc

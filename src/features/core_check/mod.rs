@@ -164,7 +164,7 @@ mod tests {
     /// the application.
     fn temporary_data_dir(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "yanet-clash-core-check-test-{}-{name}",
+            "clashhub-core-check-test-{}-{name}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path).unwrap();
@@ -190,7 +190,7 @@ mod tests {
     /// runs on a machine without it.
     #[test]
     fn the_core_refuses_a_configuration_with_two_groups_of_the_same_name() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let data_dir = temporary_data_dir("refuses");
@@ -224,7 +224,7 @@ mod tests {
     /// The core accepts a configuration it can run.
     #[test]
     fn the_core_accepts_a_configuration_it_can_run() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let data_dir = temporary_data_dir("accepts");

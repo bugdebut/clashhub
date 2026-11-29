@@ -9,7 +9,10 @@ pub mod geodata;
 pub mod platform;
 pub mod process;
 
-use std::{env, io, path::PathBuf};
+use std::{
+    env, io,
+    path::{Path, PathBuf},
+};
 
 /// The current state of the mihomo core initialization flow.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,31 +50,195 @@ impl DownloadProgress {
     }
 }
 
+/// The name of the directory the program keeps its data in.
+pub const DATA_DIR_NAME: &str = "clashhub";
+
+/// The name of the data directory before the program was renamed.
+///
+/// The directory is moved to the new name the first time the program starts
+/// after the rename, so nothing of the user is lost.
+pub const OLD_DATA_DIR_NAME: &str = "yanet-clash";
+
 /// Returns the platform application data directory.
 #[cfg(target_os = "macos")]
 pub fn app_data_dir() -> io::Result<PathBuf> {
-    Ok(required_env_dir("HOME")?
-        .join("Library")
-        .join("Application Support")
-        .join("yanet-clash"))
+    Ok(data_parent()?.join(DATA_DIR_NAME))
 }
 
 /// Returns the platform application data directory.
 #[cfg(target_os = "linux")]
 pub fn app_data_dir() -> io::Result<PathBuf> {
-    match env::var_os("XDG_DATA_HOME") {
-        Some(path) if !path.is_empty() => Ok(PathBuf::from(path).join("yanet-clash")),
-        _ => Ok(required_env_dir("HOME")?
-            .join(".local")
-            .join("share")
-            .join("yanet-clash")),
-    }
+    Ok(data_parent()?.join(DATA_DIR_NAME))
 }
 
 /// Returns the platform application data directory.
 #[cfg(target_os = "windows")]
 pub fn app_data_dir() -> io::Result<PathBuf> {
-    Ok(required_env_dir("APPDATA")?.join("yanet-clash"))
+    Ok(data_parent()?.join(DATA_DIR_NAME))
+}
+
+/// The directory the platform keeps the data of the programs in.
+#[cfg(target_os = "macos")]
+fn data_parent() -> io::Result<PathBuf> {
+    Ok(required_env_dir("HOME")?
+        .join("Library")
+        .join("Application Support"))
+}
+
+/// The directory the platform keeps the data of the programs in.
+#[cfg(target_os = "linux")]
+fn data_parent() -> io::Result<PathBuf> {
+    match env::var_os("XDG_DATA_HOME") {
+        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Ok(required_env_dir("HOME")?.join(".local").join("share")),
+    }
+}
+
+/// The directory the platform keeps the data of the programs in.
+#[cfg(target_os = "windows")]
+fn data_parent() -> io::Result<PathBuf> {
+    Ok(required_env_dir("APPDATA")?)
+}
+
+/// The data directory the program had before it was renamed.
+fn old_app_data_dir() -> io::Result<PathBuf> {
+    Ok(data_parent()?.join(OLD_DATA_DIR_NAME))
+}
+
+/// What the move of the data directory did.
+///
+/// The move happens before the log is open ✓, so the program says what it did
+/// once the log is there ✓.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Migration {
+    /// Whether something went wrong ✓: the message ✓ is a warning then ✓.
+    pub warning: bool,
+    /// What happened ✓, in the words of the program ✓.
+    pub message: String,
+}
+
+/// Moves the data of the old name to the new one.
+///
+/// The program was renamed ✓, so the directory its data lives in ✓ is renamed
+/// too ✓. The directory is moved as a whole ✓, so the subscriptions ✓, the
+/// settings ✓ and the logs ✓ of the user ✓ are still there ✓.
+///
+/// The core the program started ✓ is stopped first ✓: it still points at the
+/// old directory ✓, and it would keep it alive ✓.
+///
+/// Nothing is done when there is no old directory ✓.
+pub fn migrate_data_dir() -> Option<Migration> {
+    let Ok(new) = app_data_dir() else {
+        return None;
+    };
+    let Ok(old) = old_app_data_dir() else {
+        return None;
+    };
+    migrate_data_dir_to(&old, &new)
+}
+
+/// Moves the data in `old` to `new`.
+///
+/// The core the program started ✓ is stopped first ✓: it still points at the
+/// old directory ✓, and it would keep it alive ✓.
+///
+/// When the new directory is not there yet ✓, the whole old one ✓ moves ✓.
+/// When it is there ✓ (something wrote there before ✓), the entries of the
+/// old one ✓ move in ✓ one by one ✓, and the ones that are there already ✓
+/// stay ✓.
+fn migrate_data_dir_to(old: &Path, new: &Path) -> Option<Migration> {
+    if !old.exists() {
+        return None;
+    }
+    // The core the program started ✓ is stopped first ✓: it still points at
+    // the old directory ✓, and it would keep it alive ✓.
+    stop_core_in(old);
+    if new.exists() {
+        let (skipped, failed) = merge_data_dir(old, new);
+        let mut message = format!(
+            "旧的数据目录 {} 里的东西搬到了 {}",
+            old.display(),
+            new.display()
+        );
+        if skipped > 0 {
+            message.push_str(&format!("（{skipped} 个在新目录里已经有了，没有搬）"));
+        }
+        if !failed.is_empty() {
+            message.push_str(&format!("；这些搬不动：{}", failed.join("、")));
+        }
+        return Some(Migration {
+            warning: !failed.is_empty(),
+            message,
+        });
+    }
+    match std::fs::rename(old, new) {
+        Ok(()) => Some(Migration {
+            warning: false,
+            message: format!(
+                "数据目录改名为 {}（原来叫 {}）",
+                new.display(),
+                old.display()
+            ),
+        }),
+        Err(error) => Some(Migration {
+            warning: true,
+            message: format!(
+                "旧的数据目录搬不到新名字下：{error}；请把 {} 里的东西搬到 {}",
+                old.display(),
+                new.display()
+            ),
+        }),
+    }
+}
+
+/// Moves the entries of the old directory into the new one.
+///
+/// The entries that are in the new directory already ✓ stay there ✓: the new
+/// directory ✓ is the one that counts ✓. The old directory ✓ is removed ✓
+/// when it is empty afterwards ✓.
+///
+/// The number of the entries that stayed ✓ and the names of the ones that
+/// could not be moved ✓ are returned ✓, so the program ✓ can say what
+/// happened ✓.
+fn merge_data_dir(old: &Path, new: &Path) -> (usize, Vec<String>) {
+    let mut skipped = 0;
+    let mut failed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(old) else {
+        return (skipped, failed);
+    };
+    for entry in entries.flatten() {
+        let target = new.join(entry.file_name());
+        if target.exists() {
+            skipped += 1;
+            continue;
+        }
+        if let Err(error) = std::fs::rename(entry.path(), &target) {
+            failed.push(format!("{}（{error}）", entry.path().display()));
+        }
+    }
+    let _ = std::fs::remove_dir(old);
+    (skipped, failed)
+}
+
+/// Stops the core that the record in the given directory points at.
+///
+/// The record is the one the program wrote when it started the core ✓, so the
+/// process is the program's own ✓.
+fn stop_core_in(directory: &Path) {
+    let record = directory.join("core").join("mihomo.pid");
+    let executable = mihomo_path_in(directory);
+    let _ = process::stop_recorded(&executable, &record, std::time::Duration::from_secs(5));
+}
+
+/// The path of the mihomo executable inside the given data directory.
+fn mihomo_path_in(directory: &Path) -> PathBuf {
+    let mut path = directory.join("core");
+    path.push(if cfg!(target_os = "windows") {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    });
+    path
 }
 
 fn required_env_dir(name: &str) -> io::Result<PathBuf> {
@@ -88,14 +255,25 @@ pub fn core_dir() -> io::Result<PathBuf> {
 
 /// Returns the expected path of the mihomo executable for the current platform.
 pub fn mihomo_path() -> io::Result<PathBuf> {
-    let mut path = core_dir()?;
-    let exe = if cfg!(target_os = "windows") {
-        "mihomo.exe"
-    } else {
-        "mihomo"
-    };
-    path.push(exe);
-    Ok(path)
+    Ok(mihomo_path_in(&app_data_dir()?))
+}
+
+/// The path of the mihomo executable, wherever it is on this machine.
+///
+/// The tests run the real core ✓. The data directory may still have the old
+/// name ✓ (the program moves it ✓ when it starts ✓), so both are looked at ✓
+/// and the test ✓ moves nothing ✓ of the machine ✓.
+#[cfg(test)]
+pub fn mihomo_path_on_this_machine() -> io::Result<PathBuf> {
+    let new = mihomo_path()?;
+    if new.exists() {
+        return Ok(new);
+    }
+    let old = mihomo_path_in(&old_app_data_dir()?);
+    if old.exists() {
+        return Ok(old);
+    }
+    Ok(new)
 }
 
 /// Returns the PID record path for the managed core.
@@ -147,7 +325,7 @@ pub fn controller_socket_path() -> io::Result<PathBuf> {
 /// The named pipe the core's RESTful interface listens on.
 #[cfg(windows)]
 pub fn controller_pipe_path() -> io::Result<String> {
-    Ok(r"\\.\pipe\yanet-clash-mihomo".to_string())
+    Ok(r"\\.\pipe\clashhub-mihomo".to_string())
 }
 
 /// Removes the socket file of an earlier run.
@@ -244,5 +422,78 @@ mod tests {
         assert!(!is_newer_version("v1.19.32", "v1.19.33"));
         assert!(!is_newer_version("latest", "v1.19.33"));
         assert!(!is_newer_version("v1.19.33", "未安装"));
+    }
+
+    /// The data of the old name is moved to the new one, so nothing of the
+    /// user is lost by the rename.
+    #[test]
+    fn the_data_of_the_old_name_is_moved_to_the_new_one() {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-migrate-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or_default()
+        ));
+        let old = root.join(super::OLD_DATA_DIR_NAME);
+        let new = root.join(super::DATA_DIR_NAME);
+        std::fs::create_dir_all(old.join("logs")).unwrap();
+        std::fs::write(old.join("logs").join("clashhub.log"), "log").unwrap();
+
+        let migration = super::migrate_data_dir_to(&old, &new).expect("the data moved");
+
+        assert!(!migration.warning, "{}", migration.message);
+        assert!(
+            migration.message.contains("改名为"),
+            "{}",
+            migration.message
+        );
+        assert!(!old.exists(), "the old directory is gone");
+        assert!(
+            new.join("logs").join("clashhub.log").exists(),
+            "the data is there"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The data of the old name moves into the new one even when the new one
+    /// is already there: nothing of the user is lost, and what is in the new
+    /// one stays.
+    #[test]
+    fn the_data_of_the_old_name_moves_into_the_new_one() {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-migrate-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or_default()
+        ));
+        let old = root.join(super::OLD_DATA_DIR_NAME);
+        let new = root.join(super::DATA_DIR_NAME);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("subscriptions.sqlite3"), "data").unwrap();
+        std::fs::write(new.join("settings.yaml"), "new").unwrap();
+
+        let migration = super::migrate_data_dir_to(&old, &new).expect("the data moved");
+
+        assert!(!migration.warning, "{}", migration.message);
+        assert!(
+            migration.message.contains("搬到了"),
+            "{}",
+            migration.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("subscriptions.sqlite3")).unwrap(),
+            "data"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("settings.yaml")).unwrap(),
+            "new"
+        );
+        assert!(!old.exists(), "the old directory is gone");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

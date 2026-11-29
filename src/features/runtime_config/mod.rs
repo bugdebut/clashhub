@@ -2678,7 +2678,7 @@ mod tests {
     fn writes_runtime_file_that_reads_back_identically() {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "yanet-clash-runtime-test-{}-{}",
+            "clashhub-runtime-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
@@ -2707,7 +2707,7 @@ mod tests {
         // would fail on the schema migration.
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-candidate-test-{}-{}",
+            "clashhub-candidate-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
@@ -2740,7 +2740,7 @@ mod tests {
     ) {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-usage-test-{}-{}",
+            "clashhub-usage-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
@@ -2835,7 +2835,7 @@ mod tests {
 
     #[test]
     fn a_candidate_with_a_name_the_core_refuses_is_refused() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let (store, root) = store_with_a_node();
@@ -2956,7 +2956,7 @@ mod tests {
 
     #[test]
     fn a_candidate_with_a_geosite_the_core_does_not_have_is_refused() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let (store, root) = store_with_a_node();
@@ -2996,13 +2996,15 @@ mod tests {
         let error = crate::features::core_check::check_with_core(&executable, &data_dir, &value)
             .unwrap_err();
         assert!(error.contains("55"), "{error}");
-        assert!(error.contains("geosite.dat"), "{error}");
+        // The file is called geosite.dat in the old format and GeoSite.dat
+        // in the new one, so the name is compared without its case.
+        assert!(error.to_lowercase().contains("geosite.dat"), "{error}");
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_geosite_that_the_core_does_not_have_is_refused_for_the_built_in_group() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let (store, root) = store_with_a_node();
@@ -3032,7 +3034,9 @@ mod tests {
         let error = crate::features::core_check::check_with_core(&executable, &data_dir, &value)
             .unwrap_err();
         assert!(error.contains("55"), "{error}");
-        assert!(error.contains("geosite.dat"), "{error}");
+        // The file is called geosite.dat in the old format and GeoSite.dat
+        // in the new one, so the name is compared without its case.
+        assert!(error.to_lowercase().contains("geosite.dat"), "{error}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3218,7 +3222,7 @@ mod tests {
 
     #[test]
     fn the_core_accepts_every_kind_the_page_offers() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let (store, root) = store_with_a_node();

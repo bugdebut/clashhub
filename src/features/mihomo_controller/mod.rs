@@ -1565,7 +1565,7 @@ mod tests {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "yanet-clash-test-{}-{number}.sock",
+            "clashhub-test-{}-{number}.sock",
             std::process::id()
         ))
     }

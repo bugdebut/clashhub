@@ -18,7 +18,14 @@ pub mod service;
 use std::path::{Path, PathBuf};
 
 /// The label of the service ✓ (the name launchd knows it by ✓).
-pub const SERVICE_LABEL: &str = "com.yanet.clash.core";
+pub const SERVICE_LABEL: &str = "com.clashhub.core";
+
+/// The labels the service had before the program was renamed.
+///
+/// The service of the old name ✓ is still installed ✓ on the machines that
+/// had it ✓, so it is removed ✓ together with the new one ✓: two cores ✓
+/// would fight over the same port ✓.
+pub const OLD_SERVICE_LABELS: [&str; 1] = ["com.yanet.clash.core"];
 
 /// The name of the socket the service listens on ✓.
 pub const SOCKET_NAME: &str = "core-service.sock";
@@ -46,16 +53,27 @@ pub fn needs_root(settings: &serde_yaml::Value) -> bool {
 /// The plist of the service ✓.
 #[cfg(target_os = "macos")]
 fn plist_path() -> std::path::PathBuf {
-    std::path::Path::new("/Library/LaunchDaemons").join(format!("{SERVICE_LABEL}.plist"))
+    plist_path_of(SERVICE_LABEL)
+}
+
+/// The plist of the service with the given label ✓.
+#[cfg(target_os = "macos")]
+fn plist_path_of(label: &str) -> std::path::PathBuf {
+    std::path::Path::new("/Library/LaunchDaemons").join(format!("{label}.plist"))
 }
 
 /// Whether the service is installed ✓.
 ///
 /// The plist is there ✓ when it is ✓, whether it runs or not ✓.
+/// The service of the old name ✓ counts too ✓: it is still there ✓, and the
+/// user has to be able to remove it ✓.
 pub fn is_installed() -> bool {
     #[cfg(target_os = "macos")]
     {
         plist_path().exists()
+            || OLD_SERVICE_LABELS
+                .iter()
+                .any(|label| plist_path_of(label).exists())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -207,11 +225,16 @@ pub fn install(_data_dir: &Path) -> Result<(), String> {
 /// The plist is copied into the launchd directory ✓, it belongs to root ✓,
 /// and launchd is told about it ✓. `bootstrap` is the current way ✓;
 /// `load` is the older one ✓, and it is used when the first does not work ✓.
+///
+/// The service of the old name ✓ is removed first ✓: two cores ✓ would fight
+/// over the same port ✓.
+#[cfg(target_os = "macos")]
 fn install_script(temporary: &Path, installed: &Path) -> String {
     format!(
-        "cp {temporary} {installed} && chown root:wheel {installed} && chmod 644 {installed} && \
+        "{old}cp {temporary} {installed} && chown root:wheel {installed} && chmod 644 {installed} && \
          (launchctl bootout system {label} 2>/dev/null || true) && \
          launchctl bootstrap system {installed}",
+        old = remove_old_services(),
         temporary = shell_quote(temporary),
         installed = shell_quote(installed),
         label = SERVICE_LABEL,
@@ -219,13 +242,34 @@ fn install_script(temporary: &Path, installed: &Path) -> String {
 }
 
 /// The shell command that removes the service ✓.
+///
+/// The service of the old name ✓ is removed as well ✓: it was installed by
+/// the program before it was renamed ✓, and it has to go ✓ with it ✓.
 #[cfg(target_os = "macos")]
 fn uninstall_script() -> String {
     format!(
-        "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}",
+        "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}{old}",
         label = SERVICE_LABEL,
         installed = shell_quote(&plist_path()),
+        old = remove_old_services(),
     )
+}
+
+/// The shell command that removes the services of the old names ✓.
+///
+/// Every one of them ✓ is booted out ✓ and its plist ✓ is removed ✓, so
+/// only the service of the new name ✓ is left ✓.
+#[cfg(target_os = "macos")]
+fn remove_old_services() -> String {
+    let mut script = String::new();
+    for label in OLD_SERVICE_LABELS {
+        script.push_str(&format!(
+            "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}; ",
+            label = label,
+            installed = shell_quote(&plist_path_of(label)),
+        ));
+    }
+    script
 }
 
 /// A path in the shell ✓: it is put in single quotes ✓, so a path with a space
@@ -272,8 +316,8 @@ mod tests {
 
     #[test]
     fn a_path_with_a_space_stays_one_path() {
-        let quoted = shell_quote(Path::new("/Applications/Yanet Clash.app/run"));
-        assert_eq!(quoted, "'/Applications/Yanet Clash.app/run'");
+        let quoted = shell_quote(Path::new("/Applications/ClashHub.app/run"));
+        assert_eq!(quoted, "'/Applications/ClashHub.app/run'");
     }
 
     #[test]
@@ -290,7 +334,7 @@ mod tests {
         // A socket that was left behind ✓ (the service was killed ✓) says
         // nothing ✓, so the program installs the service again ✓.
         let directory =
-            std::env::temp_dir().join(format!("yanet-clash-service-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("clashhub-service-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let socket = socket_path(&directory);
         std::fs::write(&socket, b"").unwrap();
@@ -300,25 +344,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn the_install_command_names_both_paths() {
         let script = install_script(
-            Path::new("/tmp/com.yanet.clash.core.plist"),
-            Path::new("/Library/LaunchDaemons/com.yanet.clash.core.plist"),
+            Path::new("/tmp/com.clashhub.core.plist"),
+            Path::new("/Library/LaunchDaemons/com.clashhub.core.plist"),
         );
-        assert!(script.contains("'/tmp/com.yanet.clash.core.plist'"));
-        assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
+        assert!(script.contains("'/tmp/com.clashhub.core.plist'"));
+        assert!(script.contains("'/Library/LaunchDaemons/com.clashhub.core.plist'"));
         assert!(script.contains("launchctl bootstrap system"));
         assert!(script.contains("chown root:wheel"));
         // A service that is already there is put out of the way first ✓, so
         // the install works again ✓.
+        assert!(script.contains("launchctl bootout system com.clashhub.core"));
+        // The service of the old name ✓ is removed as well ✓: two cores ✓
+        // would fight over the same port ✓.
         assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn the_uninstall_command_names_the_service() {
         let script = super::uninstall_script();
-        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("launchctl bootout system com.clashhub.core"));
         assert!(script.contains("rm -f"));
+        // The service of the old name ✓ goes with it ✓.
+        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
     }
 
     #[test]

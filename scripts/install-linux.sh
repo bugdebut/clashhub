@@ -13,8 +13,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="Yanet-Clash"
-DESKTOP_ID="yanet-clash"
+APP_NAME="ClashHub"
+DESKTOP_ID="clashhub"
 DIST="$ROOT/dist"
 STAGE="$DIST/$DESKTOP_ID"
 

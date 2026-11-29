@@ -38,6 +38,10 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
+    // The data of the old name ✓ is moved to the new one ✓ before anything
+    // reads it ✓, so the subscriptions ✓ and the settings ✓ of the user ✓
+    // are not lost ✓ by the rename ✓.
+    let migration = features::core_manager::migrate_data_dir();
     // The service that runs the core as root ✓: launchd starts the program
     // with this argument ✓, and the program becomes the service ✓ instead of
     // the window ✓.
@@ -57,6 +61,15 @@ fn main() {
         features::icons::init(cx);
         // The log of the program and of the core.
         features::logging::init(cx);
+        // What the move of the data directory did ✓ goes into the log ✓,
+        // which is open now ✓.
+        if let Some(migration) = migration {
+            if migration.warning {
+                features::logging::warn("core", &migration.message);
+            } else {
+                features::logging::info("core", &migration.message);
+            }
+        }
         // The icon of the application.
         tray::set_application_icon();
         // The tray icon keeps the application alive when the main window is

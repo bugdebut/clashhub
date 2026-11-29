@@ -18,8 +18,8 @@ if [[ "${1:-}" == "--debug" ]]; then
     PROFILE="debug"
 fi
 
-APP_NAME="Yanet-Clash"
-DESKTOP_ID="yanet-clash"
+APP_NAME="ClashHub"
+DESKTOP_ID="clashhub"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 DIST="$ROOT/dist"
 STAGE="$DIST/$DESKTOP_ID"

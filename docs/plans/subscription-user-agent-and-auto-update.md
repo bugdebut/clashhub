@@ -9,7 +9,7 @@
 
 ## 现状
 
-- 默认 User-Agent 是 `download::DEFAULT_USER_AGENT`，值为 `yanet-clash subscription-manager`（`src/features/subscription_manager/download.rs`）。
+- 默认 User-Agent 是 `download::DEFAULT_USER_AGENT`，值为 `clashhub subscription-manager`（`src/features/subscription_manager/download.rs`）。
 - 全局策略有两个配置项：`subscription-auto-update`（开关）与 `subscription-update-interval`（小时，最小 1），在程序配置页里能改，默认 `false` / `24`。
 - **这两个配置项目前只存下来，没有任何定时器读它们**：全局的「定期更新订阅」打开也不会更新任何订阅。设置页上的说明写着「开启后按固定间隔更新已启用订阅」，与实际行为不符。
 - 单个订阅没有自己的自动更新设置：`Subscription` 里没有这一项，编辑对话框里也没有这个开关。
@@ -53,7 +53,7 @@
 
 ## 实施记录（2026-11-08）
 
-- `download::DEFAULT_USER_AGENT` 从 `yanet-clash subscription-manager` 改成 `clash.mate`；`App::add_subscription` 把空白的 User-Agent 归一成默认值，数据库里不留空串。
+- `download::DEFAULT_USER_AGENT` 从 `clashhub subscription-manager` 改成 `clash.mate`；`App::add_subscription` 把空白的 User-Agent 归一成默认值，数据库里不留空串。
 - 添加栏加了 User-Agent 输入框，默认填 `clash.mate`。
 - `Subscription` 加 `auto_update: bool`，`SubscriptionSettingsPatch` 加 `auto_update: Option<bool>`；数据库加 `auto_update` 列（`user_version` 10，`DEFAULT 1`），旧订阅升级后默认参与自动更新。
 - 编辑对话框加「自动更新」开关；订阅卡片在关掉时，名称后面显示一个 `refresh-cw-off` 图标（划掉的刷新），鼠标停上去说明是「不自动更新」。

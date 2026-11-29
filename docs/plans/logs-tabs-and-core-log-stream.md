@@ -10,7 +10,7 @@
 ## 现状
 
 - `src/pages/logs.rs` 把两个日志文件当成两张卡片竖排（外加一张「轮转规则」卡片），页头只有一个「刷新」按钮，点了整页重画，两个文件一起重读。
-- 程序日志读 `logs/yanet-clash.log`，内核日志读 `logs/mihomo.log`——都是**文件**，每帧重读一次。
+- 程序日志读 `logs/clashhub.log`，内核日志读 `logs/mihomo.log`——都是**文件**，每帧重读一次。
 - 内核的实时日志从来没有接。mihomo 的外部控制器提供 `GET/WS /logs`（见 <https://wiki.metacubex.one/api/#logs>），实机确认过：
   - 握手是标准的 RFC 6455 升级，响应 `101 Switching Protocols`；
   - 服务端推的是**未掩码的文本帧**（opcode `0x81`），一帧一条 JSON；

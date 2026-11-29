@@ -314,7 +314,7 @@ mod tests {
     /// A database of its own, so the test does not touch the one of the user.
     fn temporary_store(name: &str) -> (SubscriptionStore, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(
-            "yanet-clash-default-policy-{}-{name}",
+            "clashhub-default-policy-{}-{name}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn the_core_accepts_the_defaults() {
-        let Ok(executable) = crate::features::core_manager::mihomo_path() else {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
             return;
         };
         let (store, root) = temporary_store("core");

@@ -21,8 +21,8 @@ if [[ "${1:-}" == "--debug" ]]; then
     PROFILE="debug"
 fi
 
-APP_NAME="Yanet-Clash"
-BUNDLE_ID="com.yanet.clash"
+APP_NAME="ClashHub"
+BUNDLE_ID="com.clashhub.app"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"

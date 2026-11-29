@@ -73,7 +73,7 @@ fn page_header(cx: &mut Context<App>) -> Div {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Yanet-Clash · GPUI Kit 桌面客户端 · 管理 mihomo、订阅和程序设置。"),
+                .child("ClashHub · GPUI Kit 桌面客户端 · 管理 mihomo、订阅和程序设置。"),
         )
 }
 

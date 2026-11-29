@@ -17,7 +17,7 @@ use serde::Deserialize;
 ///
 /// The configuration can name another one ✓; this is the one the program
 /// falls back to ✓.
-pub const DEFAULT_REPOSITORY: &str = "yanet-clash/yanet-clash";
+pub const DEFAULT_REPOSITORY: &str = "clashhub/clashhub";
 
 /// The newest release of the program ✓.
 ///
@@ -34,7 +34,7 @@ pub fn fetch_latest_tag(repository: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())?;
     let response = client
         .get(&url)
-        .header("User-Agent", "yanet-clash")
+        .header("User-Agent", "ClashHub")
         .send()
         .map_err(|error| error.to_string())?;
     if !response.status().is_success() {

@@ -12,7 +12,7 @@ mihomo 的 `getProxyDelay`（`hub/route/proxies.go`）在 `proxy.URLTest(...)` �
 
 `URLTest` 会让内核**经该节点**向测试 URL 发起一次 HEAD 请求。只要内核的出站连接失败，测试就失败。
 
-本机复现（用 `~/Library/Application Support/yanet-clash/runtime.yaml` 启动内核）：
+本机复现（用 `~/Library/Application Support/clashhub/runtime.yaml` 启动内核）：
 
 | 配置 | `DIRECT` 测速 | 节点测速 |
 | --- | --- | --- |

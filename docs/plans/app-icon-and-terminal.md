@@ -26,7 +26,7 @@
 ### 终端窗口
 
 - macOS：终端窗口不是应用自己弹的，而是启动方式决定的。`cargo run` /
-  直接运行 `target/debug/Yanet-Clash` 都是在已有的终端里跑，必然带终端。
+  直接运行 `target/debug/ClashHub` 都是在已有的终端里跑，必然带终端。
   要「不显示终端窗口」，必须打成 `.app` bundle，再用 `open` 启动。
 - Windows：Rust 的默认 `windows_subsystem = "console"` 会弹控制台。改成
   `windows_subsystem = "windows"` 即可不弹。
@@ -34,10 +34,10 @@
 ## 验收标准
 
 - macOS：
-  - `scripts/build-macos-app.sh` 产出 `dist/Yanet-Clash.app`，里面有
+  - `scripts/build-macos-app.sh` 产出 `dist/ClashHub.app`，里面有
     `Contents/Info.plist`（`CFBundleIconFile = CatHead`）和
     `Contents/Resources/CatHead.icns`。
-  - `open dist/Yanet-Clash.app` 启动：Dock 显示 CatHead 图标，**没有终端窗口**。
+  - `open dist/ClashHub.app` 启动：Dock 显示 CatHead 图标，**没有终端窗口**。
   - 裸可执行文件运行时也通过 `setApplicationIconImage:` 显示 CatHead 图标。
 - Windows：
   - 可执行文件是 `windows_subsystem = "windows"`，双击不弹控制台。
@@ -83,13 +83,13 @@
 - `cargo clippy --all-targets --all-features -- -D warnings`：通过（顺带修掉了
   `src/tray.rs` 和 `src/app.rs` 里三处原有的 clippy 报错）。
 - macOS 打包：`scripts/build-macos-app.sh --debug` 产出
-  `dist/Yanet-Clash.app`，`Info.plist` 通过 `plutil -lint`，bundle 完成 ad-hoc
+  `dist/ClashHub.app`，`Info.plist` 通过 `plutil -lint`，bundle 完成 ad-hoc
   签名。
 - 图标（截图取样，统计品牌蓝像素占比）：
   - 裸可执行文件：Dock 图标区域 10930/19908 为品牌蓝 → CatHead 图标生效。
   - `.app` bundle：Dock 图标区域 10930/19908 为品牌蓝 → CatHead 图标生效。
   - `NSRunningApplication.icon` 取到的 bundle 图标，中心像素为象牙白
     `(235,236,241)`、四分之一处为品牌蓝 `(56,106,234)`。
-- 终端窗口：`open dist/Yanet-Clash.app` 后，Terminal 进程的窗口数没有增加
+- 终端窗口：`open dist/ClashHub.app` 后，Terminal 进程的窗口数没有增加
   （原有 1 个窗口是用户自己的），应用由 LaunchServices 启动，没有终端。
 

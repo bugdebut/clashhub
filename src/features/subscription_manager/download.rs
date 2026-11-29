@@ -183,7 +183,7 @@ mod tests {
 
     fn temporary_file(name: &str, content: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "yanet-clash-local-subscription-{}-{name}",
+            "clashhub-local-subscription-{}-{name}",
             std::process::id()
         ));
         fs::write(&path, content).unwrap();

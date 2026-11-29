@@ -642,7 +642,7 @@ fn client(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
         .timeout(TIMEOUT)
         .connect_timeout(TIMEOUT)
         .user_agent(
-            "Mozilla/5.0 (compatible; yanet-clash exit check; +https://github.com/rexffan/routing-ip-check)",
+            "Mozilla/5.0 (compatible; ClashHub exit check; +https://github.com/rexffan/routing-ip-check)",
         );
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy).map_err(|error| format!("代理地址无效：{error}"))?;

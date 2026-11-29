@@ -108,4 +108,4 @@ pub fn round_due(
 ## 8. 回退
 
 - 把 `Subscription.auto_update` 与数据库这一列留着不用（迁移不回退，只是多一列），关掉定时器的调用即可回到「不自动更新」。
-- 默认 User-Agent 改回 `yanet-clash subscription-manager` 即可。
+- 默认 User-Agent 改回 `clashhub subscription-manager` 即可。

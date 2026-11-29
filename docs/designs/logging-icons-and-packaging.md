@@ -80,9 +80,9 @@ pub fn info(scope: &'static str, message: &str) {
 
 | 平台 | 脚本 | 产物 |
 | --- | --- | --- |
-| macOS | `scripts/build-macos-app.sh` | `dist/Yanet-Clash.app`（应用包 + 临时签名） |
-| Windows | `scripts/build-windows.ps1` | `dist/Yanet-Clash-<版本>-windows-x86_64.zip` |
-| Linux | `scripts/build-linux.sh` | `dist/yanet-clash-<版本>-linux-x86_64.tar.gz` |
+| macOS | `scripts/build-macos-app.sh` | `dist/ClashHub.app`（应用包 + 临时签名） |
+| Windows | `scripts/build-windows.ps1` | `dist/ClashHub-<版本>-windows-x86_64.zip` |
+| Linux | `scripts/build-linux.sh` | `dist/clashhub-<版本>-linux-x86_64.tar.gz` |
 | Linux | `scripts/install-linux.sh` | 装到 `/usr/local/bin` 与 `/usr/share` |
 
 每个脚本开头先查环境 ✓：缺什么就说什么、怎么装，然后停下 ✓（ADR 0028 ✓）。
