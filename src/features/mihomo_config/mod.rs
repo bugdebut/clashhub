@@ -821,6 +821,92 @@ mod tests {
 
     use super::*;
 
+    /// The defaults are the ones the configuration script produces.
+    #[test]
+    fn the_defaults_are_the_ones_of_the_configuration_script() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let root = &settings.default_root;
+        let text = |path: &str| {
+            value_at(root, path)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let flag = |path: &str| {
+            value_at(root, path)
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        assert_eq!(
+            value_at(root, "mixed-port").and_then(Value::as_u64),
+            Some(7894)
+        );
+        assert_eq!(text("log-level"), "warning");
+        assert!(!flag("ipv6"));
+        assert!(flag("geo-auto-update"));
+        assert_eq!(
+            text("geox-url.asn"),
+            "https://github.com/xishang0128/geoip/releases/download/latest/GeoLite2-ASN.mmdb"
+        );
+        assert!(flag("dns.enable"));
+        assert_eq!(text("dns.enhanced-mode"), "fake-ip");
+        assert_eq!(text("dns.fake-ip-filter-mode"), "whitelist");
+        assert!(value_at(root, "dns.nameserver-policy").is_some());
+        // The core refuses a configuration whose respect-rules is on and whose
+        // proxy-server-nameserver is empty.
+        assert_eq!(
+            value_at(root, "dns.proxy-server-nameserver"),
+            Some(&Value::Sequence(vec![
+                Value::from("https://doh.pub/dns-query"),
+                Value::from("https://dns.alidns.com/dns-query"),
+            ]))
+        );
+        // The TUN stays off; the rest of it is the script's.
+        assert!(!flag("tun.enable"));
+        assert_eq!(text("tun.stack"), "mixed");
+        assert!(flag("ntp.enable"));
+    }
+
+    /// The sniffer is the one the configuration script produces.
+    #[test]
+    fn the_sniffer_is_the_one_of_the_configuration_script() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let root = &settings.default_root;
+        let flag = |path: &str| value_at(root, path).and_then(Value::as_bool);
+        let list = |path: &str| {
+            value_at(root, path)
+                .and_then(Value::as_sequence)
+                .unwrap_or_else(|| panic!("{path} is not a list"))
+                .clone()
+        };
+        let texts = |path: &str| -> Vec<String> {
+            list(path)
+                .iter()
+                .map(|value| match value {
+                    Value::Number(number) => number.to_string(),
+                    other => other.as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        };
+        assert_eq!(flag("sniffer.enable"), Some(true));
+        assert_eq!(flag("sniffer.parse-pure-ip"), Some(true));
+        assert_eq!(flag("sniffer.force-dns-mapping"), Some(true));
+        assert_eq!(flag("sniffer.override-destination"), Some(false));
+        assert_eq!(texts("sniffer.sniff.TLS.ports"), ["443", "8443"]);
+        assert_eq!(texts("sniffer.sniff.HTTP.ports"), ["80", "8080-8880"]);
+        assert_eq!(texts("sniffer.sniff.QUIC.ports"), ["443", "8443"]);
+        assert_eq!(
+            texts("sniffer.skip-domain"),
+            ["Mijia Cloud", "+.lan", "+.local", "localhost"]
+        );
+        // The addresses that are not sniffed are the private ones of the script.
+        let skipped = texts("sniffer.skip-dst-address");
+        assert_eq!(skipped, texts("sniffer.skip-src-address"));
+        assert_eq!(skipped.len(), 16, "{skipped:?}");
+        assert!(skipped.contains(&"10.0.0.0/8".to_string()), "{skipped:?}");
+        assert!(skipped.contains(&"FF00::/8".to_string()), "{skipped:?}");
+    }
+
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
     fn temporary_settings_path() -> PathBuf {
@@ -1095,7 +1181,7 @@ mod tests {
         assert!(value_at(&runtime, "external-ui").is_none());
         assert!(value_at(&runtime, "dns.nameserver").is_none());
         assert_eq!(value_at(&runtime, "allow-lan"), Some(&Value::from(false)));
-        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(0)));
+        assert_eq!(value_at(&runtime, "routing-mark"), Some(&Value::from(6666)));
 
         let yaml = settings.runtime_yaml().unwrap();
         let runtime_document: Value = serde_yaml::from_str(&yaml).unwrap();
@@ -1163,7 +1249,10 @@ mod tests {
         // default is still there ✓.
         assert_eq!(
             value_at(dns, "proxy-server-nameserver"),
-            Some(&Value::Sequence(Vec::new()))
+            Some(&Value::Sequence(vec![
+                Value::from("https://doh.pub/dns-query"),
+                Value::from("https://dns.alidns.com/dns-query"),
+            ]))
         );
     }
 

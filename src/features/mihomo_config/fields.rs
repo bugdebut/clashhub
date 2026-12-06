@@ -402,6 +402,21 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
             description: "命中这些域名的问 fallback",
             scope: PlatformScope::Any,
         },
+        "dns.nameserver-policy.geosite:private" => FieldMeta {
+            title: "私有地址用系统 DNS",
+            description: "nameserver-policy 的一条：geosite:private 里的域名用系统自带的 DNS 解析",
+            scope: PlatformScope::Any,
+        },
+        "dns.nameserver-policy.geosite:tld-cn,cn,steam@cn,category-games@cn,microsoft@cn,apple@cn,category-game-platforms-download@cn,category-public-tracker" => FieldMeta {
+            title: "国内域名用国内 DNS",
+            description: "nameserver-policy 的一条：这些集合里的域名问国内的 DoH",
+            scope: PlatformScope::Any,
+        },
+        "dns.nameserver-policy.geosite:jetbrains-ai,category-ai-!cn,category-ai-chat-!cn,gfw" => FieldMeta {
+            title: "AI 与被墙域名用国外 DNS",
+            description: "nameserver-policy 的一条：这些集合里的域名问国外的 DoH",
+            scope: PlatformScope::Any,
+        },
         "dns.fallback-lazy-query" => FieldMeta {
             title: "备用延迟查询",
             description: "命中过滤时才去问 fallback，平时不占着连接",
@@ -585,6 +600,57 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
             scope: PlatformScope::Only(Platform::Android),
         },
 
+        // ---------------------------------------------------------- 嗅探配置
+        "sniffer.enable" => FieldMeta {
+            title: "启用嗅探",
+            description: "从流量里猜出域名（TLS 的 SNI、HTTP 的 Host、QUIC 的 SNI），不用等 DNS 就能按域名分流",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.parse-pure-ip" => FieldMeta {
+            title: "嗅探纯 IP",
+            description: "目的地址是纯 IP 的连接也去嗅探域名",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.force-dns-mapping" => FieldMeta {
+            title: "强制 DNS 映射",
+            description: "用 DNS 解析的结果补上没嗅探出域名的流量（redir-host 模式下用）",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.override-destination" => FieldMeta {
+            title: "覆盖目标地址",
+            description: "用嗅探到的域名替换连接的目标地址",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.sniff.TLS.ports" => FieldMeta {
+            title: "TLS 端口",
+            description: "在这些端口上嗅探 TLS 的 SNI",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.sniff.HTTP.ports" => FieldMeta {
+            title: "HTTP 端口",
+            description: "在这些端口上嗅探 HTTP 的 Host；可以写区间，如 8080-8880",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.sniff.QUIC.ports" => FieldMeta {
+            title: "QUIC 端口",
+            description: "在这些端口上嗅探 QUIC 的 SNI",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.skip-dst-address" => FieldMeta {
+            title: "不嗅探的目标地址",
+            description: "目的地址在这些网段里的连接不嗅探",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.skip-src-address" => FieldMeta {
+            title: "不嗅探的来源地址",
+            description: "来源地址在这些网段里的连接不嗅探",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.skip-domain" => FieldMeta {
+            title: "不嗅探的域名",
+            description: "这些域名不嗅探，支持 `+.` 这种通配",
+            scope: PlatformScope::Any,
+        },
         // ---------------------------------------------------------- NTP 配置
         "ntp.enable" => FieldMeta {
             title: "启用 NTP",

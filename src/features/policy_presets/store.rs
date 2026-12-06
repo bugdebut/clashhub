@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(preset.name, BUILTIN_NAME);
         // The policy groups and the rules of the default policy ✓.
         assert_eq!(preset.counts.1, 10, "the policy groups");
-        assert_eq!(preset.counts.0, 38, "the rules");
+        assert_eq!(preset.counts.0, 39, "the rules");
         // It has no file ✓.
         assert!(preset.path.as_os_str().is_empty());
     }

@@ -332,7 +332,7 @@ mod tests {
         let groups = crate::features::policy_groups::store::load(&store).unwrap();
         assert_eq!(groups.len(), 10);
         let rules = crate::features::routing_rules::store::load(&store).unwrap();
-        assert_eq!(rules.len(), 38);
+        assert_eq!(rules.len(), 39);
         // A database that holds something already is the user's, and it is
         // left alone.
         assert!(!seed(&store).unwrap());
@@ -396,7 +396,7 @@ mod tests {
             .iter()
             .any(|group| group.name == "国外AI"));
         // The rules of the file ✓, with the rule sets they point at ✓.
-        assert_eq!(config.rules.len(), 38);
+        assert_eq!(config.rules.len(), 39);
         let rule = config
             .rules
             .iter()
@@ -486,7 +486,7 @@ mod tests {
         let rules = rules(&groups).unwrap();
         let rule = rules
             .iter()
-            .find(|rule| rule.kind == RuleKind::Geoip)
+            .find(|rule| rule.kind == RuleKind::Geoip && rule.value == "jp")
             .expect("the rule is there");
         assert_eq!(rule.value, "jp");
         assert!(rule.no_resolve);

@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 默认配置换成脚本产出的那一份 ✓：本机代理端口 7894 ✓、日志级别 warning ✓、IPv6 关 ✓、路由标记 6666 ✓、外部面板 zashboard ✓、geo 自动更新 ✓（ASN 用脚本里的地址）✓；DNS 整段按脚本（fake-ip、白名单、两个 DoH 的 fallback、三条 nameserver-policy）✓；TUN 除开关外按脚本 ✓（默认仍然关）✓；NTP 用 ntp.aliyun.com ✓；嗅探（sniffer）整段按脚本 ✓；默认策略多一条 `GEOIP,private,直连,no-resolve` ✓。系统代理的默认地址跟着改成 127.0.0.1:7894 ✓。
+
 - 系统代理的 PAC 模式修好了 ✓：`matches` 原来查 `ProxyEnable` 却在输出里找 `AutoConfigURL`，
   开着 PAC 时永远判成「不匹配」（守卫每个间隔都重写一遍）✓；写进 `AutoConfigURL` 的地址原来不是
   合法的文件地址（`file://C:\…`），现在是 `file:///C:/…` ✓；固定地址和 PAC 不再同时生效 ✓；
