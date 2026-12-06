@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- Windows 上开 TUN 内核也能起了 ✓：程序注册一个最高权限的计划任务（装的时候弹一次 UAC）✓，之后由它以管理员权限起内核 ✓，停止也走它（普通权限停不了提权的内核）✓。助手用命名管道跟程序说话 ✓，只认 start / stop / restart 三个命令 ✓；任务只注册一次，第二次启动不再弹 UAC ✓。
+
 - 默认配置换成脚本产出的那一份 ✓：本机代理端口 7894 ✓、日志级别 warning ✓、IPv6 关 ✓、路由标记 6666 ✓、外部面板 zashboard ✓、geo 自动更新 ✓（ASN 用脚本里的地址）✓；DNS 整段按脚本（fake-ip、白名单、两个 DoH 的 fallback、三条 nameserver-policy）✓；TUN 除开关外按脚本 ✓（默认仍然关）✓；NTP 用 ntp.aliyun.com ✓；嗅探（sniffer）整段按脚本 ✓；默认策略多一条 `GEOIP,private,直连,no-resolve` ✓。系统代理的默认地址跟着改成 127.0.0.1:7894 ✓。
 
 - 系统代理的 PAC 模式修好了 ✓：`matches` 原来查 `ProxyEnable` 却在输出里找 `AutoConfigURL`，
