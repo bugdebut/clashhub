@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- 记窗口大小时不再向系统查窗口位置 ✓：改用窗口自己缓存的尺寸（`window.bounds()`）✓，
+  窗口销毁过程中不再往日志里写「failed to get window placement」✓；窗口最大化时记住的是
+  最大化后的大小 ✓。
+
 - 程序日志不再写框架的窗口句柄噪音 ✓：内核窗口销毁后系统还在给它发事件，GPUI 会写
   「无效的窗口句柄」「window not found」「unable to get cursor position」这类 ERROR ✓，
   它们与程序无关，按 Windows 的错误码过滤掉 ✓，其它框架错误照旧写 ✓。

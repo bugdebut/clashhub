@@ -22,8 +22,9 @@ pub fn initial_window_size(display: Size<Pixels>, saved: Option<(f32, f32)>) -> 
 
 - `TrayTarget`（`tray.rs` 的全局）加 `size: Option<(f32, f32)>`。
 - 打开主窗口时在根视图上 `cx.observe_window_bounds(window, …)`：每次变化只更新内存里的
-  `TrayTarget.size`（`window.window_bounds()`：`Windowed` 用它的 `size`；
-  `Maximized`/`Fullscreen` 用还原大小的 `size`）。
+  `TrayTarget.size`（`window.bounds()` 的 `size`，窗口自己缓存的值）。不用
+  `window_bounds()`：它会向系统查窗口位置（`GetWindowPlacement`），窗口销毁过程中会失败并往
+  程序日志里写 ERROR。窗口最大化时记住的是最大化后的大小。
 - 写文件只在两处：主窗口关闭时（`watch_window_closed` 里判定是主窗口之后）、
   托盘菜单「退出」之前。写的是 `ApplicationSettings::set_window_size`。
 

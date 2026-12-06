@@ -206,8 +206,12 @@ fn window_options(cx: &App) -> WindowOptions {
 ///
 /// Only in memory: resizing sends many of these, so the file is written when
 /// the window is closed or the program quits.
+///
+/// The size is the one the window already knows. `window_bounds()` would ask
+/// the system for the placement of the window, which fails (and writes an
+/// error into the log) once the window is being destroyed.
 fn remember_window_size(window: &Window, cx: &mut Context<crate::app::App>) {
-    let bounds = window.window_bounds().get_bounds();
+    let bounds = window.bounds();
     cx.default_global::<TrayTarget>().size =
         Some((f32::from(bounds.size.width), f32::from(bounds.size.height)));
 }
