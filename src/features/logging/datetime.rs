@@ -95,7 +95,47 @@ pub fn from_unix_seconds(seconds: i64) -> DateTime {
             millis: 0,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        use windows::Win32::System::Time::{
+            GetTimeZoneInformation, SystemTimeToTzSpecificLocalTime, TIME_ZONE_ID_INVALID,
+            TIME_ZONE_INFORMATION,
+        };
+
+        let utc = from_unix_seconds_utc(seconds);
+        let universal = SYSTEMTIME {
+            wYear: utc.year as u16,
+            wMonth: utc.month as u16,
+            wDayOfWeek: 0,
+            wDay: utc.day as u16,
+            wHour: utc.hour as u16,
+            wMinute: utc.minute as u16,
+            wSecond: utc.second as u16,
+            wMilliseconds: 0,
+        };
+        let mut zone = TIME_ZONE_INFORMATION::default();
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: both structs are ours and outlive the calls.
+        unsafe {
+            if GetTimeZoneInformation(&mut zone) == TIME_ZONE_ID_INVALID {
+                return utc;
+            }
+            if SystemTimeToTzSpecificLocalTime(Some(&zone), &universal, &mut local).is_err() {
+                return utc;
+            }
+        }
+        DateTime {
+            year: local.wYear as i64,
+            month: local.wMonth as u32,
+            day: local.wDay as u32,
+            hour: local.wHour as u32,
+            minute: local.wMinute as u32,
+            second: local.wSecond as u32,
+            millis: 0,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         from_unix_seconds_utc(seconds)
     }
@@ -178,6 +218,32 @@ mod tests {
         assert_eq!(moment.hour, 23);
         assert_eq!(moment.minute, 59);
         assert_eq!(moment.second, 59);
+    }
+
+    /// The local time of this moment is the time the system clock shows.
+    #[cfg(windows)]
+    #[test]
+    fn the_local_time_of_now_is_the_time_of_the_system_clock() {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or_default();
+        let ours = from_unix_seconds(seconds);
+        // SAFETY: the call only fills a struct of its own.
+        let system = unsafe { GetLocalTime() };
+        assert_eq!(ours.year, system.wYear as i64);
+        assert_eq!(ours.month, system.wMonth as u32);
+        assert_eq!(ours.day, system.wDay as u32);
+        assert_eq!(ours.hour, system.wHour as u32);
+        assert_eq!(ours.minute, system.wMinute as u32);
+        // The second may tick between the two reads.
+        let difference = (ours.second as i32 - system.wSecond as i32).abs();
+        assert!(
+            difference <= 1 || difference == 59,
+            "{ours:?} against {system:?}"
+        );
     }
 
     #[test]

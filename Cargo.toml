@@ -56,7 +56,12 @@ winres = "0.1"
 # Reading the path of a running process, ending it, and starting the core
 # without a console window (ADR 0038). The crate is already in the tree through
 # GPUI Kit, so no new crate is pulled in.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+] }
 
 [dev-dependencies]
 # The tests of the pages draw the program in a window without a screen, so the

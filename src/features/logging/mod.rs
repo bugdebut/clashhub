@@ -168,6 +168,9 @@ impl log::Log for Logger {
     }
 
     fn log(&self, record: &log::Record) {
+        if is_framework_noise(&record.args().to_string()) {
+            return;
+        }
         let now = datetime::now();
         let line = format!(
             "{} {:<5} [{}] {}",
@@ -348,9 +351,50 @@ pub fn core_line(message: &str) {
     write_core(message);
 }
 
+/// Whether a line is one of the messages the framework writes when the system
+/// still sends events to a window that has been destroyed.
+///
+/// GPUI asks a window that is already gone for its placement, gets activation
+/// events for windows it no longer has, and reads the cursor when it may not:
+/// none of it says anything about the program, so it is left out of the log.
+/// The codes are the ones Windows reports, so this holds in every language.
+fn is_framework_noise(message: &str) -> bool {
+    // ERROR_INVALID_WINDOW_HANDLE and CO_E_OBJNOTCONNECTED.
+    message.contains("0x80070578")
+        || message.contains("0x80040102")
+        || message.contains("handling active status change for window")
+        || message.contains("unable to get cursor position")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_line;
+    use super::{is_framework_noise, parse_line};
+
+    #[test]
+    fn the_noise_of_a_window_that_is_gone_is_left_out() {
+        // What the framework writes when the system still sends events to a
+        // window that has been destroyed.
+        assert!(is_framework_noise("无效的窗口句柄。 (0x80070578)"));
+        assert!(is_framework_noise(
+            "failed to get window placement: 无效的窗口句柄。 (0x80070578)"
+        ));
+        assert!(is_framework_noise("无效的窗口句柄 (0x80040102)"));
+        assert!(is_framework_noise(
+            "handling active status change for window WindowId(2v1): window not found"
+        ));
+        assert!(is_framework_noise(
+            "unable to get cursor position: 拒绝访问。 (0x80070005)"
+        ));
+        // The same handle on a system that writes its errors in English.
+        assert!(is_framework_noise("Invalid window handle. (0x80070578)"));
+    }
+
+    #[test]
+    fn what_the_program_writes_is_kept() {
+        assert!(!is_framework_noise("内核已启动（PID 33500）"));
+        assert!(!is_framework_noise("订阅已更新：名字"));
+        assert!(!is_framework_noise("Invalid window handle"));
+    }
 
     #[test]
     fn a_line_of_the_program_is_split_into_its_parts() {

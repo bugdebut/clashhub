@@ -24,6 +24,10 @@
 features = ["Win32_Foundation", "Win32_System_Threading"] }`，只在
 `src/features/core_manager/process.rs` 里使用。
 
+后来日志的本地时间（`GetTimeZoneInformation` + `SystemTimeToTzSpecificLocalTime`）也用它，
+在 `src/features/logging/datetime.rs` 里，特性加了 `Win32_System_Time`（和测试用的
+`Win32_System_SystemInformation`）。
+
 ## 理由
 
 - 保住「按完整路径核对身份」这条保证。
