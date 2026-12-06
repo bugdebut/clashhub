@@ -93,6 +93,7 @@ fn connect_over_local(
     path: &str,
 ) -> Result<Socket, String> {
     match endpoint {
+        #[cfg(unix)]
         LocalEndpoint::Unix(socket_path) => {
             use std::os::unix::net::UnixStream;
             let stream = UnixStream::connect(socket_path)
@@ -104,6 +105,11 @@ fn connect_over_local(
                 .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
                 .map_err(|error| error.to_string())?;
             handshake(Box::new(stream), "localhost", path, &controller.secret)
+        }
+        // No Unix socket on Windows ✓: the endpoint can only be a pipe there ✓.
+        #[cfg(not(unix))]
+        LocalEndpoint::Unix(socket_path) => {
+            Err(format!("这个系统上没有 Unix 套接字：{socket_path}"))
         }
         LocalEndpoint::Pipe(pipe_path) => {
             use std::fs::OpenOptions;

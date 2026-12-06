@@ -6,6 +6,11 @@ trailer.
 
 ## Unreleased
 
+- 程序在 Windows 上能编译、能跑测试、能出包了 ✓：给 Unix/macOS 专用的代码加了平台门 ✓
+  （内核提权服务 ✓、本地套接字的 `Unix` 分支 ✓、托盘图标 ✓），macOS 的行为没变 ✓。
+  顺手把放错在 Linux 模块里的 Windows 系统代理比对函数 ✓ 挪回了 Windows 模块 ✓
+  （Linux 那边因此少了一个重复定义 ✓）。
+
 - 程序改名了 ✓：现在叫 ClashHub ✓。Cargo 包 ✓、可执行文件 ✓、macOS 的程序包 ✓
   （`dist/ClashHub.app` ✓）、bundle id ✓、界面上的名字 ✓、托盘提示 ✓、
   数据目录 ✓、日志文件名 ✓、Windows 的管道 ✓、内核服务的标签 ✓、

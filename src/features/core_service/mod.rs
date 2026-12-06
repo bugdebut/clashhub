@@ -13,11 +13,18 @@
 //!
 //! See <https://wiki.metacubex.one/api/> for the core's own interfaces.
 
+/// The service that listens on the socket and does what it is told ✓.
+///
+/// It listens on a Unix socket ✓, so it is only built where there is one ✓.
+#[cfg(unix)]
 pub mod service;
 
 use std::path::{Path, PathBuf};
 
 /// The label of the service ✓ (the name launchd knows it by ✓).
+///
+/// Only macOS has the service ✓, so the other systems do not use the label ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const SERVICE_LABEL: &str = "com.clashhub.core";
 
 /// The labels the service had before the program was renamed.
@@ -25,12 +32,15 @@ pub const SERVICE_LABEL: &str = "com.clashhub.core";
 /// The service of the old name ✓ is still installed ✓ on the machines that
 /// had it ✓, so it is removed ✓ together with the new one ✓: two cores ✓
 /// would fight over the same port ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const OLD_SERVICE_LABELS: [&str; 1] = ["com.yanet.clash.core"];
 
 /// The name of the socket the service listens on ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const SOCKET_NAME: &str = "core-service.sock";
 
 /// The path of the socket the service listens on ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SOCKET_NAME)
 }
@@ -115,10 +125,19 @@ pub fn uninstall() -> Result<(), String> {
 /// The socket file can be left behind ✓ when the service is killed ✓, so its
 /// presence says nothing ✓: the service is only there when it answers ✓.
 pub fn is_running(data_dir: &Path) -> bool {
-    use std::os::unix::net::UnixStream;
-    // A socket that nobody listens on refuses the connection ✓, so the answer
-    // says whether the service is really there ✓.
-    UnixStream::connect(socket_path(data_dir)).is_ok()
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        // A socket that nobody listens on refuses the connection ✓, so the answer
+        // says whether the service is really there ✓.
+        UnixStream::connect(socket_path(data_dir)).is_ok()
+    }
+    // No Unix socket on Windows ✓: the service cannot be there ✓.
+    #[cfg(not(unix))]
+    {
+        let _ = data_dir;
+        false
+    }
 }
 
 /// The TUN devices the machine has ✓.
@@ -162,20 +181,29 @@ pub fn free_tun_device() -> String {
 /// The service only knows three commands ✓: `start` ✓, `stop` ✓ and `restart`
 /// ✓. It answers with 好 ✓ (it worked ✓) or 错 ✓ (it did not ✓) ✓.
 pub fn send(data_dir: &Path, command: &str) -> Result<(), String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
+    #[cfg(unix)]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
 
-    let path = socket_path(data_dir);
-    let mut stream = UnixStream::connect(&path)
-        .map_err(|error| format!("连不上内核服务（{}）：{error}", path.display()))?;
-    writeln!(stream, "{command}").map_err(|error| format!("跟内核服务说不通：{error}"))?;
-    let mut answer = String::new();
-    BufReader::new(&stream)
-        .read_line(&mut answer)
-        .map_err(|error| format!("内核服务没有回答：{error}"))?;
-    match answer.trim() {
-        "好" => Ok(()),
-        other => Err(format!("内核服务没有做这件事：{other}")),
+        let path = socket_path(data_dir);
+        let mut stream = UnixStream::connect(&path)
+            .map_err(|error| format!("连不上内核服务（{}）：{error}", path.display()))?;
+        writeln!(stream, "{command}").map_err(|error| format!("跟内核服务说不通：{error}"))?;
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .map_err(|error| format!("内核服务没有回答：{error}"))?;
+        match answer.trim() {
+            "好" => Ok(()),
+            other => Err(format!("内核服务没有做这件事：{other}")),
+        }
+    }
+    // No Unix socket on Windows ✓: there is no service to talk to ✓.
+    #[cfg(not(unix))]
+    {
+        let _ = (data_dir, command);
+        Err("这个系统还没有让内核提权的办法".to_string())
     }
 }
 
@@ -274,12 +302,14 @@ fn remove_old_services() -> String {
 
 /// A path in the shell ✓: it is put in single quotes ✓, so a path with a space
 /// or a quote in it is still one path ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// A text in AppleScript ✓: the quotes and the backslashes in it are escaped
 /// ✓, so the shell gets the text as it was written ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn apple_quote(text: &str) -> String {
     let escaped = text.replace('\\', r"\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
@@ -287,10 +317,9 @@ fn apple_quote(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        apple_quote, install_script, is_running, needs_root, shell_quote, socket_path,
-        SERVICE_LABEL, SOCKET_NAME,
-    };
+    #[cfg(target_os = "macos")]
+    use super::install_script;
+    use super::{apple_quote, needs_root, shell_quote, SERVICE_LABEL, SOCKET_NAME};
     use std::path::Path;
 
     #[test]
@@ -330,15 +359,16 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_socket_that_nobody_listens_on_does_not_count_as_the_service() {
         // A socket that was left behind ✓ (the service was killed ✓) says
         // nothing ✓, so the program installs the service again ✓.
         let directory =
             std::env::temp_dir().join(format!("clashhub-service-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
-        let socket = socket_path(&directory);
+        let socket = super::socket_path(&directory);
         std::fs::write(&socket, b"").unwrap();
-        assert!(!is_running(&directory));
+        assert!(!super::is_running(&directory));
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
     }

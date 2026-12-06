@@ -46,11 +46,21 @@ fn main() {
     // with this argument ✓, and the program becomes the service ✓ instead of
     // the window ✓.
     if let Some(data_dir) = service_data_dir() {
-        if let Err(error) = features::core_service::service::run(&data_dir) {
-            eprintln!("内核服务起不来：{error}");
+        #[cfg(unix)]
+        {
+            if let Err(error) = features::core_service::service::run(&data_dir) {
+                eprintln!("内核服务起不来：{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        // No Unix socket on Windows ✓: the service cannot run there ✓.
+        #[cfg(not(unix))]
+        {
+            let _ = data_dir;
+            eprintln!("这个系统还没有让内核提权的办法");
             std::process::exit(1);
         }
-        return;
     }
     application().with_assets(AppAssets).run(|cx| {
         init(cx);

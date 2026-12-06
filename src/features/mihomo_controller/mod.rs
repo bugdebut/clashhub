@@ -67,6 +67,7 @@ pub enum LocalError {
     /// The socket is not there: the core is not running.
     NotRunning(String),
     /// The core did not answer in time.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Timeout(String),
     /// The answer could not be read or was not understood.
     Failed(String),
@@ -668,7 +669,18 @@ fn request_over_local_with(
     body: &str,
 ) -> Result<(u16, String), LocalError> {
     let request = local_request_with(url, secret, method, body);
+    // Only the Unix socket waits with a timeout ✓; a pipe cannot ✓.
+    #[cfg(not(unix))]
+    let _ = timeout;
     let response = match endpoint {
+        // No Unix socket on Windows ✓: the endpoint can only be a pipe there ✓.
+        #[cfg(not(unix))]
+        LocalEndpoint::Unix(path) => {
+            return Err(LocalError::NotRunning(format!(
+                "这个系统上没有 Unix 套接字：{path}"
+            )));
+        }
+        #[cfg(unix)]
         LocalEndpoint::Unix(path) => {
             use std::io::{Read, Write};
             let mut stream = std::os::unix::net::UnixStream::connect(path)

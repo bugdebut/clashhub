@@ -225,6 +225,7 @@ pub fn init(cx: &mut App) {
 /// The service that runs the core as root ✓ uses this ✓: it has no program
 /// around it ✓, so it opens the log itself ✓. The directory is handed to it ✓
 /// because the home directory of root ✗ is not the one of the user ✓.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn init_core_writer(data_dir: &std::path::Path) {
     let directory = data_dir.join("logs");
     match writer::LogWriter::open(&directory, core_manager::CORE_LOG_NAME, Default::default()) {

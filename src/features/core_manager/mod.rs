@@ -97,7 +97,7 @@ fn data_parent() -> io::Result<PathBuf> {
 /// The directory the platform keeps the data of the programs in.
 #[cfg(target_os = "windows")]
 fn data_parent() -> io::Result<PathBuf> {
-    Ok(required_env_dir("APPDATA")?)
+    required_env_dir("APPDATA")
 }
 
 /// The data directory the program had before it was renamed.

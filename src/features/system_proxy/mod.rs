@@ -360,34 +360,6 @@ mod linux {
         Ok(port.contains(&address.port.to_string()))
     }
 
-    /// Whether the system proxy is what the settings say.
-    pub(super) fn matches(
-        enabled: bool,
-        address: &ProxyAddress,
-        pac_mode: bool,
-    ) -> Result<bool, String> {
-        let output = std::process::Command::new("reg")
-            .args(["query", SETTINGS, "/v", "ProxyEnable"])
-            .output()
-            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        if pac_mode {
-            return Ok(text.contains("AutoConfigURL") == enabled);
-        }
-        if text.contains("0x1") != enabled {
-            return Ok(false);
-        }
-        if !enabled {
-            return Ok(true);
-        }
-        let output = std::process::Command::new("reg")
-            .args(["query", SETTINGS, "/v", "ProxyServer"])
-            .output()
-            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text.contains(&address.as_string()))
-    }
-
     pub(super) fn apply(
         enabled: bool,
         pac_mode: bool,
@@ -456,6 +428,34 @@ mod windows {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the system proxy is what the settings say.
+    pub(super) fn matches(
+        enabled: bool,
+        address: &ProxyAddress,
+        pac_mode: bool,
+    ) -> Result<bool, String> {
+        let output = std::process::Command::new("reg")
+            .args(["query", SETTINGS, "/v", "ProxyEnable"])
+            .output()
+            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if pac_mode {
+            return Ok(text.contains("AutoConfigURL") == enabled);
+        }
+        if text.contains("0x1") != enabled {
+            return Ok(false);
+        }
+        if !enabled {
+            return Ok(true);
+        }
+        let output = std::process::Command::new("reg")
+            .args(["query", SETTINGS, "/v", "ProxyServer"])
+            .output()
+            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text.contains(&address.as_string()))
     }
 
     pub(super) fn apply(

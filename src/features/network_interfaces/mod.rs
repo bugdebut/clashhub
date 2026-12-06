@@ -150,6 +150,7 @@ fn ipv6_text(address: *const libc::sockaddr) -> Option<String> {
 /// Whether the name is the name of the loopback of the computer.
 ///
 /// The loopback is called `lo` on Linux and `lo0` on macOS and BSD.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn is_loopback_name(name: &str) -> bool {
     match name.strip_prefix("lo") {
         Some(rest) => rest.is_empty() || rest.chars().all(|letter| letter.is_ascii_digit()),
@@ -170,7 +171,10 @@ pub fn list() -> Vec<NetworkInterface> {
 mod tests {
     use super::{is_loopback_name, list};
 
+    /// The interfaces of Windows are not read yet ✓, so the list is empty
+    /// there ✓ and this cannot hold ✓.
     #[test]
+    #[cfg(unix)]
     fn the_computer_has_interfaces() {
         // Every computer that runs the program has at least one interface (the
         // loopback at least).

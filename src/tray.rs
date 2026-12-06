@@ -239,11 +239,15 @@ pub fn install(cx: &mut App) -> bool {
         return false;
     };
     let menu = build_menu();
-    let built = tray_icon::TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        // The menu bar icon is a template image, so macOS draws it in the colour
-        // of the menu bar.
-        .with_icon_templated(icon)
+    let builder = tray_icon::TrayIconBuilder::new().with_menu(Box::new(menu));
+    // The menu bar icon is a template image, so macOS draws it in the colour
+    // of the menu bar. The other systems have no menu bar: the icon is used as
+    // it is.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon);
+    let built = builder
         .with_menu_on_left_click(false)
         .with_menu_on_right_click(true)
         .with_tooltip("ClashHub")
