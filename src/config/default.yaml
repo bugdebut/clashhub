@@ -27,6 +27,8 @@ application:
   system-proxy-guard: false # 系统代理守卫：系统的代理设置被别的程序改动时改回来 ✓
   system-proxy-guard-interval: 30 # 代理守卫检查的间隔（秒）✓
   system-proxy-bypass: "localhost,127.0.0.1,*.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" # 默认绕过：这些地址不走代理 ✓
+  window-width: 0 # 主窗口的宽度（0 表示没有记住，按屏幕算）✓
+  window-height: 0 # 主窗口的高度（0 表示没有记住，按屏幕算）✓
 
 # 全局配置：https://wiki.metacubex.one/config/general/
 mixed-port: 7890 # 内核的本机代理端口（HTTP 和 SOCKS 都在这个端口上）；出口检测用它来问各个站点看到的是哪个出口地址

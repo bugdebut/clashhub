@@ -39,3 +39,12 @@
   窗口关闭或程序退出时写一次。
 - 设置页的字段是显式列出的，新加的键不会出现在设置页。
 - 手动验证要跑真的程序。
+
+## 结果（2026-12-06，Windows x86_64）
+
+- 新增测试 6 个，先确认失败再实现：`src/tray.rs` 的四个（80%、封顶、最小尺寸与屏幕更小、
+  记住的大小）和 `src/features/application_config/mod.rs` 的两个（默认不记住、两边都有才算记住）
+  ——全部通过。
+- 门禁：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（615 通过、1 忽略）、
+  `cargo clippy --all-targets --all-features -- -D warnings`。
+- 未验证：不同屏幕上的首次打开大小、调整后重启是否记住（要跑真的程序）。

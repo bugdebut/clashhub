@@ -333,6 +333,39 @@ impl ApplicationSettings {
         Self::set_value(cx, "core-auto-start", Value::from(value));
     }
 
+    /// The size of the main window the user left behind, when there is one.
+    pub fn window_size(cx: &App) -> Option<(f32, f32)> {
+        cx.global::<Self>().window_size_of()
+    }
+
+    /// Saves the size of the main window, in points.
+    pub fn set_window_size(cx: &mut App, width: f32, height: f32) {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            set_value_at(
+                &mut settings.values,
+                "window-width",
+                Value::from(width.round() as u64),
+                "unknown application setting",
+            );
+            set_value_at(
+                &mut settings.values,
+                "window-height",
+                Value::from(height.round() as u64),
+                "unknown application setting",
+            );
+            settings.save_overrides()
+        };
+        cx.global_mut::<Self>().persistence_error = result.err();
+    }
+
+    /// The remembered size of the main window: both sides have to be there.
+    fn window_size_of(&self) -> Option<(f32, f32)> {
+        let width = value_at(&self.values, "window-width")?.as_f64()?;
+        let height = value_at(&self.values, "window-height")?.as_f64()?;
+        (width > 0. && height > 0.).then_some((width as f32, height as f32))
+    }
+
     /// Whether the log files are rotated.
     pub fn log_rotation(cx: &App) -> bool {
         Self::bool_value(cx, "log-rotation")
@@ -815,6 +848,40 @@ mod tests {
             settings.value("subscription-restart-core"),
             &Value::from(false)
         );
+    }
+
+    #[test]
+    fn the_defaults_hold_a_window_size_that_is_not_remembered() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(settings.value("window-width"), &Value::from(0));
+        assert_eq!(settings.value("window-height"), &Value::from(0));
+        assert_eq!(settings.window_size_of(), None);
+    }
+
+    #[test]
+    fn a_window_size_is_only_remembered_when_both_sides_are_there() {
+        let mut settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        set_value_at(
+            &mut settings.values,
+            "window-width",
+            Value::from(1000),
+            "unknown application setting",
+        );
+        set_value_at(
+            &mut settings.values,
+            "window-height",
+            Value::from(700),
+            "unknown application setting",
+        );
+        assert_eq!(settings.window_size_of(), Some((1000.0, 700.0)));
+        // A zero on one side is not a size.
+        set_value_at(
+            &mut settings.values,
+            "window-height",
+            Value::from(0),
+            "unknown application setting",
+        );
+        assert_eq!(settings.window_size_of(), None);
     }
 
     #[test]

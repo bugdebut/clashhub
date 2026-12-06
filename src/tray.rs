@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use gpui_kit::*;
 
+use crate::features::application_config::ApplicationSettings;
+
 /// The icon of the application.
 const APP_ICON: &[u8] = include_bytes!("icon/macos/icons/icon_256x256.png");
 
@@ -40,6 +42,11 @@ struct TrayTarget {
     window: Option<AnyWindowHandle>,
     /// The tray icon, so it lives as long as the application does.
     tray: Option<tray_icon::TrayIcon>,
+    /// The size the main window has right now, in points.
+    size: Option<(f32, f32)>,
+    /// Watches the size of the main window. A subscription that is dropped
+    /// stops watching, so it lives as long as the window does.
+    bounds_observer: Option<gpui_kit::Subscription>,
 }
 
 impl Global for TrayTarget {}
@@ -106,6 +113,8 @@ fn watch_window_closed(cx: &mut App) {
             return;
         }
         target.window = None;
+        // The size the user left behind is kept for the next start.
+        save_window_size(cx);
         hide_from_dock(cx);
     })
     .detach();
@@ -146,15 +155,68 @@ fn show_in_dock(cx: &mut App) {
     let _ = cx;
 }
 
+/// The smallest the main window can be: the pages with a table need the room,
+/// and a table that is too short to show a few rows is of no use to anyone.
+const MIN_WINDOW_WIDTH: f32 = 720.;
+const MIN_WINDOW_HEIGHT: f32 = 640.;
+/// The largest the window opens with, so it is not uselessly big on a 4K screen.
+const MAX_WINDOW_WIDTH: f32 = 1600.;
+const MAX_WINDOW_HEIGHT: f32 = 1000.;
+
+/// The size the main window opens with.
+///
+/// Without a remembered size the window takes 80% of the screen, at most
+/// 1600×1000 and at least 720×640. A size the user left behind is used as it
+/// is. Either way the window stays on the screen: a screen that is smaller
+/// than the window gets the window in its own size.
+fn initial_window_size(display: Size<Pixels>, saved: Option<(f32, f32)>) -> Size<Pixels> {
+    let (screen_width, screen_height) = (f32::from(display.width), f32::from(display.height));
+    // A screen that is smaller than the minimum: the window is the screen.
+    if screen_width < MIN_WINDOW_WIDTH || screen_height < MIN_WINDOW_HEIGHT {
+        return display;
+    }
+    let (width, height) = match saved {
+        Some((width, height)) => (width, height),
+        None => (
+            (screen_width * 0.8).round().min(MAX_WINDOW_WIDTH),
+            (screen_height * 0.8).round().min(MAX_WINDOW_HEIGHT),
+        ),
+    };
+    size(
+        px(width.max(MIN_WINDOW_WIDTH).min(screen_width)),
+        px(height.max(MIN_WINDOW_HEIGHT).min(screen_height)),
+    )
+}
+
 /// The options of the main window, with the icon of the application.
-fn window_options() -> WindowOptions {
+fn window_options(cx: &App) -> WindowOptions {
+    let bounds = cx.primary_display().map(|display| {
+        let size = initial_window_size(display.bounds().size, ApplicationSettings::window_size(cx));
+        WindowBounds::centered(None, size, cx)
+    });
     WindowOptions {
         icon: app_icon(),
-        // The window is not smaller than this: the pages with a table need
-        // the room, and a table that is too short to show a few rows is of no
-        // use to anyone.
-        window_min_size: Some(size(px(720.), px(640.))),
+        window_bounds: bounds,
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         ..WindowOptions::default()
+    }
+}
+
+/// Remembers the size the main window has now.
+///
+/// Only in memory: resizing sends many of these, so the file is written when
+/// the window is closed or the program quits.
+fn remember_window_size(window: &Window, cx: &mut Context<crate::app::App>) {
+    let bounds = window.window_bounds().get_bounds();
+    cx.default_global::<TrayTarget>().size =
+        Some((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+}
+
+/// Writes the size of the main window into the program configuration.
+fn save_window_size(cx: &mut App) {
+    let size = cx.default_global::<TrayTarget>().size;
+    if let Some((width, height)) = size {
+        ApplicationSettings::set_window_size(cx, width, height);
     }
 }
 
@@ -293,7 +355,10 @@ fn watch_events(cx: &mut App) {
                     cx.update(|cx: &mut App| match id.as_str() {
                         SHOW_WINDOW => open_main_window(cx),
                         SHOW_PANEL => crate::panel::toggle(cx),
-                        QUIT => cx.quit(),
+                        QUIT => {
+                            save_window_size(cx);
+                            cx.quit();
+                        }
                         _ => {}
                     });
                 }
@@ -389,7 +454,15 @@ pub fn open_main_window(cx: &mut App) {
     // The Dock icon belongs to the window, so it comes back before the window
     // appears.
     show_in_dock(cx);
-    let window = gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(crate::app::build));
+    let window = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+        let app = cx.new(crate::app::build);
+        app.update(cx, |_, cx| {
+            let observer =
+                cx.observe_window_bounds(window, |_, window, cx| remember_window_size(window, cx));
+            cx.default_global::<TrayTarget>().bounds_observer = Some(observer);
+        });
+        app
+    });
     if let Ok((handle, _)) = window {
         cx.default_global::<TrayTarget>().window = Some(handle);
     }
@@ -397,8 +470,53 @@ pub fn open_main_window(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_a_click, is_main_window, opens_the_panel};
+    use super::{initial_window_size, is_a_click, is_main_window, opens_the_panel};
+    use gpui_kit::{px, size};
     use tray_icon::{MouseButton, MouseButtonState};
+
+    #[test]
+    fn the_window_takes_eighty_percent_of_the_screen() {
+        assert_eq!(
+            initial_window_size(size(px(1920.), px(1080.)), None),
+            size(px(1536.), px(864.))
+        );
+    }
+
+    #[test]
+    fn the_window_does_not_grow_past_the_cap_on_a_big_screen() {
+        assert_eq!(
+            initial_window_size(size(px(3840.), px(2160.)), None),
+            size(px(1600.), px(1000.))
+        );
+    }
+
+    #[test]
+    fn the_window_is_never_smaller_than_the_minimum_unless_the_screen_is() {
+        // 80% of 1280×720 is 1024×576; the height is lifted to the minimum.
+        assert_eq!(
+            initial_window_size(size(px(1280.), px(720.)), None),
+            size(px(1024.), px(640.))
+        );
+        // A screen that is smaller than the minimum: the window is the screen.
+        assert_eq!(
+            initial_window_size(size(px(1024.), px(600.)), None),
+            size(px(1024.), px(600.))
+        );
+    }
+
+    #[test]
+    fn the_size_the_user_left_behind_is_used_and_kept_on_the_screen() {
+        assert_eq!(
+            initial_window_size(size(px(1920.), px(1080.)), Some((1000., 700.))),
+            size(px(1000.), px(700.))
+        );
+        // A screen that is smaller than the remembered size: the window is
+        // the screen.
+        assert_eq!(
+            initial_window_size(size(px(1280.), px(720.)), Some((1600., 1000.))),
+            size(px(1280.), px(720.))
+        );
+    }
 
     #[test]
     fn only_the_left_button_opens_the_panel() {
