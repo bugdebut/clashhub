@@ -1,0 +1,79 @@
+name: Build
+
+# Every push to `main` builds the programs a user can run: the Windows
+# executable (in a zip) and the macOS application bundle. They are kept as
+# artifacts of the run, so a build can be downloaded without making a release.
+# The four checks of the project stay in `ci.yml`.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v4
+
+      # The channel is written down in `rust-toolchain.toml`; the action reads
+      # that file, so the runner and the machine of the developer use the same
+      # Rust.
+      - name: Install the toolchain of the project
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Keep the build of the dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      # PowerShell 7 reads the script as UTF-8. Windows PowerShell 5.1 reads it
+      # as ANSI and cannot parse the Chinese messages in it.
+      - name: Build the executable and the zip
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+
+      - name: Keep the zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClashHub-windows-x86_64
+          path: dist/ClashHub-*-windows-x86_64.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v4
+
+      - name: Install the toolchain of the project
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Keep the build of the dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the application bundle
+        run: scripts/build-macos-app.sh
+
+      - name: Keep the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClashHub-macos
+          path: dist/ClashHub.app
+          if-no-files-found: error

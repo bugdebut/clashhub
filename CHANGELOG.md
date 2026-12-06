@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- GitHub Actions 每次 `main` 更新都构建 Windows 和 macOS 的可运行程序 ✓：产物是
+  `ClashHub-<版本>-windows-x86_64.zip` 和 `ClashHub.app` ✓（`.github/workflows/build.yml`）✓，
+  不发 Release ✓。
+
 - 记窗口大小时不再向系统查窗口位置 ✓：改用窗口自己缓存的尺寸（`window.bounds()`）✓，
   窗口销毁过程中不再往日志里写「failed to get window placement」✓；窗口最大化时记住的是
   最大化后的大小 ✓。
