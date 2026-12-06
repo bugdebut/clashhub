@@ -6,6 +6,12 @@ trailer.
 
 ## Unreleased
 
+- 系统代理的 PAC 模式修好了 ✓：`matches` 原来查 `ProxyEnable` 却在输出里找 `AutoConfigURL`，
+  开着 PAC 时永远判成「不匹配」（守卫每个间隔都重写一遍）✓；写进 `AutoConfigURL` 的地址原来不是
+  合法的文件地址（`file://C:\…`），现在是 `file:///C:/…` ✓；固定地址和 PAC 不再同时生效 ✓；
+  关掉系统代理时 PAC 文件也不再留着（原来关掉后系统还在走 PAC）✓。关掉时不动别的程序的 PAC ✓，
+  系统代理和 TUN 互不影响 ✓。
+
 - 交出去的程序按体积编译 ✓：release 用 `lto = "fat"`、`codegen-units = 1`、
   `strip = "symbols"`、`opt-level = "s"` ✓，Windows 的 exe 从 49.9 MB 降到 32.1 MB（−36%）✓，
   构建时间从约 9 分钟变成约 26 分钟 ✓。

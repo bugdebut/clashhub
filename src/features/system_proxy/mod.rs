@@ -111,6 +111,57 @@ pub fn write_pac(address: &ProxyAddress, bypass: &[String]) -> Result<PathBuf, S
     Ok(path)
 }
 
+/// The values of the internet settings the system proxy uses.
+///
+/// Only Windows keeps the system proxy there, but the rules about what they
+/// have to say are plain, so they live here where they can be tested.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InternetSettings {
+    /// `ProxyEnable`: whether the fixed address is used.
+    proxy_enable: bool,
+    /// `ProxyServer`: the fixed address, when there is one.
+    proxy_server: Option<String>,
+    /// `ProxyOverride`: the addresses that go out directly.
+    proxy_override: Option<String>,
+    /// `AutoConfigURL`: the PAC file the system reads, when there is one.
+    auto_config_url: Option<String>,
+}
+
+/// The address of the PAC file the way the system reads it:
+/// `file:///C:/dir/proxy.pac`.
+fn pac_file_url(path: &std::path::Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
+/// Whether the settings of the system are what the program wants them to be.
+///
+/// The fixed address and the PAC file are two ways of saying the same thing, so
+/// only one of them is in use while the proxy is on. With the proxy off nothing
+/// of the program is in use; a PAC file of another program is left alone in the
+/// fixed mode, because the program only turns its own proxy off.
+fn is_what_is_wanted(
+    enabled: bool,
+    pac_mode: bool,
+    address: &ProxyAddress,
+    pac_url: Option<&str>,
+    current: &InternetSettings,
+) -> bool {
+    if !enabled {
+        return !current.proxy_enable && (!pac_mode || current.auto_config_url.is_none());
+    }
+    if pac_mode {
+        return !current.proxy_enable && current.auto_config_url.as_deref() == pac_url;
+    }
+    current.proxy_enable
+        && current.auto_config_url.is_none()
+        && current.proxy_server.as_deref() == Some(address.as_string().as_str())
+}
+
 /// Tells the system to use the proxy, or to stop using it.
 ///
 /// The PAC mode writes the PAC file and points the system at it ✓; the fixed
@@ -411,7 +462,7 @@ mod linux {
 /// The system proxy of Windows, which the settings of the internet keep.
 #[cfg(target_os = "windows")]
 mod windows {
-    use super::ProxyAddress;
+    use super::{is_what_is_wanted, pac_file_url, InternetSettings, ProxyAddress};
 
     /// The place the settings of the internet are kept.
     const SETTINGS: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
@@ -430,32 +481,68 @@ mod windows {
         Ok(())
     }
 
+    /// The data of a value of the settings, when it is there.
+    ///
+    /// `reg query` answers with one line per value: the name, the type and the
+    /// data. A value that is not there makes the command fail.
+    fn query(name: &str) -> Result<Option<String>, String> {
+        let output = std::process::Command::new("reg")
+            .args(["query", SETTINGS, "/v", name])
+            .output()
+            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text.lines().find_map(|line| {
+            let rest = line.trim_start().strip_prefix(name)?;
+            let mut parts = rest.split_whitespace();
+            // The type of the value, then the data.
+            let _kind = parts.next()?;
+            Some(parts.collect::<Vec<_>>().join(" "))
+        }))
+    }
+
+    /// The settings of the internet as the system has them.
+    fn read() -> Result<InternetSettings, String> {
+        Ok(InternetSettings {
+            proxy_enable: query("ProxyEnable")?.as_deref() == Some("0x1"),
+            proxy_server: query("ProxyServer")?,
+            proxy_override: query("ProxyOverride")?,
+            auto_config_url: query("AutoConfigURL")?,
+        })
+    }
+
+    fn set(name: &str, kind: &str, data: &str) -> Result<(), String> {
+        run(&["add", SETTINGS, "/v", name, "/t", kind, "/d", data, "/f"])
+    }
+
+    /// Removes a value that is there; one that is not there is left alone.
+    fn remove(name: &str) -> Result<(), String> {
+        if query(name)?.is_some() {
+            run(&["delete", SETTINGS, "/v", name, "/f"])?;
+        }
+        Ok(())
+    }
+
     /// Whether the system proxy is what the settings say.
     pub(super) fn matches(
         enabled: bool,
         address: &ProxyAddress,
         pac_mode: bool,
     ) -> Result<bool, String> {
-        let output = std::process::Command::new("reg")
-            .args(["query", SETTINGS, "/v", "ProxyEnable"])
-            .output()
-            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        if pac_mode {
-            return Ok(text.contains("AutoConfigURL") == enabled);
-        }
-        if text.contains("0x1") != enabled {
-            return Ok(false);
-        }
-        if !enabled {
-            return Ok(true);
-        }
-        let output = std::process::Command::new("reg")
-            .args(["query", SETTINGS, "/v", "ProxyServer"])
-            .output()
-            .map_err(|error| format!("读系统的代理设置失败：{error}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text.contains(&address.as_string()))
+        let pac_url = if pac_mode {
+            Some(pac_file_url(&super::pac_path()?))
+        } else {
+            None
+        };
+        Ok(is_what_is_wanted(
+            enabled,
+            pac_mode,
+            address,
+            pac_url.as_deref(),
+            &read()?,
+        ))
     }
 
     pub(super) fn apply(
@@ -465,66 +552,29 @@ mod windows {
         bypass: &[String],
     ) -> Result<(), String> {
         if pac_mode {
-            let path = super::write_pac(address, bypass)?;
-            let url = format!("file://{}", path.display());
-            run(&[
-                "add",
-                SETTINGS,
-                "/v",
-                "AutoConfigURL",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &url,
-                "/f",
-            ])?;
-            run(&[
-                "add",
-                SETTINGS,
-                "/v",
-                "AutoDetect",
-                "/t",
-                "REG_DWORD",
-                "/d",
-                "0",
-                "/f",
-            ])?;
-        } else {
-            run(&[
-                "add",
-                SETTINGS,
-                "/v",
-                "ProxyServer",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &address.as_string(),
-                "/f",
-            ])?;
-            run(&[
-                "add",
-                SETTINGS,
-                "/v",
-                "ProxyEnable",
-                "/t",
-                "REG_DWORD",
-                "/d",
-                if enabled { "1" } else { "0" },
-                "/f",
-            ])?;
+            // The PAC file is pointed at while the proxy is on, and taken away
+            // when it is off: a PAC file that stays would keep sending the
+            // traffic of the system to the core.
+            if enabled {
+                let path = super::write_pac(address, bypass)?;
+                set("AutoConfigURL", "REG_SZ", &pac_file_url(&path))?;
+            } else {
+                remove("AutoConfigURL")?;
+            }
+            set("AutoDetect", "REG_DWORD", "0")?;
+            // The fixed address says the same thing; it is not used at the same time.
+            set("ProxyEnable", "REG_DWORD", "0")?;
+            return Ok(());
         }
-        let list = bypass.join(";");
-        run(&[
-            "add",
-            SETTINGS,
-            "/v",
-            "ProxyOverride",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &list,
-            "/f",
-        ])?;
+        if enabled {
+            // The fixed address is used, so a PAC file that is still there would
+            // take its place.
+            remove("AutoConfigURL")?;
+            set("AutoDetect", "REG_DWORD", "0")?;
+            set("ProxyServer", "REG_SZ", &address.as_string())?;
+            set("ProxyOverride", "REG_SZ", &bypass.join(";"))?;
+        }
+        set("ProxyEnable", "REG_DWORD", if enabled { "1" } else { "0" })?;
         Ok(())
     }
 }
@@ -609,6 +659,143 @@ mod tests {
         assert!(content.contains("PROXY 127.0.0.1:7890"));
         // Without a bypass list there is nothing that goes out directly.
         assert!(!content.contains("var bypass"));
+    }
+
+    fn settings(
+        proxy_enable: bool,
+        server: Option<&str>,
+        auto_config: Option<&str>,
+    ) -> super::InternetSettings {
+        super::InternetSettings {
+            proxy_enable,
+            proxy_server: server.map(str::to_string),
+            proxy_override: None,
+            auto_config_url: auto_config.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_pac_file_is_addressed_the_way_the_system_reads_it() {
+        assert_eq!(
+            super::pac_file_url(std::path::Path::new("/home/u/proxy.pac")),
+            "file:///home/u/proxy.pac"
+        );
+        assert_eq!(
+            super::pac_file_url(std::path::Path::new(r"C:\Users\u\AppData\proxy.pac")),
+            "file:///C:/Users/u/AppData/proxy.pac"
+        );
+    }
+
+    #[test]
+    fn the_fixed_address_is_what_is_wanted_when_it_is_on() {
+        let address = ProxyAddress::parse("127.0.0.1:7890").unwrap();
+        assert!(super::is_what_is_wanted(
+            true,
+            false,
+            &address,
+            None,
+            &settings(true, Some("127.0.0.1:7890"), None)
+        ));
+        // Another address, the switch off, or a PAC file that is still there.
+        assert!(!super::is_what_is_wanted(
+            true,
+            false,
+            &address,
+            None,
+            &settings(true, Some("127.0.0.1:1"), None)
+        ));
+        assert!(!super::is_what_is_wanted(
+            true,
+            false,
+            &address,
+            None,
+            &settings(false, Some("127.0.0.1:7890"), None)
+        ));
+        assert!(!super::is_what_is_wanted(
+            true,
+            false,
+            &address,
+            None,
+            &settings(true, Some("127.0.0.1:7890"), Some("file:///x.pac"))
+        ));
+    }
+
+    #[test]
+    fn the_pac_file_is_what_is_wanted_when_it_is_on() {
+        let address = ProxyAddress::parse("127.0.0.1:7890").unwrap();
+        let wanted = "file:///C:/data/proxy.pac";
+        assert!(super::is_what_is_wanted(
+            true,
+            true,
+            &address,
+            Some(wanted),
+            &settings(false, None, Some(wanted))
+        ));
+        // A fixed proxy that is still on, another file, or none at all.
+        assert!(!super::is_what_is_wanted(
+            true,
+            true,
+            &address,
+            Some(wanted),
+            &settings(true, Some("127.0.0.1:7890"), Some(wanted))
+        ));
+        assert!(!super::is_what_is_wanted(
+            true,
+            true,
+            &address,
+            Some(wanted),
+            &settings(false, None, Some("file:///other.pac"))
+        ));
+        assert!(!super::is_what_is_wanted(
+            true,
+            true,
+            &address,
+            Some(wanted),
+            &settings(false, None, None)
+        ));
+    }
+
+    #[test]
+    fn nothing_of_the_program_is_wanted_when_it_is_off() {
+        let address = ProxyAddress::parse("127.0.0.1:7890").unwrap();
+        assert!(super::is_what_is_wanted(
+            false,
+            false,
+            &address,
+            None,
+            &settings(false, Some("127.0.0.1:7890"), None)
+        ));
+        assert!(super::is_what_is_wanted(
+            false,
+            true,
+            &address,
+            Some("file:///x.pac"),
+            &settings(false, None, None)
+        ));
+        // A fixed proxy or a PAC file that is still in use.
+        assert!(!super::is_what_is_wanted(
+            false,
+            false,
+            &address,
+            None,
+            &settings(true, Some("127.0.0.1:7890"), None)
+        ));
+        assert!(!super::is_what_is_wanted(
+            false,
+            true,
+            &address,
+            Some("file:///x.pac"),
+            &settings(false, None, Some("file:///x.pac"))
+        ));
+        // The PAC file of another program is left alone when the fixed mode is
+        // off: the program only turns its own proxy off.
+        assert!(super::is_what_is_wanted(
+            false,
+            false,
+            &address,
+            None,
+            &settings(false, None, Some("file:///other.pac"))
+        ));
     }
 
     #[test]
