@@ -356,7 +356,12 @@ pub struct App {
     _version_task: Option<Task<()>>,
     /// The task that probes the state of the core in the background.
     _core_state_task: Option<Task<()>>,
-    _subscription_task: Option<Task<()>>,
+    /// The tasks of the subscriptions that are being added or updated.
+    ///
+    /// Every one of them has a task of its own: a task that is dropped is
+    /// cancelled, so a second subscription must not take the place of the
+    /// first.
+    _subscription_tasks: Vec<Task<()>>,
     /// The task that watches the system proxy.
     _system_proxy_task: Option<Task<()>>,
     /// The task of the round of the automatic update that is running.
@@ -534,7 +539,7 @@ impl App {
             _core_update_check_task: None,
             _version_task: None,
             _core_state_task: None,
-            _subscription_task: None,
+            _subscription_tasks: Vec::new(),
             _system_proxy_task: None,
             _subscription_round_task: None,
             _runtime_task: None,
@@ -1401,10 +1406,13 @@ impl App {
         self.subscriptions.add_dialog_open = false;
         self.subscriptions.page_problem = None;
         self.subscriptions.problems.clear();
+        // The card shows up right away, while the subscription is downloaded.
+        let pending_id = self.subscriptions.begin_pending(&url);
         cx.notify();
 
         let Some(store) = self.subscription_store.clone() else {
             self.subscriptions.loading = false;
+            self.subscriptions.finish_pending(&pending_id);
             self.subscriptions.page_problem = Some("订阅数据库不可用".to_string());
             cx.notify();
             return;
@@ -1432,6 +1440,7 @@ impl App {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.loading = false;
+                                app.subscriptions.finish_pending(&pending_id);
                                 match result {
                                     Ok((subscription, skipped)) => {
                                         app.subscriptions.page_problem = None;
@@ -1479,6 +1488,7 @@ impl App {
                         Err(TryRecvError::Disconnected) => {
                             this.update(&mut cx, |app, cx| {
                                 app.subscriptions.loading = false;
+                                app.subscriptions.finish_pending(&pending_id);
                                 app.subscriptions.page_problem =
                                     Some("添加订阅任务意外中断".to_string());
                                 cx.notify();
@@ -1490,7 +1500,7 @@ impl App {
                 }
             }
         });
-        self._subscription_task = Some(task);
+        self.keep_subscription_task(task);
     }
 
     /// The line the program log writes when a subscription was updated.
@@ -1616,7 +1626,19 @@ impl App {
                 }
             }
         });
-        self._subscription_task = Some(task);
+        self.keep_subscription_task(task);
+    }
+
+    /// Keeps the task of a subscription that is being added or updated.
+    ///
+    /// A task that is dropped is cancelled, so the tasks are kept until
+    /// nothing is in flight any more; then every task that is still held has
+    /// finished.
+    fn keep_subscription_task(&mut self, task: Task<()>) {
+        if self.subscriptions.pending.is_empty() && self.subscriptions.busy_ids.is_empty() {
+            self._subscription_tasks.clear();
+        }
+        self._subscription_tasks.push(task);
     }
 
     /// Puts the system proxy on the system, the way the settings say.

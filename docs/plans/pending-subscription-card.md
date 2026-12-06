@@ -37,3 +37,11 @@
 - 原来 `_subscription_task` 是一个 `Option<Task>`，第二次添加会把第一次的任务丢掉
   （GPUI 的 `Task` 被丢弃即取消），占位卡片会永远留着；改成 `Vec`。
 - 本地文件添加也走 `add_subscription`，同样会有占位卡片（读文件很快）。
+
+## 结果（2026-12-06，Windows x86_64）
+
+- 新增测试 4 个，先确认失败再实现：model 的三个（加/删、域名、本地文件与无法解析的链接）和
+  `src/pages/render_tests.rs` 的 `a_subscription_that_is_being_downloaded_has_a_card`——全部通过。
+- 门禁：`cargo fmt --check`、`cargo check --all-targets`、`cargo test`（609 通过、1 忽略）、
+  `cargo clippy --all-targets --all-features -- -D warnings`。
+- 未验证：真的下载一次订阅看卡片出现和替换（要跑真的程序）。

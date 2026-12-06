@@ -83,9 +83,52 @@ impl Subscription {
     }
 }
 
+/// A subscription that is being downloaded and is not in the database yet.
+///
+/// The page shows a card for it right away, so the download does not look like
+/// nothing happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSubscription {
+    pub id: String,
+    pub url: String,
+}
+
+impl PendingSubscription {
+    /// The name shown on the card while the subscription is downloaded.
+    ///
+    /// A web address is shown as its host, a file on this computer as the name
+    /// of the file, and anything else as it is.
+    pub fn display_name(&self) -> String {
+        let url = self.url.trim();
+        if let Some(path) = url.strip_prefix(super::download::LOCAL_PREFIX) {
+            return path
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(url)
+                .to_string();
+        }
+        if let Some((_, rest)) = url.split_once("://") {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            // The part before an `@` is the user of the address, not the host.
+            let host = host.rsplit('@').next().unwrap_or_default();
+            if !host.is_empty() {
+                return host.to_string();
+            }
+        }
+        url.to_string()
+    }
+}
+
+/// Counts the subscriptions that are being downloaded, so every one of them
+/// has an id of its own.
+static PENDING_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Clone, Debug, Default)]
 pub struct SubscriptionListState {
     pub items: Vec<Subscription>,
+    /// The subscriptions that are being downloaded, newest first.
+    pub pending: Vec<PendingSubscription>,
     pub loading: bool,
     /// The problems of the subscriptions, by the id of the subscription.
     ///
@@ -138,6 +181,28 @@ pub struct SubscriptionListState {
 impl SubscriptionListState {
     pub fn is_busy(&self, id: &str) -> bool {
         self.busy_ids.iter().any(|busy_id| busy_id == id)
+    }
+
+    /// Adds a subscription that is being downloaded and returns its id.
+    pub fn begin_pending(&mut self, url: &str) -> String {
+        let id = format!(
+            "pending-{}",
+            PENDING_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.pending.insert(
+            0,
+            PendingSubscription {
+                id: id.clone(),
+                url: url.to_string(),
+            },
+        );
+        id
+    }
+
+    /// Removes the subscription that was being downloaded: it is in the
+    /// database now, or it failed.
+    pub fn finish_pending(&mut self, id: &str) {
+        self.pending.retain(|pending| pending.id != id);
     }
 }
 
@@ -268,6 +333,39 @@ mod tests {
         assert!(!usage.expired(999));
         assert!(usage.expired(1000));
         assert!(usage.expired(1001));
+    }
+
+    #[test]
+    fn a_subscription_that_is_being_downloaded_is_added_and_removed_by_its_id() {
+        let mut state = SubscriptionListState::default();
+        let first = state.begin_pending("https://a.example.com/sub");
+        let second = state.begin_pending("https://b.example.com/sub");
+        assert_ne!(first, second);
+        assert_eq!(state.pending.len(), 2);
+        state.finish_pending(&first);
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].id, second);
+        // An id that is not there any more changes nothing.
+        state.finish_pending(&first);
+        assert_eq!(state.pending.len(), 1);
+    }
+
+    #[test]
+    fn the_name_of_a_subscription_that_is_being_downloaded_is_the_host_of_its_link() {
+        let mut state = SubscriptionListState::default();
+        state.begin_pending("https://a.example.com/sub?token=1");
+        assert_eq!(state.pending[0].display_name(), "a.example.com");
+    }
+
+    #[test]
+    fn a_link_that_is_not_a_web_address_is_shown_as_it_is() {
+        let mut state = SubscriptionListState::default();
+        state.begin_pending("file:///home/u/config.yaml");
+        assert_eq!(state.pending[0].display_name(), "config.yaml");
+        let id = state.pending[0].id.clone();
+        state.finish_pending(&id);
+        state.begin_pending("not a link");
+        assert_eq!(state.pending[0].display_name(), "not a link");
     }
 
     #[test]

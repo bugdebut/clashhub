@@ -23,7 +23,8 @@ use gpui_kit::*;
 use crate::app::App;
 use crate::features::subscription_manager::download::{is_local, local_url, DEFAULT_USER_AGENT};
 use crate::features::subscription_manager::model::{
-    format_bytes, format_relative_time, Subscription, SubscriptionSettingsPatch,
+    format_bytes, format_relative_time, PendingSubscription, Subscription,
+    SubscriptionSettingsPatch,
 };
 use crate::features::subscription_manager::parser::format_unix_date;
 use crate::pages::settings::app_entity;
@@ -326,7 +327,10 @@ fn local_tab(state: &Entity<AddSubscriptionDialogState>, cx: &gpui_kit::App) -> 
 }
 
 fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    if app.subscriptions.items.is_empty() && !app.subscriptions.loading {
+    if app.subscriptions.items.is_empty()
+        && app.subscriptions.pending.is_empty()
+        && !app.subscriptions.loading
+    {
         return div()
             .flex_1()
             .size_full()
@@ -361,6 +365,13 @@ fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -
                 .grid()
                 .grid_cols(columns)
                 .gap_4()
+                // The subscriptions that are being downloaded come first.
+                .children(
+                    app.subscriptions
+                        .pending
+                        .iter()
+                        .map(|pending| pending_card(pending, cx)),
+                )
                 .children(items.iter().map(|subscription| {
                     subscription_card(
                         subscription,
@@ -371,6 +382,52 @@ fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -
                 })),
         )
         .into_any_element()
+}
+
+/// The card of a subscription that is being downloaded.
+///
+/// It has the shape of a subscription card, the name of the link and a
+/// spinner; nothing can be done with it until the subscription is there.
+fn pending_card(pending: &PendingSubscription, cx: &mut Context<App>) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!(
+            "pending-subscription-{}",
+            pending.id
+        )))
+        .w_full()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "pending-subscription-name-{}",
+                    pending.id
+                )))
+                .aria_label(pending.display_name())
+                .font_semibold()
+                .truncate()
+                .child(pending.display_name())
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(SharedString::from("pending-subscription-status"))
+                .aria_label("下载中")
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().with_size(Size::Small))
+                .child("下载中…")
+                .test_support(),
+        )
 }
 
 fn subscription_card(

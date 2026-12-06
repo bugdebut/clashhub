@@ -94,6 +94,27 @@ fn entering_the_core_page_does_not_read_the_version_on_the_ui_thread(cx: &mut Te
     });
 }
 
+/// A subscription that is being downloaded has a card of its own ✓.
+///
+/// The card is there as soon as the user asks for the subscription, so the
+/// download does not look like nothing happened.
+#[gpui_kit::test]
+fn a_subscription_that_is_being_downloaded_has_a_card(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, app) = open(cx, Page::Subscriptions);
+    app.update(cx, |app, _| {
+        app.subscriptions.begin_pending("https://a.example.com/sub");
+    });
+    draw(cx, window, |window, _cx| {
+        assert!(
+            window.find_by_label("下载中").visible(),
+            "the card of the subscription that is being downloaded is not there"
+        );
+        // The name on the card is the host of the link.
+        assert!(window.find_by_label("a.example.com").visible());
+    });
+}
+
 /// The page of the mihomo settings is drawn with its fields ✓.
 ///
 /// The fields carry the name a screen reader reads ✓, so the test says the
