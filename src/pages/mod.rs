@@ -116,3 +116,60 @@ mod page_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod draw_safety_tests {
+    use std::path::Path;
+
+    /// What a page must not do while it is drawn.
+    ///
+    /// The pieces are put together at run time ✓, so this file does not count
+    /// as one of the offenders ✓.
+    const FORBIDDEN: [&str; 4] = [
+        concat!("core_service::", "is_installed"),
+        concat!("core_service::", "is_running"),
+        concat!("std::process::", "Command"),
+        concat!("std::thread::", "sleep"),
+    ];
+
+    /// The thread that draws the window is the one the user waits on ✓: a page
+    /// that asks the system while it is drawn freezes the whole program for as
+    /// long as the answer takes ✓. The core page once started `schtasks` on
+    /// every frame ✓, and every frame took seconds ✓.
+    #[test]
+    fn no_page_asks_the_system_while_it_is_drawn() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("pages");
+        let mut offenders = Vec::new();
+        collect(&root, &mut offenders);
+        assert!(
+            offenders.is_empty(),
+            "these pages ask the system while they are drawn: {offenders:?}"
+        );
+    }
+
+    fn collect(directory: &Path, offenders: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, offenders);
+                continue;
+            }
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for needle in FORBIDDEN {
+                if source.contains(needle) {
+                    offenders.push(format!("{}: {needle}", path.display()));
+                }
+            }
+        }
+    }
+}

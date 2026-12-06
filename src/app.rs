@@ -375,6 +375,10 @@ pub struct App {
     _app_update_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
+    /// The task that reads the state of the service in the background.
+    _core_service_status_task: Option<Task<()>>,
+    /// The task that keeps the state of the service up to date.
+    _core_service_watch_task: Option<Task<()>>,
     _latency_task: Option<Task<()>>,
     _node_speed_task: Option<Task<()>>,
     _node_list_task: Option<Task<()>>,
@@ -546,6 +550,8 @@ impl App {
             _app_update_task: None,
             _core_process_task: None,
             _core_probe_task: None,
+            _core_service_status_task: None,
+            _core_service_watch_task: None,
             _latency_task: None,
             _node_speed_task: None,
             _node_list_task: None,
@@ -4226,6 +4232,8 @@ impl App {
                                         );
                                     }
                                 }
+                                // What the system says now ✓ is read again ✓.
+                                app.refresh_core_service_status(cx);
                                 cx.notify();
                             })
                             .ok();
@@ -4295,6 +4303,8 @@ impl App {
                                         );
                                     }
                                 }
+                                // What the system says now ✓ is read again ✓.
+                                app.refresh_core_service_status(cx);
                                 cx.notify();
                             })
                             .ok();
@@ -5227,6 +5237,76 @@ impl App {
         self._core_probe_task = Some(task);
     }
 
+    /// Reads whether the service is installed and running, in the background ✓.
+    ///
+    /// The answer takes a moment (on Windows it starts `schtasks`) ✓, so it is
+    /// never asked while a page is drawn ✓: the page shows what was read
+    /// last ✓.
+    pub fn refresh_core_service_status(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = channel::<(bool, bool)>();
+        std::thread::spawn(move || {
+            let status = match core_manager::app_data_dir() {
+                Ok(data_dir) => core_service::status(&data_dir),
+                Err(_) => (false, false),
+            };
+            let _ = tx.send(status);
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let status = loop {
+                    match rx.try_recv() {
+                        Ok(status) => break Some(status),
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break None,
+                    }
+                };
+                let Some((installed, running)) = status else {
+                    return;
+                };
+                this.update(&mut cx, |app, cx| {
+                    // A repaint is only worth it when something changed ✓.
+                    if app.core_service.installed != installed
+                        || app.core_service.running != running
+                    {
+                        app.core_service.installed = installed;
+                        app.core_service.running = running;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
+        self._core_service_status_task = Some(task);
+    }
+
+    /// Keeps the state of the service up to date ✓.
+    ///
+    /// The service can be installed or removed outside the program ✓, so the
+    /// state is read again every few seconds ✓ — in the background ✓, so the
+    /// window never waits for it ✓.
+    fn start_core_service_watch(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let updated = this.update(&mut cx, |app, cx| {
+                        app.refresh_core_service_status(cx);
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        self._core_service_watch_task = Some(task);
+    }
+
     pub fn open_core_directory(&mut self, cx: &mut Context<Self>) {
         match core_manager::core_dir() {
             Ok(path) => cx.open_with_system(&path),
@@ -5321,7 +5401,10 @@ impl Render for App {
         // ✓, so the text of the tables can be selected and copied ✓.
         div()
             .child(gpui_kit::base::TextSelectionLayer)
-            .child(shell::render(self.current_page, self, window, cx))
+            .child(crate::timed::timed(
+                "shell",
+                shell::render(self.current_page, self, window, cx),
+            ))
     }
 }
 
@@ -5342,6 +5425,11 @@ pub fn build(cx: &mut Context<App>) -> App {
     // The overview also shows the traffic and the memory of the core, and it
     // is the page the program opens with, so the reader starts here.
     app.start_core_stats(cx);
+    // Whether the service that runs the core as an administrator is there:
+    // read once now ✓, so the page does not say 「没装上」 for the first
+    // seconds ✓, and kept up to date afterwards ✓.
+    app.refresh_core_service_status(cx);
+    app.start_core_service_watch(cx);
     // The subscriptions that are due are updated on their own.
     app.start_subscription_auto_update(cx);
     // The system proxy is watched, so it keeps pointing at the core.

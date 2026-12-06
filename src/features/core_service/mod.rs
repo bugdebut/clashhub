@@ -173,6 +173,15 @@ pub fn is_running(data_dir: &Path) -> bool {
     }
 }
 
+/// Whether the service is installed and whether it is running ✓.
+///
+/// Reading this asks the system ✓: on Windows it starts `schtasks` ✓, so it
+/// blocks ✓ and belongs on a thread of its own ✓ — never while a page is
+/// drawn ✓.
+pub fn status(data_dir: &Path) -> (bool, bool) {
+    (is_installed(), is_running(data_dir))
+}
+
 /// The TUN devices the machine has ✓.
 ///
 /// A device of a core that was killed ✗ stays behind ✗, so the next core

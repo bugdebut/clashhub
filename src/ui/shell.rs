@@ -19,14 +19,23 @@ pub fn render(
         .size_full()
         .bg(theme.background)
         .text_color(theme.foreground)
-        .child(main_menu::render(cx))
+        .child(crate::timed::timed("main-menu", main_menu::render(cx)))
         .child(
             div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(sidebar::render(current_page, cx))
-                .child(workspace::render(current_page, app, window, cx)),
+                .child(crate::timed::timed(
+                    "sidebar",
+                    sidebar::render(current_page, cx),
+                ))
+                .child(crate::timed::timed(
+                    "workspace",
+                    workspace::render(current_page, app, window, cx),
+                )),
         )
-        .child(status_bar::render(current_page, cx))
+        .child(crate::timed::timed(
+            "status-bar",
+            status_bar::render(current_page, cx),
+        ))
 }

@@ -5,6 +5,7 @@ mod app;
 mod features;
 mod pages;
 mod panel;
+mod timed;
 mod tray;
 mod ui;
 
@@ -71,6 +72,8 @@ fn main() {
         features::icons::init(cx);
         // The log of the program and of the core.
         features::logging::init(cx);
+        // What blocks the thread that draws the window goes into the log.
+        watch_the_main_thread(cx);
         // What the move of the data directory did ✓ goes into the log ✓,
         // which is open now ✓.
         if let Some(migration) = migration {
@@ -94,6 +97,39 @@ fn main() {
             tray::open_main_window(cx);
         }
     });
+}
+
+/// Watches the thread that draws the window and writes down what blocks it ✓.
+///
+/// A window that does not answer for a moment is the worst kind of problem to
+/// look for: nothing is wrong in the code that is slow, only in what runs on
+/// the thread that draws ✓. The monitor of the framework reports every stretch
+/// of work on that thread that took too long ✓, and where it was started ✓.
+fn watch_the_main_thread(cx: &mut App) {
+    use std::time::Duration;
+
+    use gpui_kit::profiler::hang::{HangMonitorConfig, HangMonitorPoll};
+
+    let config = HangMonitorConfig {
+        threshold: Duration::from_millis(200),
+        frame_budget: Duration::from_millis(200),
+        interval: Duration::from_millis(500),
+    };
+    let started = cx.start_hang_monitor(config, |poll: HangMonitorPoll| {
+        for incident in poll.incidents {
+            // The whole incident is long ✓; what is needed is at its start:
+            // which frame it was and how long each phase took ✓.
+            let mut text = format!("{incident:?}");
+            if text.len() > 800 {
+                text.truncate(800);
+                text.push('…');
+            }
+            features::logging::warn("hang", &text);
+        }
+    });
+    if let Err(error) = started {
+        features::logging::warn("hang", &format!("卡死监视器没起来：{error}"));
+    }
 }
 
 /// The data directory the service was started for ✓.

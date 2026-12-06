@@ -75,17 +75,17 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                     .item(
                         GridItem::new(REPORT_ITEM)
                             .rounded(cx.theme().radius_lg)
-                            .child(report_card(app, cx)),
+                            .child(crate::timed::timed("report-card", report_card(app, cx))),
                     )
                     .item(
                         GridItem::new(TRAFFIC_ITEM)
                             .rounded(cx.theme().radius_lg)
-                            .child(traffic_card(cx)),
+                            .child(crate::timed::timed("traffic-card", traffic_card(cx))),
                     )
                     .item(
                         GridItem::new(MEMORY_ITEM)
                             .rounded(cx.theme().radius_lg)
-                            .child(memory_card(cx)),
+                            .child(crate::timed::timed("memory-card", memory_card(cx))),
                     ),
             )
             .into_any_element(),

@@ -25,5 +25,8 @@ pub fn render(current_page: Page, app: &App, window: &mut Window, cx: &mut Conte
         .min_h_0()
         .h(height)
         .bg(cx.theme().background)
-        .child(pages::render(current_page, app, window, cx))
+        .child(crate::timed::timed(
+            "page",
+            pages::render(current_page, app, window, cx),
+        ))
 }

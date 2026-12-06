@@ -34,6 +34,14 @@ pub struct CoreServiceState {
     pub busy: bool,
     /// Why it could not be installed or removed ✓.
     pub error: Option<String>,
+    /// Whether the service is installed ✓.
+    ///
+    /// This is read in the background ✓: asking the system takes a moment ✓
+    /// (on Windows it starts `schtasks`) ✓, and the thread that draws the
+    /// window must not wait for it ✓.
+    pub installed: bool,
+    /// Whether the service is running ✓ (also read in the background ✓).
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, Default)]

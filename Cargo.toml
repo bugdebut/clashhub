@@ -9,7 +9,9 @@ name = "ClashHub"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "0.12.0"
+# `profiler` brings the hang monitor of the framework along: it reports what
+# blocked the thread that draws the window, and for how long.
+gpui-kit = { version = "0.12.0", features = ["profiler"] }
 # The standard facade for logging: the program writes its log through it.
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
