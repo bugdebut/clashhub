@@ -300,8 +300,13 @@ fn watch_events(cx: &mut App) {
                 // The icon itself.
                 while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
                     acted = true;
-                    if let tray_icon::TrayIconEvent::Click { button_state, .. } = event {
-                        if is_a_click(button_state) {
+                    if let tray_icon::TrayIconEvent::Click {
+                        button,
+                        button_state,
+                        ..
+                    } = event
+                    {
+                        if opens_the_panel(button, button_state) {
                             // Clicking the icon opens the panel with the
                             // report of the address, the traffic and the
                             // memory.
@@ -327,6 +332,18 @@ fn watch_events(cx: &mut App) {
 /// so only the click when the button comes up counts.
 fn is_a_click(button_state: tray_icon::MouseButtonState) -> bool {
     button_state == tray_icon::MouseButtonState::Up
+}
+
+/// Whether a click on the icon opens the panel.
+///
+/// Only the left button does. The right button belongs to the menu of the
+/// icon: a panel that opens on top of it takes the menu away, so the menu
+/// could not be used at all.
+fn opens_the_panel(
+    button: tray_icon::MouseButton,
+    button_state: tray_icon::MouseButtonState,
+) -> bool {
+    button == tray_icon::MouseButton::Left && is_a_click(button_state)
 }
 
 /// Opens the main window on the overview and points at the card of the report.
@@ -380,8 +397,21 @@ pub fn open_main_window(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_a_click, is_main_window};
-    use tray_icon::MouseButtonState;
+    use super::{is_a_click, is_main_window, opens_the_panel};
+    use tray_icon::{MouseButton, MouseButtonState};
+
+    #[test]
+    fn only_the_left_button_opens_the_panel() {
+        // The right button belongs to the menu of the icon.
+        assert!(opens_the_panel(MouseButton::Left, MouseButtonState::Up));
+        assert!(!opens_the_panel(MouseButton::Right, MouseButtonState::Up));
+        assert!(!opens_the_panel(MouseButton::Middle, MouseButtonState::Up));
+    }
+
+    #[test]
+    fn the_left_button_going_down_does_not_open_the_panel() {
+        assert!(!opens_the_panel(MouseButton::Left, MouseButtonState::Down));
+    }
 
     #[test]
     fn a_closed_dialog_is_not_the_main_window() {
