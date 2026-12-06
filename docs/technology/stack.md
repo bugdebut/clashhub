@@ -227,6 +227,17 @@
 - **风险与约束：** Windows 没有 SIGTERM，停止内核是直接终止；路径比较要忽略大小写。
 - **回退策略：** 换回 `tasklist`/`taskkill` 并去掉依赖；macOS/Unix 不受影响。
 
+### release 编译配置
+
+- **状态：** 已采用（见 `docs/plans/release-profile-size.md`）。
+- **配置：** `Cargo.toml` 的 `[profile.release]`：`opt-level = "s"`、`lto = "fat"`、
+  `codegen-units = 1`、`strip = "symbols"`。
+- **用途：** 把交出去的 exe / app 压小；行为不变。
+- **实测（2026-12-06，Windows x86_64）：** 49,856,512 → 32,102,912 字节（−35.6%）；
+  构建 8 分 49 秒 → 25 分 53 秒。
+- **风险与约束：** 构建时间约为原来的三倍；`opt-level = "s"` 偏体积，界面渲染可能略慢（未实测）。
+- **回退：** 删掉 `[profile.release]` 一段即可。
+
 ## 技术登记模板
 
 新增一项技术时，按需复制下面的结构并填写完整：

@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- 交出去的程序按体积编译 ✓：release 用 `lto = "fat"`、`codegen-units = 1`、
+  `strip = "symbols"`、`opt-level = "s"` ✓，Windows 的 exe 从 49.9 MB 降到 32.1 MB（−36%）✓，
+  构建时间从约 9 分钟变成约 26 分钟 ✓。
+
 - GitHub Actions 每次 `main` 更新都构建 Windows 和 macOS 的可运行程序 ✓：产物是
   `ClashHub-<版本>-windows-x86_64.zip` 和 `ClashHub.app` ✓（`.github/workflows/build.yml`）✓，
   不发 Release ✓。

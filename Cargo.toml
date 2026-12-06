@@ -38,6 +38,16 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 [profile.dev]
 opt-level = 1
 
+# The release build is what is handed out, so it is built for size: the whole
+# program is optimized across crates (LTO) in one unit, the symbols are
+# dropped, and the optimizer prefers small code. The behaviour is the same;
+# the build takes longer.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The icon of the application in the Dock.
 objc2 = "0.6"
