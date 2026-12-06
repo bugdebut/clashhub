@@ -189,6 +189,24 @@
 - **关联文档：** `docs/decisions/0032-handshake-delay-with-rustls.md`、`docs/plans/handshake-delay.md`、
   `docs/designs/handshake-delay.md`。
 
+### windows（Windows 平台，直接依赖）
+
+- **状态：** 已采用（见 `docs/decisions/0038-windows-crate-for-core-process.md`）。
+- **用途：** Windows 上核对内核进程的身份（`OpenProcess` + `QueryFullProcessImageNameW`）、
+  停掉内核（`TerminateProcess`）、起子进程不弹控制台窗口（`CREATE_NO_WINDOW`）。
+- **版本策略：** `windows = { version = "0.62", features = ["Win32_Foundation",
+  "Win32_System_Threading"] }`，只在 `cfg(target_os = "windows")` 下依赖；0.62.2 已在
+  lockfile 里（经 gpui-pre-windows），不新增 crate。
+- **使用范围：** 仅 `src/features/core_manager/process.rs`；类型不外泄。
+- **禁止范围：** 页面和其他功能模块不得直接用它；不得用它做别的事（窗口、托盘已有各自的库）。
+- **选择理由：** `tasklist` 拿不到进程完整路径，身份核对会变弱；`wmic` 已被移除；
+  PowerShell 每次探测要几百毫秒。
+- **许可证：** MIT OR Apache-2.0。
+- **验证命令：** `cargo fmt --check`、`cargo check --all-targets`、`cargo test`、
+  `cargo clippy --all-targets --all-features -- -D warnings`。
+- **风险与约束：** Windows 没有 SIGTERM，停止内核是直接终止；路径比较要忽略大小写。
+- **回退策略：** 换回 `tasklist`/`taskkill` 并去掉依赖；macOS/Unix 不受影响。
+
 ## 技术登记模板
 
 新增一项技术时，按需复制下面的结构并填写完整：

@@ -44,7 +44,34 @@ impl PidRecord {
 /// Name-only matching is not enough: another application may run its own
 /// `mihomo` binary (for example from a different application support directory).
 pub fn is_managed_executable(observed: &Path, expected: &Path) -> bool {
-    observed == expected
+    #[cfg(windows)]
+    {
+        // Windows does not tell the cases of a path apart, and the system may
+        // report the path in another case than the one the program built.
+        observed
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        observed == expected
+    }
+}
+
+/// A command that starts a program without a console window.
+///
+/// The program itself is a window (`windows_subsystem = "windows"`), so Windows
+/// opens a black console for every console program it starts. The core and the
+/// commands that ask it something must not show one.
+pub fn command_without_window(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW.0);
+    }
+    command
 }
 
 /// Returns true when a stored PID record may be trusted for the managed core.
@@ -52,21 +79,61 @@ pub fn record_matches_core(record: &PidRecord, expected: &Path) -> bool {
     is_managed_executable(&record.executable, expected)
 }
 
-/// Reads the full executable path of a running process via `ps -o comm=`.
+/// Reads the full executable path of a running process.
 ///
 /// Returns `None` when the process does not exist or its path cannot be read.
 /// On macOS this yields the full path for mihomo; for ordinary commands it may
 /// return only the command name, which safely fails the identity check.
 pub fn observed_executable(pid: u32) -> Option<PathBuf> {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "comm=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (!text.is_empty()).then(|| PathBuf::from(text))
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!text.is_empty()).then(|| PathBuf::from(text))
+    #[cfg(windows)]
+    {
+        observed_executable_on_windows(pid)
+    }
+}
+
+/// Reads the full executable path of a running process on Windows.
+///
+/// `ps` does not exist there; the path is asked of the system itself, so no
+/// other program is started for it.
+#[cfg(windows)]
+fn observed_executable_on_windows(pid: u32) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: the handle is opened with the least rights that read the path,
+    // and it is closed before the function returns.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 1024];
+        let mut length = buffer.len() as u32;
+        let answer = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(handle);
+        answer.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buffer[..length as usize],
+        )))
+    }
 }
 
 /// Returns true when `pid` is alive and running the managed core executable.
@@ -76,7 +143,7 @@ pub fn is_managed_process(pid: u32, expected: &Path) -> bool {
 
 /// Runs `mihomo -t` against `config`. Returns the last lines of output on failure.
 pub fn validate_config(executable: &Path, data_dir: &Path, config: &Path) -> Result<(), String> {
-    let output = std::process::Command::new(executable)
+    let output = command_without_window(executable)
         .arg("-d")
         .arg(data_dir)
         .arg("-f")
@@ -172,7 +239,7 @@ pub fn start_managed(
         std::fs::create_dir_all(parent).map_err(|error| format!("无法创建日志目录：{error}"))?;
     }
 
-    let mut child = std::process::Command::new(executable)
+    let mut child = command_without_window(executable)
         .arg("-d")
         .arg(data_dir)
         .arg("-f")
@@ -269,6 +336,7 @@ fn describe_status(code: Option<i32>) -> String {
 }
 
 /// Sends a signal to `pid` through the system `kill` command.
+#[cfg(unix)]
 fn send_signal(pid: u32, signal: &str) -> Result<(), String> {
     let status = std::process::Command::new("kill")
         .args([signal, &pid.to_string()])
@@ -289,20 +357,54 @@ pub fn stop_managed(pid: u32, expected: &Path, grace: std::time::Duration) -> Re
     if !is_managed_process(pid, expected) {
         return Ok(false);
     }
-    send_signal(pid, "-TERM")?;
+    #[cfg(unix)]
+    {
+        send_signal(pid, "-TERM")?;
 
-    let deadline = std::time::Instant::now() + grace;
-    while std::time::Instant::now() < deadline {
-        if !is_managed_process(pid, expected) {
-            return Ok(true);
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline {
+            if !is_managed_process(pid, expected) {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
 
-    if is_managed_process(pid, expected) {
-        send_signal(pid, "-KILL")?;
+        if is_managed_process(pid, expected) {
+            send_signal(pid, "-KILL")?;
+        }
+        Ok(true)
     }
-    Ok(true)
+    // Windows has no SIGTERM, and a core without a console cannot be sent a
+    // CTRL_BREAK either, so the process is ended directly.
+    #[cfg(windows)]
+    {
+        terminate_process(pid)?;
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline {
+            if !is_managed_process(pid, expected) {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(true)
+    }
+}
+
+/// Ends the process at once.
+#[cfg(windows)]
+fn terminate_process(pid: u32) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    // SAFETY: the handle is opened for ending the process only, and it is
+    // closed right after.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+            .map_err(|error| format!("打不开进程 {pid}：{error}"))?;
+        let ended = TerminateProcess(handle, 0);
+        let _ = CloseHandle(handle);
+        ended.map_err(|error| format!("停不掉进程 {pid}：{error}"))
+    }
 }
 
 #[cfg(test)]
@@ -332,6 +434,63 @@ mod tests {
         assert!(PidRecord::parse("not-a-number\n/x\n").is_err());
         assert!(PidRecord::parse("123\n").is_err());
         assert!(PidRecord::parse("123\n\n").is_err());
+    }
+
+    /// Paths are compared the way the system compares them: Windows does not
+    /// tell the cases of a path apart, Unix does.
+    #[test]
+    fn paths_are_compared_the_way_the_system_compares_them() {
+        let expected = Path::new("/data/core/mihomo");
+        let other_case = Path::new("/DATA/Core/Mihomo");
+        assert_eq!(
+            is_managed_executable(other_case, expected),
+            cfg!(windows),
+            "Windows has to accept another case, Unix must not"
+        );
+    }
+
+    /// A console program that stays alive for about half a minute.
+    #[cfg(windows)]
+    fn long_running_child() -> std::process::Child {
+        std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("cmd starts")
+    }
+
+    /// The path of a running process is read on Windows, without `ps`.
+    #[cfg(windows)]
+    #[test]
+    fn the_path_of_a_running_process_is_read_on_windows() {
+        let mut child = long_running_child();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let observed = observed_executable(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let observed = observed.expect("the path of the running process");
+        assert!(
+            observed
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("cmd.exe"),
+            "{observed:?}"
+        );
+    }
+
+    /// A process the program started is stopped on Windows, without `kill`.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_the_program_started_is_stopped_on_windows() {
+        let mut child = long_running_child();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let expected = observed_executable(child.id()).expect("the path of the process");
+        let stopped = stop_managed(child.id(), &expected, std::time::Duration::from_secs(5));
+        let gone = !is_managed_process(child.id(), &expected);
+        let _ = child.wait();
+        assert!(stopped.unwrap(), "the process was not stopped");
+        assert!(gone, "the process is still there");
     }
 
     #[test]

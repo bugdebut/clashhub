@@ -351,7 +351,7 @@ pub fn installed_version() -> Result<String, String> {
         return Ok("未安装".to_string());
     }
 
-    let output = std::process::Command::new(path)
+    let output = process::command_without_window(&path)
         .arg("-v")
         .output()
         .map_err(|error| error.to_string())?;

@@ -352,6 +352,10 @@ pub struct App {
     _releases_task: Option<Task<()>>,
     _core_update_task: Option<Task<()>>,
     _core_update_check_task: Option<Task<()>>,
+    /// The task that reads the installed version of the core in the background.
+    _version_task: Option<Task<()>>,
+    /// The task that probes the state of the core in the background.
+    _core_state_task: Option<Task<()>>,
     _subscription_task: Option<Task<()>>,
     /// The task that watches the system proxy.
     _system_proxy_task: Option<Task<()>>,
@@ -528,6 +532,8 @@ impl App {
             _releases_task: None,
             _core_update_task: None,
             _core_update_check_task: None,
+            _version_task: None,
+            _core_state_task: None,
             _subscription_task: None,
             _system_proxy_task: None,
             _subscription_round_task: None,
@@ -806,9 +812,7 @@ impl App {
                             this.update(&mut cx, |app, cx| {
                                 app.settings.core_update = match result {
                                     Ok(version) => {
-                                        app.settings.current_version =
-                                            core_manager::installed_version()
-                                                .unwrap_or(version.clone());
+                                        app.refresh_installed_version(cx);
                                         CoreUpdateState::Succeeded(version)
                                     }
                                     Err(error) => CoreUpdateState::Failed {
@@ -2456,7 +2460,7 @@ impl App {
     pub fn enter_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.current_page = page;
         if page == Page::Core {
-            self.refresh_installed_version();
+            self.refresh_installed_version(cx);
             self.refresh_core_state(cx);
         }
         if page == Page::Dashboard {
@@ -5090,9 +5094,41 @@ impl App {
     }
 
     /// Re-reads the installed core version without blocking the UI thread.
-    pub fn refresh_installed_version(&mut self) {
-        self.settings.current_version = core_manager::installed_version()
-            .unwrap_or_else(|error| format!("版本读取失败：{error}"));
+    ///
+    /// `mihomo -v` starts a process, which takes a moment; the page keeps the
+    /// version it has until the new one has been read.
+    pub fn refresh_installed_version(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = channel::<String>();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                core_manager::installed_version()
+                    .unwrap_or_else(|error| format!("版本读取失败：{error}")),
+            );
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(version) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.settings.current_version = version;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._version_task = Some(task);
     }
 
     /// Opens the runtime configuration in the editor of the system.
@@ -5179,6 +5215,11 @@ impl App {
         }
     }
 
+    /// Reads the state of the core again, without blocking the UI thread.
+    ///
+    /// The probe asks the system about the process; on Unix that starts `ps`,
+    /// so it runs on a thread of its own and the answer is written back when
+    /// it is there.
     pub fn refresh_core_state(&mut self, cx: &mut Context<Self>) {
         if self.core_run.is_busy() {
             return;
@@ -5186,8 +5227,38 @@ impl App {
         let Ok((executable, pid_path, log_path)) = core_paths() else {
             return;
         };
-        self.core_run = probe_recorded(&executable, &pid_path, &log_path);
-        cx.notify();
+        let (tx, rx) = channel::<CoreRunState>();
+        std::thread::spawn(move || {
+            let _ = tx.send(probe_recorded(&executable, &pid_path, &log_path));
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(state) => {
+                            this.update(&mut cx, |app, cx| {
+                                // A start or a stop that began while the probe
+                                // ran owns the state now.
+                                if !app.core_run.is_busy() {
+                                    app.core_run = state;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._core_state_task = Some(task);
     }
 }
 

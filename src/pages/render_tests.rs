@@ -76,6 +76,24 @@ fn id_of(window: &Window, label: &str) -> ElementId {
         .unwrap_or_else(|| panic!("the element {label} has no id of its own"))
 }
 
+/// Entering the core page does not read the version on the UI thread ✓.
+///
+/// The version comes from `mihomo -v`, which takes a moment; the page keeps
+/// the version it already has and the new one arrives when it has been read.
+#[gpui_kit::test]
+fn entering_the_core_page_does_not_read_the_version_on_the_ui_thread(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (_window, app) = open(cx, Page::Core);
+    app.update(cx, |app, cx| {
+        let before = app.settings.current_version.clone();
+        app.enter_page(Page::Core, cx);
+        assert_eq!(
+            app.settings.current_version, before,
+            "the version was read on the UI thread"
+        );
+    });
+}
+
 /// The page of the mihomo settings is drawn with its fields ✓.
 ///
 /// The fields carry the name a screen reader reads ✓, so the test says the

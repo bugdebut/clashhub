@@ -997,6 +997,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tray-icon",
+ "windows 0.62.2",
  "winres",
  "zip",
 ]
