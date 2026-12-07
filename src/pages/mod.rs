@@ -36,6 +36,11 @@ pub enum Page {
 }
 
 impl Page {
+    /// The stable id of the page, the way `docs/ui-map.md` names it.
+    ///
+    /// The status bar used to show it; now only the tests read it, so that the
+    /// ids stay what they are.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn id(self) -> &'static str {
         match self {
             Self::Dashboard => "page.dashboard",
@@ -53,6 +58,10 @@ impl Page {
         }
     }
 
+    /// The name of the page, as the user sees it.
+    ///
+    /// The status bar used to show it; now only the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "首页",
