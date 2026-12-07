@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 需要真内核的测试在没装内核的机器上会跳过 ✓：以前内核不存在时仍然返回路径，测试没有跳过而是硬跑，GitHub 的 macOS runner 上因此有 7 个测试失败；现在没装内核时这些测试跳过，装了内核的机器照旧真跑 ✓。
+
 - 构建用的 GitHub Actions 升到 Node 24 的版本 ✓：`actions/checkout@v5`、`actions/upload-artifact@v6`，不再提示 Node.js 20 已弃用 ✓。
 - 构建产物发到 Release 了 ✓：每次 `main` 更新都会更新版本对应的那个 Release（标签 `v<版本号>`，同名文件覆盖）✓，里面是 Windows x86_64 的 zip 和 macOS 应用包的 zip ✓。
 

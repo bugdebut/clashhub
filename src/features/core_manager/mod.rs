@@ -262,18 +262,26 @@ pub fn mihomo_path() -> io::Result<PathBuf> {
 ///
 /// The tests run the real core ✓. The data directory may still have the old
 /// name ✓ (the program moves it ✓ when it starts ✓), so both are looked at ✓
-/// and the test ✓ moves nothing ✓ of the machine ✓.
+/// and the test ✓ moves nothing ✓ of the machine ✓. A machine without the
+/// core gets an error ✓: there is nothing to run ✓, so the tests that ask for
+/// it are skipped ✓ (a machine that only builds the program has no core ✓).
 #[cfg(test)]
 pub fn mihomo_path_on_this_machine() -> io::Result<PathBuf> {
     let new = mihomo_path()?;
+    let old = old_app_data_dir()
+        .ok()
+        .map(|directory| mihomo_path_in(&directory));
+    installed_mihomo_path(&new, old.as_deref())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this machine has no mihomo to run"))
+}
+
+/// The path of the core, when it is in one of the two places ✓.
+#[cfg(test)]
+fn installed_mihomo_path(new: &Path, old: Option<&Path>) -> Option<PathBuf> {
     if new.exists() {
-        return Ok(new);
+        return Some(new.to_path_buf());
     }
-    let old = mihomo_path_in(&old_app_data_dir()?);
-    if old.exists() {
-        return Ok(old);
-    }
-    Ok(new)
+    old.filter(|path| path.exists()).map(Path::to_path_buf)
 }
 
 /// Returns the PID record path for the managed core.
@@ -422,6 +430,38 @@ mod tests {
         assert!(!is_newer_version("v1.19.32", "v1.19.33"));
         assert!(!is_newer_version("latest", "v1.19.33"));
         assert!(!is_newer_version("v1.19.33", "未安装"));
+    }
+
+    /// The path of the core is given only when the core is there ✓: a machine
+    /// without it has nothing to run ✓, so the tests that ask for it are
+    /// skipped ✓ (a CI machine has no core ✓).
+    #[test]
+    fn the_path_of_the_core_is_given_only_when_the_core_is_there() {
+        let root =
+            std::env::temp_dir().join(format!("clashhub-core-path-test-{}", std::process::id()));
+        let new = root.join("new").join("mihomo");
+        let old = root.join("old").join("mihomo");
+
+        // Neither place has the core ✓.
+        assert_eq!(super::installed_mihomo_path(&new, Some(&old)), None);
+
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, b"core").unwrap();
+        assert_eq!(
+            super::installed_mihomo_path(&new, Some(&old)),
+            Some(new.clone())
+        );
+
+        // Only the place of the old name has it ✓.
+        std::fs::remove_file(&new).unwrap();
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"core").unwrap();
+        assert_eq!(
+            super::installed_mihomo_path(&new, Some(&old)),
+            Some(old.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The data of the old name is moved to the new one, so nothing of the
