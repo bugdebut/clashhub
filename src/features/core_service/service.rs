@@ -114,6 +114,114 @@ fn serve_one<S: Read + Write>(mut stream: S, data_dir: &Path) {
     let _ = writeln!(stream, "{}", answer_for(command.trim(), data_dir));
 }
 
+/// The security of the pipe the service listens on ✓.
+///
+/// The descriptor is made by the system ✓ and has to be freed again ✓, so it
+/// lives as long as the attributes that point at it ✓.
+#[cfg(windows)]
+struct PipeSecurity {
+    attributes: windows::Win32::Security::SECURITY_ATTRIBUTES,
+    descriptor: windows::Win32::Security::PSECURITY_DESCRIPTOR,
+}
+
+#[cfg(windows)]
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+
+        // SAFETY: the descriptor is the one the call below made, and nothing
+        // uses it after this: the pipe keeps a copy of its own ✓.
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(self.descriptor.0)));
+        }
+    }
+}
+
+/// Who may talk to the service, and at what integrity level ✓.
+///
+/// The service runs with the rights of an administrator ✓, so a pipe it makes
+/// is high integrity ✓: the program itself (which runs without those rights ✓)
+/// may not write to it ✓ and is turned away with 「拒绝访问」. The descriptor
+/// lets the user ✓, the system ✓ and the administrators ✓ use the pipe ✓, and
+/// puts the pipe at medium integrity ✓, which is where the program runs ✓.
+#[cfg(windows)]
+fn pipe_security() -> Result<PipeSecurity, String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // The user the service runs as ✓: the program runs as the same user ✓.
+    let mut token = HANDLE::default();
+    // SAFETY: the handle is the one the call returns; it is closed below.
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|error| format!("内核服务读不到当前用户：{error}"))?;
+    }
+    let mut length = 0u32;
+    // SAFETY: the call only asks how much room the answer needs.
+    unsafe {
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut length);
+    }
+    let mut buffer = vec![0u8; length as usize];
+    // SAFETY: the buffer is as long as the call said the answer is.
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+            length,
+            &mut length,
+        )
+        .map_err(|error| format!("内核服务读不到当前用户：{error}"))?;
+    }
+    // SAFETY: the buffer holds the answer the call above wrote.
+    let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let mut text = PWSTR::null();
+    // SAFETY: the SID is the one the token holds; the string is copied below.
+    unsafe {
+        ConvertSidToStringSidW(sid, &mut text)
+            .map_err(|error| format!("内核服务读不到当前用户：{error}"))?;
+    }
+    // SAFETY: the string is a NUL-terminated wide string the call made.
+    let user =
+        unsafe { text.to_string() }.map_err(|error| format!("内核服务读不到当前用户：{error}"))?;
+    // SAFETY: the token is the one opened above.
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+
+    let sddl = format!("D:P(A;;GA;;;{user})(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)");
+    let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: the string is NUL-terminated and outlives the call; the
+    // descriptor is freed when the returned value is dropped.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(wide.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+        .map_err(|error| format!("内核服务造不出管道的安全描述符：{error}"))?;
+    }
+    Ok(PipeSecurity {
+        attributes: SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        },
+        descriptor,
+    })
+}
+
 /// Answers whoever comes to the named pipe ✓, for as long as the service runs
 /// ✓: it waits for a client, reads the command, lets `reply` answer it and
 /// writes the answer back ✓.
@@ -133,6 +241,9 @@ pub(super) fn serve(pipe: &str, mut reply: impl FnMut(&str) -> String) -> Result
     };
 
     let name: Vec<u16> = pipe.encode_utf16().chain(std::iter::once(0)).collect();
+    // The pipe has to be reachable by the program ✓, which runs without the
+    // rights of an administrator ✓.
+    let security = pipe_security()?;
     // SAFETY: the name is a NUL-terminated wide string that outlives the call;
     // the handle is owned by the `File` below, which closes it when it is
     // dropped.
@@ -145,7 +256,7 @@ pub(super) fn serve(pipe: &str, mut reply: impl FnMut(&str) -> String) -> Result
             4096,
             4096,
             0,
-            None,
+            Some(&security.attributes as *const _),
         )
     };
     if pipe_handle.is_invalid() {
