@@ -531,14 +531,9 @@ fn regenerate_runtime(cx: &mut App) {
                 }
             };
             cx.update(|cx| {
-                let problem = match result {
-                    // The warnings are not a failure ✓: the configuration is
-                    // written ✓.
-                    Ok(warnings) if !warnings.is_empty() => Some(warnings.join("；")),
-                    Ok(_) => None,
-                    Err(problem) => Some(problem),
-                };
-                if let Some(problem) = problem {
+                // The warnings go into the log ✓; only a configuration that
+                // could not be written is shown on the page ✓.
+                if let Some(problem) = crate::features::runtime_config::problem_to_show(result) {
                     let settings = cx.global_mut::<MihomoSettings>();
                     settings.persistence_error =
                         Some(append_error(settings.persistence_error.take(), problem));

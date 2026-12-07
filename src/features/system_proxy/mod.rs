@@ -467,8 +467,14 @@ mod windows {
     /// The place the settings of the internet are kept.
     const SETTINGS: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
 
+    /// `reg` without a console window of its own ✓: the program is a window ✓,
+    /// so every console program it starts would show a black window ✓.
+    fn reg_command() -> std::process::Command {
+        crate::features::core_manager::process::command_without_window(std::path::Path::new("reg"))
+    }
+
     fn run(arguments: &[&str]) -> Result<(), String> {
-        let output = std::process::Command::new("reg")
+        let output = reg_command()
             .args(arguments)
             .output()
             .map_err(|error| format!("跑 reg 失败：{error}"))?;
@@ -486,7 +492,7 @@ mod windows {
     /// `reg query` answers with one line per value: the name, the type and the
     /// data. A value that is not there makes the command fail.
     fn query(name: &str) -> Result<Option<String>, String> {
-        let output = std::process::Command::new("reg")
+        let output = reg_command()
             .args(["query", SETTINGS, "/v", name])
             .output()
             .map_err(|error| format!("读系统的代理设置失败：{error}"))?;

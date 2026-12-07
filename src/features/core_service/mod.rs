@@ -329,10 +329,11 @@ pub fn install(data_dir: &Path) -> Result<(), String> {
             .map_err(|error| format!("写不了任务的记录：{error}"))?;
     }
     // The task only runs when it is asked to ✓.
-    let output = std::process::Command::new("schtasks")
-        .args(["/Run", "/TN", TASK_NAME])
-        .output()
-        .map_err(|error| format!("起不了内核服务：{error}"))?;
+    let output =
+        crate::features::core_manager::process::command_without_window(Path::new("schtasks"))
+            .args(["/Run", "/TN", TASK_NAME])
+            .output()
+            .map_err(|error| format!("起不了内核服务：{error}"))?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(format!("起不了内核服务：{reason}"));
@@ -486,7 +487,9 @@ fn wide(text: &str) -> Vec<u16> {
 /// Whether the scheduled task of the service is registered.
 #[cfg(windows)]
 fn task_exists() -> bool {
-    std::process::Command::new("schtasks")
+    // The program is a window ✓, so `schtasks` must not open a console of its
+    // own ✓: without this every question shows a black window ✓.
+    crate::features::core_manager::process::command_without_window(Path::new("schtasks"))
         .args(["/Query", "/TN", TASK_NAME])
         .output()
         .map(|output| output.status.success())

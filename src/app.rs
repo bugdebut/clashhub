@@ -1376,14 +1376,11 @@ impl App {
                     }
                 };
                 this.update(&mut cx, |app, cx| {
-                    match result {
-                        // The warnings are not a failure ✓: the configuration
-                        // is written ✓ and the core can start ✓.
-                        Ok(warnings) if !warnings.is_empty() => {
-                            app.subscriptions.page_problem = Some(warnings.join("；"));
-                        }
-                        Ok(_) => {}
-                        Err(problem) => app.subscriptions.page_problem = Some(problem),
+                    // The warnings go into the log ✓; only a configuration
+                    // that could not be written is shown on the page ✓.
+                    if let Some(problem) = crate::features::runtime_config::problem_to_show(result)
+                    {
+                        app.subscriptions.page_problem = Some(problem);
                     }
                     // The core did not take the new configuration ✓, so the
                     // reason is written into the log ✓.
@@ -5294,7 +5291,9 @@ impl App {
             let mut cx = cx.clone();
             async move {
                 loop {
-                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_secs(10))
+                        .await;
                     let updated = this.update(&mut cx, |app, cx| {
                         app.refresh_core_service_status(cx);
                     });

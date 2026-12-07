@@ -1183,6 +1183,32 @@ fn now_seconds() -> u64 {
         .unwrap_or_default()
 }
 
+/// What the page shows after the runtime configuration was written ✓.
+///
+/// The warnings are not a failure ✓: the configuration is written ✓ and the
+/// core can start ✓, so they only go into the log ✓. The page shows a
+/// configuration that could not be written ✓.
+pub fn problem_to_show(result: Result<Vec<String>, String>) -> Option<String> {
+    match result {
+        Ok(warnings) => {
+            log_warnings(&warnings);
+            None
+        }
+        Err(problem) => Some(problem),
+    }
+}
+
+/// Writes the warnings of the runtime configuration into the log ✓.
+pub fn log_warnings(warnings: &[String]) {
+    if warnings.is_empty() {
+        return;
+    }
+    crate::features::logging::warn("core", &format!("运行时配置有 {} 条提醒", warnings.len()));
+    for warning in warnings {
+        crate::features::logging::warn("core", warning);
+    }
+}
+
 /// Writes the runtime configuration.
 ///
 /// The warnings are what is not quite right ✓ (a member that is gone ✓, a
@@ -3361,6 +3387,21 @@ mod tests {
             mapping.contains_key("external-controller-unix")
                 || mapping.contains_key("external-controller-pipe"),
             "the core always listens on the local socket: {mapping:?}"
+        );
+    }
+
+    /// The page shows only a configuration that could not be written ✓: the
+    /// warnings go into the log ✓.
+    #[test]
+    fn the_page_shows_only_a_configuration_that_could_not_be_written() {
+        assert_eq!(
+            super::problem_to_show(Ok(vec!["出口分组没有匹配的节点".to_string()])),
+            None
+        );
+        assert_eq!(super::problem_to_show(Ok(Vec::new())), None);
+        assert_eq!(
+            super::problem_to_show(Err("写不了运行时配置".to_string())),
+            Some("写不了运行时配置".to_string())
         );
     }
 }
