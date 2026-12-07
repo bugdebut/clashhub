@@ -3943,6 +3943,85 @@ impl App {
     ///
     /// The group is the first one ✓ and holds the exit groups ✓. It is only
     /// filled when it does not exist yet ✓, so what the user changed stays ✓.
+    /// Ticks an exit group for the batch action, or unticks it ✓.
+    pub fn toggle_exit_group_selection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(place) = self
+            .node_groups
+            .selected
+            .iter()
+            .position(|picked| picked == id)
+        {
+            self.node_groups.selected.remove(place);
+        } else {
+            self.node_groups.selected.push(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Forgets the ticked exit groups ✓.
+    pub fn clear_exit_group_selection(&mut self, cx: &mut Context<Self>) {
+        self.node_groups.selected.clear();
+        cx.notify();
+    }
+
+    /// Adds exit groups to policy groups ✓.
+    ///
+    /// The groups are written without asking the core first ✓: adding members
+    /// cannot make the core refuse a group ✓, and the runtime configuration
+    /// follows the change ✓.
+    pub fn add_exits_to_policy_groups(
+        &mut self,
+        exit_ids: &[String],
+        group_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.subscription_store.clone() else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        let added = policy_groups::all_exit_members(exit_ids);
+        let mut filled = 0usize;
+        for id in group_ids {
+            let Some(index) = self
+                .policy_groups
+                .groups
+                .iter()
+                .position(|group| &group.id == id)
+            else {
+                continue;
+            };
+            // The built-in group holds the exit groups itself ✓.
+            if policy_groups::is_default_group(&self.policy_groups.groups[index]) {
+                continue;
+            }
+            let members = policy_groups::with_default_member(policy_groups::add_members(
+                &self.policy_groups.groups[index].members,
+                &added,
+            ));
+            if members == self.policy_groups.groups[index].members {
+                continue;
+            }
+            self.policy_groups.groups[index].members = members;
+            let group = self.policy_groups.groups[index].clone();
+            if let Err(error) = policy_groups::store::save(&store, &group) {
+                self.policy_groups.error = Some(error);
+                cx.notify();
+                return;
+            }
+            filled += 1;
+        }
+        self.policy_groups.error = None;
+        self.node_groups.notice = Some(format!(
+            "已把 {} 个出口分组加进 {} 个策略组",
+            exit_ids.len(),
+            filled
+        ));
+        self.node_groups.selected.clear();
+        self.regenerate_runtime(cx);
+        cx.notify();
+    }
+
     fn ensure_default_group(&mut self, store: &SubscriptionStore) {
         let exists = self
             .policy_groups
@@ -4043,6 +4122,45 @@ impl App {
             if let Err(error) = policy_groups::store::save(store, &group) {
                 self.policy_groups.error = Some(error);
                 return;
+            }
+        }
+        // Every policy group lists every exit group itself ✓: the built-in
+        // group holds them ✓, but a group of the user's own does not have to
+        // go through it ✓. The groups that changed are written ✓.
+        if let Some(exit_ids) = exit_ids.as_deref() {
+            let filled = policy_groups::with_every_exit_group(&self.policy_groups.groups, exit_ids);
+            for group in &filled {
+                if let Some(place) = self
+                    .policy_groups
+                    .groups
+                    .iter_mut()
+                    .find(|existing| existing.id == group.id)
+                {
+                    *place = group.clone();
+                }
+            }
+            for group in filled {
+                if let Err(error) = policy_groups::store::save(store, &group) {
+                    self.policy_groups.error = Some(error);
+                    return;
+                }
+            }
+            // The built-in fallback is a group the traffic goes through ✓, so
+            // it lists them too ✓.
+            if let Some(fallback) = self.policy_groups.fallback.clone() {
+                let members = policy_groups::add_members(
+                    &fallback.members,
+                    &policy_groups::all_exit_members(exit_ids),
+                );
+                if members != fallback.members {
+                    let mut fallback = fallback;
+                    fallback.members = members;
+                    if let Err(error) = policy_groups::store::save(store, &fallback) {
+                        self.policy_groups.error = Some(error);
+                        return;
+                    }
+                    self.policy_groups.fallback = Some(fallback);
+                }
             }
         }
         // The built-in group holds no member that is gone ✓ either ✓.

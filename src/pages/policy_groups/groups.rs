@@ -8,6 +8,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
@@ -906,6 +907,8 @@ struct PolicyEditorState {
     strategy: LoadBalanceStrategy,
     /// The picked members, in the order the user arranged them.
     members: Vec<PolicyMember>,
+    /// The candidates that are ticked for the batch add ✓.
+    selected: Vec<PolicyMember>,
     /// Where the picker looks for the next member.
     source: MemberSource,
     /// The address of the icon of the group, if it has one.
@@ -1020,6 +1023,7 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                 lazy: params.lazy,
                 strategy: params.strategy,
                 members: members.clone(),
+                selected: Vec::new(),
                 source: MemberSource::Group,
                 search: cx.new(|cx| InputState::new(window, cx).default_value("")),
                 candidates: candidates.clone(),
@@ -1045,6 +1049,7 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
         let source_button = source_picker(&state, cx);
         let search_input = state.read(cx).search.clone();
         let picked = picked_members(&state, cx);
+        let selected_count = state.read(cx).selected.len();
         let candidates = candidate_rows(&state, cx);
 
         dialog
@@ -1146,6 +1151,38 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                                     .min_w_0()
                                     .child(
                                         Input::new(&search_input).aria_label("搜索要添加的成员"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("已勾选 {selected_count} 个")),
+                                    )
+                                    .child(
+                                        Button::new("policy-group-add-selected")
+                                            .small()
+                                            .label(format!("添加所选（{selected_count}）"))
+                                            .disabled(selected_count == 0)
+                                            .on_click({
+                                                let state = state.clone();
+                                                move |_, _, cx| {
+                                                    state.update(cx, |state, _| {
+                                                        let selected = state.selected.clone();
+                                                        state.members = policy_groups::add_members(
+                                                            &state.members,
+                                                            &selected,
+                                                        );
+                                                        state.selected.clear();
+                                                    });
+                                                }
+                                            }),
                                     ),
                             )
                             .children(candidates),
@@ -1433,6 +1470,26 @@ fn candidate_rows(state: &Entity<PolicyEditorState>, cx: &mut gpui_kit::App) -> 
                 MemberSource::Node => PolicyMember::Node { id: id.clone() },
             };
             let already = picked.contains(&member);
+            let ticked = state.read(cx).selected.contains(&member);
+            let tick = {
+                let state = state.clone();
+                let member = member.clone();
+                Checkbox::new(SharedString::from(format!("policy-group-pick-{index}")))
+                    .checked(ticked)
+                    .disabled(already)
+                    .accessibility_label(format!("选中 {name}"))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, _| {
+                            if let Some(place) =
+                                state.selected.iter().position(|picked| *picked == member)
+                            {
+                                state.selected.remove(place);
+                            } else {
+                                state.selected.push(member.clone());
+                            }
+                        });
+                    })
+            };
             let add = {
                 let state = state.clone();
                 Button::new(SharedString::from(format!("policy-group-add-{index}")))
@@ -1456,7 +1513,16 @@ fn candidate_rows(state: &Entity<PolicyEditorState>, cx: &mut gpui_kit::App) -> 
                 .px_3()
                 .py_1()
                 .rounded(cx.theme().radius)
-                .child(div().text_sm().truncate().child(name))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .flex_1()
+                        .child(tick)
+                        .child(div().text_sm().truncate().child(name)),
+                )
                 .child(add)
                 .into_any_element()
         })

@@ -12,6 +12,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
@@ -37,6 +38,7 @@ use crate::features::node_groups::{
     self, Combinator, Condition, ConditionField, ConditionOperator, GroupKind, GroupParams,
     LoadBalanceStrategy, NodeGroup,
 };
+use crate::features::policy_groups;
 use crate::pages::components::flip_card::FlipCard;
 use crate::pages::components::icon_picker::icon_field;
 use crate::pages::components::node_card::{card_columns, node_card, soft_tag, CardId, NodeState};
@@ -79,12 +81,13 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                     }
                 })
         }))
-        .child(page_header(cx))
+        .child(page_header(app, cx))
         .child(group_list(app, window, cx))
 }
 
 /// The header with the button that starts a new group.
-fn page_header(cx: &mut Context<App>) -> Div {
+fn page_header(app: &App, cx: &mut Context<App>) -> Div {
+    let selected = app.node_groups.selected.len();
     div()
         .flex()
         .items_center()
@@ -103,6 +106,27 @@ fn page_header(cx: &mut Context<App>) -> Div {
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(
+                    Button::new("exit-group-add-to-policy")
+                        .small()
+                        .label(format!("添加到策略组…（{selected}）"))
+                        .disabled(selected == 0)
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            open_add_to_policy_dialog(window, cx);
+                        }),
+                )
+                .child(
+                    Button::new("exit-group-clear-selection")
+                        .ghost()
+                        .small()
+                        .label("取消选择")
+                        .disabled(selected == 0)
+                        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                            if let Some(app) = app_entity(window, cx) {
+                                app.update(cx, |app, cx| app.clear_exit_group_selection(cx));
+                            }
+                        }),
+                )
                 .child(
                     Button::new("exit-group-import-presets")
                         .small()
@@ -193,6 +217,23 @@ fn group_card(
     let drag_count = members.len();
     let group_enabled = group.enabled;
     let testing = app.node_groups.testing.as_deref() == Some(group.id.as_str());
+    // The tick that picks the group for the batch action ✓.
+    let picked_for_batch = app
+        .node_groups
+        .selected
+        .iter()
+        .any(|picked| picked == &group.id);
+    let pick_box = Checkbox::new(SharedString::from(format!("exit-group-pick-{}", group.id)))
+        .checked(picked_for_batch)
+        .accessibility_label(format!("选中 {}", group.name))
+        .on_click({
+            let pick_id = group.id.clone();
+            move |_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.toggle_exit_group_selection(&pick_id, cx));
+                }
+            }
+        });
 
     let header = identity(
         GroupIdentity {
@@ -347,6 +388,7 @@ fn group_card(
                 .items_center()
                 .justify_between()
                 .gap_2()
+                .child(pick_box)
                 .child(
                     div()
                         .id(SharedString::from(format!(
@@ -656,6 +698,125 @@ fn node_picker_view(state: &Entity<GroupEditorState>, cx: &mut gpui_kit::App) ->
 }
 
 /// Opens the exit group editor. `group` is `None` for a new group.
+/// The state of the dialog that adds exit groups to policy groups ✓.
+struct AddToPolicyState {
+    /// The policy groups that are ticked ✓.
+    picked: Vec<String>,
+}
+
+/// Opens the dialog that adds the ticked exit groups to policy groups ✓.
+fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
+    let key = SharedString::from("exit-group-add-to-policy");
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let state = window.use_keyed_state(key.clone(), cx, |_, _| AddToPolicyState {
+            picked: Vec::new(),
+        });
+        let groups: Vec<(String, String)> = app_entity(window, cx)
+            .map(|app| {
+                app.read(cx)
+                    .policy_groups
+                    .groups
+                    .iter()
+                    // The built-in group holds the exit groups itself ✓.
+                    .filter(|group| !policy_groups::is_default_group(group))
+                    .map(|group| (group.id.clone(), group.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let picked = state.read(cx).picked.clone();
+        let rows: Vec<AnyElement> = if groups.is_empty() {
+            vec![div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("还没有策略组")
+                .into_any_element()]
+        } else {
+            groups
+                .iter()
+                .map(|(id, name)| {
+                    let ticked = picked.contains(id);
+                    let row_state = state.clone();
+                    let row_id = id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .child(
+                            Checkbox::new(SharedString::from(format!("add-to-policy-{id}")))
+                                .checked(ticked)
+                                .accessibility_label(format!("选中 {name}"))
+                                .on_click(move |_, _, cx| {
+                                    row_state.update(cx, |state, _| {
+                                        if let Some(place) =
+                                            state.picked.iter().position(|picked| *picked == row_id)
+                                        {
+                                            state.picked.remove(place);
+                                        } else {
+                                            state.picked.push(row_id.clone());
+                                        }
+                                    });
+                                }),
+                        )
+                        .child(div().text_sm().truncate().child(name.clone()))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        dialog
+            .title("添加到策略组")
+            .w(px(520.0))
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .max_h(px(420.0))
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("把勾选的出口分组加进这些策略组。"),
+                    )
+                    .children(rows),
+            )
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("exit-group-add-cancel").label("取消").on_click(
+                        |_, window, cx| {
+                            window.defer(cx, |window, cx| window.close_dialog(cx));
+                        },
+                    ))
+                    .child(
+                        Button::new("exit-group-add-confirm")
+                            .primary()
+                            .label(format!("添加（{}）", picked.len()))
+                            .disabled(picked.is_empty())
+                            .on_click({
+                                let state = state.clone();
+                                move |_, window, cx| {
+                                    let groups = state.read(cx).picked.clone();
+                                    if let Some(app) = app_entity(window, cx) {
+                                        let exits = app.read(cx).node_groups.selected.clone();
+                                        app.update(cx, |app, cx| {
+                                            app.add_exits_to_policy_groups(&exits, &groups, cx);
+                                        });
+                                    }
+                                    window.defer(cx, |window, cx| window.close_dialog(cx));
+                                }
+                            }),
+                    ),
+            )
+    });
+}
+
 fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<NodeGroup>) {
     // A new group has no id of its own yet, so the dialog knows it is new.
     let is_new = group.is_none();

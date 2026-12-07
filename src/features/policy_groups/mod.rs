@@ -65,6 +65,48 @@ pub fn with_default_member(members: Vec<PolicyMember>) -> Vec<PolicyMember> {
     result
 }
 
+/// Adds the given members to the ones a group has ✓.
+///
+/// A member that is already there is not added twice ✓, and the order of the
+/// ones that are there stays ✓.
+pub fn add_members(members: &[PolicyMember], added: &[PolicyMember]) -> Vec<PolicyMember> {
+    let mut result = members.to_vec();
+    for member in added {
+        if !result.contains(member) {
+            result.push(member.clone());
+        }
+    }
+    result
+}
+
+/// Every exit group, as a member of a policy group ✓.
+pub fn all_exit_members(exit_ids: &[String]) -> Vec<PolicyMember> {
+    exit_ids
+        .iter()
+        .map(|id| PolicyMember::Group { id: id.clone() })
+        .collect()
+}
+
+/// Gives every policy group every exit group ✓.
+///
+/// The built-in group 默认节点 holds the exit groups itself ✓, so it is left
+/// alone ✓. The groups that changed are returned ✓: running it a second time
+/// returns nothing ✓.
+pub fn with_every_exit_group(groups: &[PolicyGroup], exit_ids: &[String]) -> Vec<PolicyGroup> {
+    let added = all_exit_members(exit_ids);
+    groups
+        .iter()
+        .filter(|group| !is_default_group(group))
+        .filter_map(|group| {
+            let members = add_members(&group.members, &added);
+            (members != group.members).then(|| PolicyGroup {
+                members,
+                ..group.clone()
+            })
+        })
+        .collect()
+}
+
 /// Whether the group is the built-in one with the exit groups.
 pub fn is_default_group(group: &PolicyGroup) -> bool {
     group.id == DEFAULT_GROUP_ID
@@ -382,6 +424,85 @@ mod tests {
             default_group: None,
             node_names,
         }
+    }
+
+    fn exits(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// A member that is already there is not added twice ✓, and the order of
+    /// the ones that are there stays ✓.
+    #[test]
+    fn a_member_that_is_there_is_not_added_twice() {
+        let members = vec![
+            default_member(),
+            PolicyMember::Group {
+                id: "g1".to_string(),
+            },
+        ];
+        let added = vec![
+            PolicyMember::Group {
+                id: "g1".to_string(),
+            },
+            PolicyMember::Group {
+                id: "g2".to_string(),
+            },
+        ];
+        assert_eq!(
+            add_members(&members, &added),
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g1".to_string()
+                },
+                PolicyMember::Group {
+                    id: "g2".to_string()
+                },
+            ]
+        );
+    }
+
+    /// Every policy group gets every exit group ✓; the built-in group that
+    /// holds them itself is left alone ✓.
+    #[test]
+    fn every_group_gets_every_exit_group_but_the_built_in_one() {
+        let mut media = group("媒体", vec![default_member()]);
+        media.id = "p-media".to_string();
+        let mut default = group(
+            DEFAULT_GROUP_NAME,
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        default.id = DEFAULT_GROUP_ID.to_string();
+        let groups = vec![default.clone(), media.clone()];
+        let changed = with_every_exit_group(&groups, &exits(&["g1", "g2"]));
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert_eq!(changed[0].id, "p-media");
+        assert_eq!(
+            changed[0].members,
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g1".to_string()
+                },
+                PolicyMember::Group {
+                    id: "g2".to_string()
+                },
+            ]
+        );
+        // The built-in group is not touched ✓.
+        assert_eq!(groups[0].members, default.members);
+    }
+
+    /// Giving the exit groups a second time changes nothing ✓.
+    #[test]
+    fn giving_every_exit_group_twice_changes_nothing() {
+        let mut media = group("媒体", vec![default_member()]);
+        media.id = "p-media".to_string();
+        let once = with_every_exit_group(&[media], &exits(&["g1", "g2"]));
+        let twice = with_every_exit_group(&once, &exits(&["g1", "g2"]));
+        assert!(twice.is_empty(), "{twice:?}");
     }
 
     #[test]

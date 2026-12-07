@@ -692,6 +692,9 @@ pub struct NodeGroupsState {
     /// The line that shows where it goes ✓ is drawn between the cards ✓, so
     /// the place of the dragged card matters ✓.
     pub drag_index: Option<usize>,
+    /// The groups that are ticked for the batch action ✓ (adding them to
+    /// policy groups ✓).
+    pub selected: Vec<String>,
 }
 
 #[cfg(test)]
