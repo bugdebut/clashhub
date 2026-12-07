@@ -3387,6 +3387,19 @@ impl App {
         cx.notify();
     }
 
+    /// Asks the core to close one connection ✓.
+    ///
+    /// The work happens on a thread of its own ✓: the answer of the core takes
+    /// a moment ✓. The connection is gone from the next snapshot on ✓; why it
+    /// could not be closed goes into the log ✓.
+    pub fn close_connection(&mut self, id: String) {
+        std::thread::spawn(move || {
+            if let Err(error) = mihomo_controller::close_connection_now(&id) {
+                crate::features::logging::warn("connections", &format!("断开连接失败：{error}"));
+            }
+        });
+    }
+
     /// The members of a policy group, in the order the user picked them.
     pub fn policy_group_members(&self, group: &PolicyGroup) -> Vec<PolicyMember> {
         group.members.clone()

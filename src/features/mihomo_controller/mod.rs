@@ -827,6 +827,53 @@ pub fn select_member(controller: &Controller, group: &str, member: &str) -> Resu
     Ok(())
 }
 
+/// Tells the core to close one connection ✓.
+///
+/// The core answers `DELETE /connections/{id}` ✓; the connection is gone from
+/// the next snapshot on ✓.
+///
+/// Blocking; call it off the UI thread.
+pub fn close_connection(controller: &Controller, id: &str) -> Result<(), String> {
+    let mut url = controller.base.clone();
+    url.set_path(&format!("/connections/{}", encode_uri_component(id)));
+    let response = match &controller.local {
+        Some(endpoint) => request_over_local_with(
+            endpoint,
+            &url,
+            &controller.secret,
+            Duration::from_secs(10),
+            "DELETE",
+            "",
+        )
+        .map_err(|error| error.message().to_string())?,
+        None => {
+            let client = Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let mut request = client.delete(url);
+            if !controller.secret.is_empty() {
+                request = request.bearer_auth(&controller.secret);
+            }
+            let response = request.send().map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            (status, response.text().unwrap_or_default())
+        }
+    };
+    if response.0 >= 400 {
+        return Err(format!("内核没有断开这条连接：{}", response.1.trim()));
+    }
+    Ok(())
+}
+
+/// Closes one connection of the running core ✓.
+pub fn close_connection_now(id: &str) -> Result<(), String> {
+    let path = crate::features::core_manager::runtime_config_path()
+        .map_err(|error| format!("找不到运行时配置：{error}"))?;
+    let controller = read_controller(&path)?;
+    close_connection(&controller, id)
+}
+
 /// Reads the status code and the body of an HTTP response.
 fn parse_http_response(response: &[u8]) -> Result<(u16, String), String> {
     let text = String::from_utf8_lossy(response);
@@ -1200,6 +1247,25 @@ mod tests {
             parse_providers(r#"{"providers": []}"#),
             Err(DelayError::BadResponse(_))
         ));
+    }
+
+    /// Closing a connection is a DELETE on the connection ✓, with the key ✓.
+    #[test]
+    fn closing_a_connection_asks_the_core_to_drop_it() {
+        let (port, requests) = serve_once("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        assert_eq!(close_connection(&base, "abc-123"), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(
+            request.lines().next().unwrap(),
+            "DELETE /connections/abc-123 HTTP/1.1"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
     }
 
     #[test]

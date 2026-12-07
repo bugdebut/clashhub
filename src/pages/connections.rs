@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::{ScrollbarMode, StyledExt as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use crate::app::App;
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::{ConnectionsReader, ConnectionsState};
 use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
+use crate::pages::settings::app_entity;
 
 /// The columns of the table of the connections: the key, the name and the
 /// width the column starts at.
@@ -327,12 +329,31 @@ impl TableDelegate for ConnectionsDelegate {
             return div().into_any_element();
         };
         let key = self.shell.key_at(col_ix);
-        // The text is drawn so it can be selected and copied ✓.
-        crate::pages::components::data_table::cell_text(
-            format!("connection-cell-{row_ix}-{col_ix}"),
-            self.cell_text(row, key),
-            None,
-        )
+        let id = self.rows[row].id.clone();
+        div()
+            .id(SharedString::from(format!(
+                "connection-cell-menu-{row_ix}-{col_ix}"
+            )))
+            .child(
+                // The text is drawn so it can be selected and copied ✓.
+                crate::pages::components::data_table::cell_text(
+                    format!("connection-cell-{row_ix}-{col_ix}"),
+                    self.cell_text(row, key),
+                    None,
+                ),
+            )
+            // The connection of the row can be closed from here ✓.
+            .context_menu(move |menu, _, _| {
+                menu.item(PopupMenuItem::new("断开连接").on_click({
+                    let id = id.clone();
+                    move |_, window, cx| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, _| app.close_connection(id.clone()));
+                        }
+                    }
+                }))
+            })
+            .into_any_element()
     }
 
     /// The text a screen reader reads for the cell.

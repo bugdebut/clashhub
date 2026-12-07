@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 连接页可以右键断开连接了 ✓：在表格里右键一行点「断开连接」，程序让内核关掉这条连接（`DELETE /connections/<id>`）✓，失败的原因写进日志 ✓。
+
 - 需要真内核的测试在没装内核的机器上会跳过 ✓：以前内核不存在时仍然返回路径，测试没有跳过而是硬跑，GitHub 的 macOS runner 上因此有 7 个测试失败；现在没装内核时这些测试跳过，装了内核的机器照旧真跑 ✓。
 
 - 构建用的 GitHub Actions 升到 Node 24 的版本 ✓：`actions/checkout@v5`、`actions/upload-artifact@v6`，不再提示 Node.js 20 已弃用 ✓。
