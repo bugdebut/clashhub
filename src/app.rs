@@ -4191,10 +4191,10 @@ impl App {
     /// The work happens on a worker thread ✓, because the authorization frame
     /// of the system waits for the user ✓.
     pub fn install_core_service(&mut self, cx: &mut Context<Self>) {
-        if self.core_service.busy {
+        if self.core_service.is_busy() {
             return;
         }
-        self.core_service.busy = true;
+        self.core_service.action = crate::pages::settings::CoreServiceAction::Installing;
         self.core_service.error = None;
         cx.notify();
         let (tx, rx) = channel::<Result<(), String>>();
@@ -4212,7 +4212,8 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
-                                app.core_service.busy = false;
+                                app.core_service.action =
+                                    crate::pages::settings::CoreServiceAction::Idle;
                                 match result {
                                     Ok(()) => {
                                         app.core_service.error = None;
@@ -4254,10 +4255,10 @@ impl App {
     /// The core is stopped first ✓ (the service runs it as root ✓, so the
     /// program cannot stop it ✓). The system asks for the password again ✓.
     pub fn uninstall_core_service(&mut self, cx: &mut Context<Self>) {
-        if self.core_service.busy {
+        if self.core_service.is_busy() {
             return;
         }
-        self.core_service.busy = true;
+        self.core_service.action = crate::pages::settings::CoreServiceAction::Uninstalling;
         self.core_service.error = None;
         cx.notify();
         let (tx, rx) = channel::<Result<(), String>>();
@@ -4283,7 +4284,8 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
-                                app.core_service.busy = false;
+                                app.core_service.action =
+                                    crate::pages::settings::CoreServiceAction::Idle;
                                 match result {
                                     Ok(()) => {
                                         app.core_service.error = None;

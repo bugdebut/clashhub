@@ -28,10 +28,22 @@ pub enum CoreUpdateState {
 ///
 /// The TUN interface can only be made by an administrator ✓, so a core with
 /// the TUN on ✓ is started by that service ✓.
+/// What the program is doing to the service right now ✓.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoreServiceAction {
+    /// Nothing is being done ✓.
+    #[default]
+    Idle,
+    /// The service is being installed ✓ (the system asks for the password ✓).
+    Installing,
+    /// The service is being removed ✓.
+    Uninstalling,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CoreServiceState {
-    /// Whether the program is installing or removing the service ✓.
-    pub busy: bool,
+    /// What the program is doing to the service right now ✓.
+    pub action: CoreServiceAction,
     /// Why it could not be installed or removed ✓.
     pub error: Option<String>,
     /// Whether the service is installed ✓.
@@ -42,6 +54,13 @@ pub struct CoreServiceState {
     pub installed: bool,
     /// Whether the service is running ✓ (also read in the background ✓).
     pub running: bool,
+}
+
+impl CoreServiceState {
+    /// Whether the program is installing or removing the service ✓.
+    pub fn is_busy(&self) -> bool {
+        self.action != CoreServiceAction::Idle
+    }
 }
 
 #[derive(Clone, Debug, Default)]

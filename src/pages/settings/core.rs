@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{app_entity, CoreUpdateState};
+use super::{app_entity, CoreServiceAction, CoreUpdateState};
 use crate::app::App;
 use crate::features::application_config::ApplicationSettings;
 use crate::features::core_manager::geodata::GeodataProgress;
@@ -27,7 +27,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     let core_run = app.core_run.clone();
     // The state of the service is copied ✓, so the card does not hold on to
     // the application ✓.
-    let service_busy = app.core_service.busy;
+    let service_action = app.core_service.action;
     // The state of the service was read in the background ✓: asking the system
     // here would start a process on the thread that draws the window ✓.
     let service_installed = app.core_service.installed;
@@ -84,11 +84,12 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                             field().label("状态").child(service_status(
                                 service_installed,
                                 service_running,
+                                service_action,
                                 cx,
                             )),
                             field().label("操作").child(service_controls(
                                 service_installed,
-                                service_busy,
+                                service_action,
                                 cx,
                             )),
                         ])
@@ -210,13 +211,26 @@ enum ServiceTone {
 }
 
 /// What the state of the service says, and the tone it is shown in ✓.
-fn service_words(installed: bool, running: bool) -> (&'static str, ServiceTone) {
-    if running {
-        ("已装上，正在跑", ServiceTone::Good)
-    } else if installed {
-        ("已装上，没在跑", ServiceTone::Warn)
-    } else {
-        ("没装上", ServiceTone::Muted)
+///
+/// While the program installs or removes the service ✓ the page says so ✓:
+/// what was read before is not shown as if it were still true ✓.
+fn service_words(
+    installed: bool,
+    running: bool,
+    action: CoreServiceAction,
+) -> (&'static str, ServiceTone) {
+    match action {
+        CoreServiceAction::Installing => ("安装中…", ServiceTone::Warn),
+        CoreServiceAction::Uninstalling => ("卸载中…", ServiceTone::Warn),
+        CoreServiceAction::Idle => {
+            if running {
+                ("已装上，正在跑", ServiceTone::Good)
+            } else if installed {
+                ("已装上，没在跑", ServiceTone::Warn)
+            } else {
+                ("没装上", ServiceTone::Muted)
+            }
+        }
     }
 }
 
@@ -224,8 +238,13 @@ fn service_words(installed: bool, running: bool) -> (&'static str, ServiceTone) 
 ///
 /// The answer was read in the background ✓: asking the system here would start
 /// a process on the thread that draws the window ✓.
-fn service_status(installed: bool, running: bool, cx: &mut gpui_kit::App) -> Div {
-    let (text, tone) = service_words(installed, running);
+fn service_status(
+    installed: bool,
+    running: bool,
+    action: CoreServiceAction,
+    cx: &mut gpui_kit::App,
+) -> Div {
+    let (text, tone) = service_words(installed, running, action);
     let color = match tone {
         ServiceTone::Good => cx.theme().success,
         ServiceTone::Warn => cx.theme().warning,
@@ -235,7 +254,8 @@ fn service_status(installed: bool, running: bool, cx: &mut gpui_kit::App) -> Div
 }
 
 /// The buttons that install and remove the service.
-fn service_controls(installed: bool, busy: bool, _cx: &mut gpui_kit::App) -> Div {
+fn service_controls(installed: bool, action: CoreServiceAction, _cx: &mut gpui_kit::App) -> Div {
+    let busy = action != CoreServiceAction::Idle;
     div()
         .flex()
         .items_center()
@@ -402,7 +422,7 @@ fn auto_start_switch(checked: bool) -> Switch {
 
 #[cfg(test)]
 mod tests {
-    use super::{geodata_status_text, service_words, ServiceTone};
+    use super::{geodata_status_text, service_words, CoreServiceAction, ServiceTone};
     use crate::features::core_manager::geodata::GeodataProgress;
 
     /// The state of the service is said in words ✓, and the words come from
@@ -410,14 +430,31 @@ mod tests {
     #[test]
     fn the_state_of_the_service_is_said_in_words() {
         assert_eq!(
-            service_words(true, true),
+            service_words(true, true, CoreServiceAction::Idle),
             ("已装上，正在跑", ServiceTone::Good)
         );
         assert_eq!(
-            service_words(true, false),
+            service_words(true, false, CoreServiceAction::Idle),
             ("已装上，没在跑", ServiceTone::Warn)
         );
-        assert_eq!(service_words(false, false), ("没装上", ServiceTone::Muted));
+        assert_eq!(
+            service_words(false, false, CoreServiceAction::Idle),
+            ("没装上", ServiceTone::Muted)
+        );
+    }
+
+    /// While the service is being installed or removed ✓ the page says so ✓,
+    /// whatever was read before ✓.
+    #[test]
+    fn the_page_says_what_is_being_done_to_the_service() {
+        assert_eq!(
+            service_words(false, false, CoreServiceAction::Installing),
+            ("安装中…", ServiceTone::Warn)
+        );
+        assert_eq!(
+            service_words(true, true, CoreServiceAction::Uninstalling),
+            ("卸载中…", ServiceTone::Warn)
+        );
     }
 
     fn progress(downloaded: u64, total: Option<u64>) -> GeodataProgress {

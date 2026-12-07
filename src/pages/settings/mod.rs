@@ -10,7 +10,9 @@ pub mod interface_picker;
 mod release_modal;
 mod state;
 
-pub use state::{CoreServiceState, CoreUpdateState, ReleaseLoadState, SettingsState};
+pub use state::{
+    CoreServiceAction, CoreServiceState, CoreUpdateState, ReleaseLoadState, SettingsState,
+};
 
 /// Page ID: page.settings
 /// Aliases: 程序配置, 应用设置, 偏好设置
