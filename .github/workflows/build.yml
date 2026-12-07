@@ -2,7 +2,8 @@ name: Build
 
 # Every push to `main` builds the programs a user can run: the Windows
 # executable (in a zip) and the macOS application bundle. They are kept as
-# artifacts of the run, so a build can be downloaded without making a release.
+# artifacts of the run and put into the release of the version: the release of
+# the version is made first, and the two builds put their files into it.
 # The four checks of the project stay in `ci.yml`.
 
 on:
@@ -10,18 +11,21 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# The release is written ✓, so the workflow may write the repository.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
     name: Windows x86_64
     runs-on: windows-latest
     timeout-minutes: 60
+    # The release is made first ✓, so this job can put its file into it ✓.
+    needs: [release]
 
     steps:
       - name: Take the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # The channel is written down in `rust-toolchain.toml`; the action reads
       # that file, so the runner and the machine of the developer use the same
@@ -43,20 +47,28 @@ jobs:
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 
       - name: Keep the zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ClashHub-windows-x86_64
           path: dist/ClashHub-*-windows-x86_64.zip
           if-no-files-found: error
 
+      # The file of the same name is replaced ✓, so every push to `main`
+      # leaves the release of the version with the newest build ✓.
+      - name: Put the zip into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.release.outputs.tag }}" dist/ClashHub-*-windows-x86_64.zip --clobber
+
   macos:
     name: macOS
     runs-on: macos-latest
     timeout-minutes: 60
+    needs: [release]
 
     steps:
       - name: Take the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install the toolchain of the project
         uses: dtolnay/rust-toolchain@master
@@ -72,8 +84,49 @@ jobs:
         run: scripts/build-macos-app.sh
 
       - name: Keep the bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ClashHub-macos
           path: dist/ClashHub.app
           if-no-files-found: error
+
+      # A release takes files ✓, so the bundle is zipped ✓.
+      - name: Zip the application bundle
+        run: (cd dist && zip -r ClashHub-macos.zip ClashHub.app)
+
+      - name: Put the bundle into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.release.outputs.tag }}" dist/ClashHub-macos.zip --clobber
+
+  # The release of the version is made before the builds ✓: two jobs that
+  # create the same release at the same time would fight ✓.
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v5
+
+      - name: The version of the program
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag is already there"
+          else
+            gh release create "$tag" \
+              --target "${{ github.sha }}" \
+              --title "ClashHub ${tag#v}" \
+              --notes "由 GitHub Actions 自动构建：Windows x86_64 的 zip 和 macOS 的应用包（zip）。"
+          fi

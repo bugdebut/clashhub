@@ -23,7 +23,7 @@ jobs:
 
     steps:
       - name: Take the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # The channel and the parts of the toolchain are written down in
       # `rust-toolchain.toml`; the action reads that file, so the machine of
