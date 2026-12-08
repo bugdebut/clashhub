@@ -776,6 +776,19 @@ impl SubscriptionStore {
         Ok(())
     }
 
+    /// The ids of the nodes of one group, sorted.
+    pub fn group_member_ids(&self, group_id: &str) -> Result<Vec<String>, String> {
+        let connection = self.connect()?;
+        let mut statement = connection
+            .prepare("SELECT node_id FROM node_group_members WHERE group_id = ?1 ORDER BY node_id")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![group_id], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())
+    }
+
     /// Replaces the nodes of one group.
     pub fn sync_group_members(&self, group_id: &str, node_ids: &[String]) -> Result<(), String> {
         let mut connection = self.connect()?;

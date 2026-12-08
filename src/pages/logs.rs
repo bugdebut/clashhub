@@ -227,7 +227,9 @@ fn program_log(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .rev()
         .map(|line| logging::parse_line(line))
         .collect();
-    log_table(window, "program-log-table", "程序日志", rows, cx)
+    log_table(window, "program-log-table", "程序日志", cx, |delegate| {
+        delegate.set_rows(&rows)
+    })
 }
 
 /// The log of the core, which arrives over the WebSocket interface.
@@ -239,9 +241,10 @@ fn core_log(window: &mut Window, cx: &mut Context<App>) -> Div {
         .state
         .clone();
 
-    let rows: Vec<LogRow> = state.lines.iter().rev().map(LogRow::of_core_line).collect();
-
-    log_table(window, "core-log-table", "内核日志", rows, cx)
+    // The rows are only built when the log changed, not on every frame.
+    log_table(window, "core-log-table", "内核日志", cx, |delegate| {
+        delegate.set_core_lines(&state.lines, state.version)
+    })
 }
 
 /// The table of the lines of a log.
@@ -253,8 +256,8 @@ fn log_table(
     window: &mut Window,
     key: &'static str,
     title: &str,
-    rows: Vec<LogRow>,
     cx: &mut Context<App>,
+    apply: impl FnOnce(&mut LogDelegate) -> bool,
 ) -> Div {
     let table_state = log_table_state(window, cx, key);
     // The lines come from the file or from the core, so the delegate is given
@@ -262,7 +265,7 @@ fn log_table(
     // and refreshing them would throw the widths the user dragged out away.
     table_state.update(cx, |table, cx| {
         // The table is only redrawn when something in it changed.
-        if table.delegate_mut().set_rows(&rows) {
+        if apply(table.delegate_mut()) {
             cx.notify();
         }
     });
@@ -325,6 +328,8 @@ pub struct LogDelegate {
     visible: Vec<usize>,
     /// The columns, their order and widths, the sort and the filter.
     shell: TableShell,
+    /// The version of the log of the core the rows were built from.
+    core_version: u64,
 }
 
 impl LogDelegate {
@@ -337,6 +342,7 @@ impl LogDelegate {
             rows: Vec::new(),
             visible: Vec::new(),
             shell,
+            core_version: 0,
         }
     }
 
@@ -351,6 +357,24 @@ impl LogDelegate {
         self.rows = rows.to_vec();
         self.rebuild_rows();
         true
+    }
+
+    /// Puts the lines of the log of the core in place of the old ones.
+    ///
+    /// The lines are turned into rows only when the log changed: the version
+    /// of the log says so, so a frame that shows the same lines builds
+    /// nothing. Returns whether anything changed.
+    pub fn set_core_lines(
+        &mut self,
+        lines: &[crate::features::core_logs::CoreLogLine],
+        version: u64,
+    ) -> bool {
+        if version == self.core_version {
+            return false;
+        }
+        self.core_version = version;
+        let rows: Vec<LogRow> = lines.iter().rev().map(LogRow::of_core_line).collect();
+        self.set_rows(&rows)
     }
 
     /// The text of a cell.
@@ -695,5 +719,30 @@ mod tests {
         assert!(!delegate.set_rows(&rows), "nothing changed");
         let other = vec![row("2026-11-10 00:00:02", "WARN", "b")];
         assert!(delegate.set_rows(&other), "the rows changed");
+    }
+    /// The lines of the core are turned into rows only when they changed ✓.
+    #[test]
+    fn the_lines_of_the_core_are_turned_into_rows_only_when_they_change() {
+        use crate::features::core_logs::CoreLogLine;
+
+        let line = |message: &str| CoreLogLine {
+            time: None,
+            level: "info".to_string(),
+            message: message.to_string(),
+        };
+        let lines = vec![line("a"), line("b")];
+        let mut delegate = LogDelegate::new();
+        assert!(delegate.set_core_lines(&lines, 1), "the lines are new");
+        assert!(!delegate.set_core_lines(&lines, 1), "nothing changed");
+        assert_eq!(delegate.rows.len(), 2);
+        // The newest line comes first ✓.
+        assert_eq!(delegate.rows[0].message, "b");
+        // The log says it changed, but the lines are the same ones: there is
+        // nothing to draw ✓.
+        assert!(!delegate.set_core_lines(&lines, 2), "the same lines");
+        // Lines that are really new are drawn ✓.
+        let more = vec![line("a"), line("b"), line("c")];
+        assert!(delegate.set_core_lines(&more, 3), "a line was added");
+        assert_eq!(delegate.rows[0].message, "c");
     }
 }

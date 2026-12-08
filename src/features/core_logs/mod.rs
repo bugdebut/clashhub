@@ -223,6 +223,9 @@ pub struct CoreLogState {
     pub running: bool,
     /// Why the connection is not there.
     pub error: Option<String>,
+    /// Counts the changes of the lines, so a page can tell whether it has to
+    /// turn them into rows again.
+    pub version: u64,
 }
 
 impl CoreLogState {
@@ -238,6 +241,7 @@ impl CoreLogState {
             let extra = self.lines.len() - MAX_LINES;
             self.lines.drain(..extra);
         }
+        self.version += 1;
     }
 
     /// Puts the lines of the log file in place of the ones that are there.
@@ -258,11 +262,13 @@ impl CoreLogState {
             merged.drain(..extra);
         }
         self.lines = merged;
+        self.version += 1;
     }
 
     /// Empties the lines.
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.version += 1;
     }
 }
 
@@ -594,5 +600,34 @@ mod tests {
         }];
         state.merge_history(history);
         assert_eq!(state.lines.len(), 1);
+    }
+    /// Every change of the lines raises the version ✓, so a page knows when
+    /// it has to turn them into rows again ✓.
+    #[test]
+    fn every_change_of_the_lines_raises_the_version() {
+        let line = |message: &str| CoreLogLine {
+            time: None,
+            level: "info".to_string(),
+            message: message.to_string(),
+        };
+        let mut state = CoreLogState::default();
+        let first = state.version;
+        state.push(line("a"));
+        assert!(state.version > first, "a line was added");
+        let after_one = state.version;
+        state.push(line("b"));
+        assert!(state.version > after_one, "another line was added");
+        let after_two = state.version;
+        state.merge_history(vec![line("c")]);
+        assert!(state.version > after_two, "the history was merged");
+        let after_history = state.version;
+        state.clear();
+        assert!(state.version > after_history, "the lines were emptied");
+        // A line that is not taken (the collection is paused) changes
+        // nothing ✓.
+        state.paused = true;
+        let paused = state.version;
+        state.push(line("d"));
+        assert_eq!(state.version, paused);
     }
 }

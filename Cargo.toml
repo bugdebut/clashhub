@@ -9,9 +9,23 @@ name = "ClashHub"
 path = "src/main.rs"
 
 [dependencies]
-# `profiler` brings the hang monitor of the framework along: it reports what
-# blocked the thread that draws the window, and for how long.
-gpui-kit = { version = "0.12.0", features = ["profiler"] }
+# The interface engine is GPUI Fast (ADR 0041): `gpui-fast` replaces the
+# default `gpui-pre` engine of the kit. The kit asks the host for the Windows
+# application manifest of that engine, which `build.rs` embeds. `profiler`
+# brings the hang monitor of the framework along: it reports what blocked the
+# thread that draws the window, and for how long.
+gpui-kit = { version = "0.12.0", default-features = false, features = [
+    "gpui-fast",
+    "component",
+    "assets",
+    "x11",
+    "web-threads",
+    "profiler",
+] }
+# The allocator of the whole program (ADR 0041): fewer pages and less
+# fragmentation than the system allocator for a program that allocates a lot
+# while it draws.
+mimalloc = "0.1"
 # The standard facade for logging: the program writes its log through it.
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
@@ -86,5 +100,13 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 # The tests of the pages draw the program in a window without a screen, so the
-# kit has to bring its test support along.
-gpui-kit = { version = "0.12.0", features = ["test-support"] }
+# kit has to bring its test support along. The same engine as the program
+# (`gpui-fast`), so a test never enables both engines.
+gpui-kit = { version = "0.12.0", default-features = false, features = [
+    "gpui-fast",
+    "component",
+    "assets",
+    "x11",
+    "web-threads",
+    "test-support",
+] }

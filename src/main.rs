@@ -13,6 +13,12 @@ use std::borrow::Cow;
 
 use gpui_kit::{assets::Assets, *};
 
+// The allocator of the whole program: mimalloc (ADR 0041). A program that
+// draws allocates and frees all the time, and mimalloc keeps the memory it
+// gives back in its own pages, so the working set stays lower.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 // The icons the program draws that the default component bundle does not
 // carry. The bundle has 106 icons; the program names icons from the complete
 // catalogue, so the ones below have to be embedded by hand. Without them the

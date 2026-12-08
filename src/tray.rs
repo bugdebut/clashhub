@@ -116,6 +116,9 @@ fn watch_window_closed(cx: &mut App) {
         // The size the user left behind is kept for the next start.
         save_window_size(cx);
         hide_from_dock(cx);
+        // Nothing shows the log of the core and its connections while the
+        // window is closed: the readers stop and what they hold is dropped.
+        crate::app::stop_window_readers(cx);
     })
     .detach();
 }

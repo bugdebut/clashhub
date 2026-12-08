@@ -1296,6 +1296,10 @@ impl App {
         cx.default_global::<core_stats::ConnectionsReader>().task = Some(task);
     }
 
+    /// How often the traffic and the memory of the core may repaint the
+    /// window.
+    const STATS_REPAINT: Duration = Duration::from_millis(1000);
+
     /// Starts reading the traffic and the memory of the core.
     ///
     /// The reader of the window before is stopped, so the core is only asked
@@ -1313,6 +1317,10 @@ impl App {
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
+                // The two streams send a sample a second each. The window is
+                // repainted at most once a second, so the status bar follows
+                // them without drawing twice for every second.
+                let mut last_paint: Option<std::time::Instant> = None;
                 loop {
                     let mut idle = true;
                     let mut changed = false;
@@ -1358,9 +1366,14 @@ impl App {
                             break;
                         }
                     }
-                    // One repaint for the whole batch. The status bar shows
-                    // the traffic and the memory, so every page is refreshed.
-                    if changed {
+                    // One repaint for the whole batch, and at most one a
+                    // second. The status bar shows the traffic and the
+                    // memory, so every page is refreshed.
+                    let now = std::time::Instant::now();
+                    let due = last_paint
+                        .is_none_or(|last| now.duration_since(last) >= Self::STATS_REPAINT);
+                    if changed && due {
+                        last_paint = Some(now);
                         this.update(&mut cx, |_app, cx| {
                             cx.refresh_windows();
                         })
@@ -5777,6 +5790,29 @@ fn read_policy_page(
     }
 }
 
+/// Stops the readers only the main window shows, and drops what they hold.
+///
+/// The log of the core and its connections are shown in the main window only:
+/// while it is closed nothing reads them, so the lines and the connections
+/// they hold are given back. The traffic and the memory stay, because the
+/// panel of the tray icon shows them. A window that opens again starts the
+/// readers anew.
+pub fn stop_window_readers(cx: &mut gpui_kit::App) {
+    let log = cx.default_global::<core_logs::CoreLogReader>();
+    log.task = None;
+    log.stop_reader();
+    // The pause the user chose is kept; the lines are not.
+    let paused = log.state.paused;
+    log.state = core_logs::CoreLogState {
+        paused,
+        ..core_logs::CoreLogState::default()
+    };
+    let connections = cx.default_global::<core_stats::ConnectionsReader>();
+    connections.task = None;
+    connections.stop_reader();
+    connections.state = core_stats::ConnectionsState::default();
+}
+
 fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let executable = core_manager::mihomo_path().map_err(|error| error.to_string())?;
     let pid_path = core_manager::pid_path().map_err(|error| error.to_string())?;
@@ -6047,5 +6083,117 @@ mod node_source_tests {
             NodeSource::Ready { missing, .. } => assert_eq!(missing, 1),
             other => panic!("expected Ready, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod window_readers_tests {
+    use gpui_kit::TestAppContext;
+
+    use super::stop_window_readers;
+    use crate::features::core_logs::{CoreLogLine, CoreLogReader};
+    use crate::features::core_stats::connections::Connection;
+    use crate::features::core_stats::ConnectionsReader;
+
+    /// Closing the window drops the lines and the connections the readers
+    /// hold, and keeps the pause the user chose ✓.
+    #[gpui_kit::test]
+    fn closing_the_window_drops_what_the_readers_hold(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let log = cx.default_global::<CoreLogReader>();
+            log.state.push(CoreLogLine {
+                time: None,
+                level: "info".to_string(),
+                message: "a line".to_string(),
+            });
+            log.state.paused = true;
+            let connections = cx.default_global::<ConnectionsReader>();
+            connections.state.connections.push(Connection::default());
+
+            stop_window_readers(cx);
+
+            let log = cx.default_global::<CoreLogReader>();
+            assert!(log.state.lines.is_empty(), "the lines are gone");
+            assert!(log.state.paused, "the pause stays");
+            assert!(log.task.is_none(), "the task that read the log is gone");
+            let connections = cx.default_global::<ConnectionsReader>();
+            assert!(
+                connections.state.connections.is_empty(),
+                "the connections are gone"
+            );
+            assert!(
+                connections.task.is_none(),
+                "the task that read them is gone"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod policy_page_tests {
+    use crate::features::node_groups::NodeGroup;
+    use crate::features::policy_groups::PolicyGroup;
+    use crate::features::policy_presets::GeoSettings;
+    use crate::features::subscription_manager::nodes::NodeEntry;
+    use crate::features::subscription_manager::store::SubscriptionStore;
+
+    use super::read_policy_page;
+
+    fn node(name: &str) -> NodeEntry {
+        NodeEntry {
+            id: format!("sub/{name}"),
+            subscription: "sub".to_string(),
+            node: name.to_string(),
+            runtime_name: name.to_string(),
+            kind: "vless".to_string(),
+            server: String::new(),
+            port: None,
+        }
+    }
+
+    #[test]
+    fn the_policy_page_is_read_from_the_stores() {
+        let directory =
+            std::env::temp_dir().join(format!("clashhub-policy-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("the folder is made");
+        let store = SubscriptionStore::new(
+            directory.join("subscriptions.sqlite3"),
+            directory.join("subscribes"),
+        )
+        .expect("the store opens");
+
+        let mut group = NodeGroup::new("香港".to_string());
+        group.nodes = vec!["香港 01".to_string()];
+        crate::features::node_groups::store::save(&store, &group).expect("the group is saved");
+        let policy = PolicyGroup::new("国外".to_string());
+        crate::features::policy_groups::store::save(&store, &policy).expect("the group is saved");
+
+        let nodes = vec![node("香港 01"), node("日本 01")];
+        let data = read_policy_page(&store, &nodes, GeoSettings::default(), None);
+
+        let groups = data.node_groups.expect("the exit groups are read");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "香港");
+        // The nodes of every group are worked out with the nodes that are
+        // there, so the page does not have to match them again.
+        assert_eq!(
+            data.members.get(&group.id).map(Vec::as_slice),
+            Some(["香港 01".to_string()].as_slice())
+        );
+        assert_eq!(
+            data.policy_groups
+                .expect("the policy groups are read")
+                .len(),
+            1
+        );
+        assert!(data.rules.expect("the rules are read").is_empty());
+        // The configuration that comes with the program is always the first.
+        assert_eq!(data.presets.len(), 1);
+        assert!(data.presets[0].built_in);
+        assert_eq!(data.errors, Vec::<String>::new());
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

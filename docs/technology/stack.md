@@ -17,6 +17,8 @@
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
 | GPUI Kit | 已采用 | `0.12.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
+| GPUI Fast（界面引擎） | 已采用（2026-12-08，ADR 0041） | `gpui-kit` 的 `gpui-fast` 特性（gpui-fast 0.1.20、gpui-fast-platform 0.1.20）；正常依赖与开发依赖都关掉默认特性并显式启用，锁文件里各只有一份 | 界面运行时：渲染、布局、事件与调度 | 由 `gpui-kit` 重导出，程序代码只用 `gpui_kit::*`，不直接引用 `gpui_fast` | https://github.com/longbridge/gpui-fast |
+| mimalloc | 已采用（2026-12-08，ADR 0041） | `0.1`（实际 0.1.52）；默认特性 | 全局分配器：程序每帧大量分配和释放小对象 | 仅 `src/main.rs` 的 `#[global_allocator]`；业务模块不感知 | https://docs.rs/mimalloc/ |
 | GPUI Kit `profiler` 特性 | 已采用 | 随 GPUI Kit 0.12.0；打开 `gpui?/profiler`（带来传递依赖 `hdrhistogram`） | 卡死监视器（`App::start_hang_monitor`）与帧的阶段计时，用来查「窗口不响应」（ADR 0040） | `src/main.rs`、`src/timed.rs`；只做诊断，不参与功能 | https://docs.rs/gpui-kit/ |
 | GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.12.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
@@ -46,7 +48,8 @@
 - **状态：** 已采用（2026-11-30 发布的 0.12.0 ✓，见 `docs/plans/gpui-kit-0-12.md` ✓）。
 - **版本策略：** `gpui-kit = "0.12.0"` ✓（开发依赖同版本 ✓）；`gpui-component` ✓、
   `gpui-base` ✓、`gpui-kit-assets` ✓ 与它同版本 ✓（经 `gpui-kit` 重导出 ✓），锁文件里各只有一份 ✓。
-- **底层：** gpui-pre 0.3.15 ✓、GPUI Fast 0.1.20 ✓。
+- **底层：** 2026-12-08 起用 `gpui-fast` 特性（gpui-fast 0.1.20、gpui-fast-platform 0.1.20，ADR 0041 ✓）；`gpui-pre` 不再进依赖树（`cargo tree -i gpui-pre` 应当找不到 ✓）。
+- **宿主清单：** gpui-kit 给 gpui-fast 开了 `windows-manifest-provided-by-host`，所以 `build.rs` 嵌 `src/icon/windows/app.manifest.xml`（通用控件 6.0、PerMonitorV2、SegmentHeap）。没有它，程序在启动前报「无法定位程序输入点 TaskDialogIndirect」✓。
 - **破坏性改动与项目的关系：** `gpui-pre` 变成默认特性（项目用默认特性 ✓）；新增默认特性
   `web-threads`（只影响 wasm ✓）；WebView 换成上游 Wry（项目不用 `gpui-webview` ✓）；
   `PopupMenuItem` 变体加字段（项目只用 `PopupMenuItem::new`、`separator()` 构造器 ✓）；
@@ -163,6 +166,22 @@
 - **风险与约束：** 前后查找是回溯的 ✓ → 写得不好的正则会慢 ✓ → 它自带回溯上限 ✓。
 - **验证命令：** `cargo check`、`cargo test`、`cargo clippy --all-targets --all-features -D warnings` ✓。
 - **升级策略：** 随项目一起升 ✓；换库之前 ✓ 先看清单里的正则还能不能用 ✓。
+
+### mimalloc
+
+- **状态：** 已采用（2026-12-08，见 `docs/decisions/0041-gpui-fast-engine-and-mimalloc.md`）。
+- **用途：** 全局分配器。程序画每一帧都要分配和释放大量小对象，mimalloc 把释放的内存留在自己的页里，工作集更稳定。
+- **版本策略：** `mimalloc = "0.1"`（实际 0.1.52）；默认特性，不开 `secure`、`override`。
+- **使用范围：** 仅 `src/main.rs` 的 `#[global_allocator]`；内核服务助手（`--core-service`）同一个可执行文件，也用它。
+- **禁止范围：** 业务模块不直接引用；不换用别的分配器。
+- **选择理由：** 用户点名；接口是标准的 `GlobalAlloc`，接入一行。
+- **实测代价（2026-12-08）：** 同一条件下比系统分配器多约 46 MB 提交内存、约 9 MB 工作集，空闲 CPU 没有变好；`MIMALLOC_ARENA_EAGER_COMMIT=0`、`MIMALLOC_PURGE_DELAY=0` 没有改善。用户决定保留。
+- **替代方案：** jemalloc（同类，未选）；系统分配器（现状）。
+- **官方文档：** https://docs.rs/mimalloc/0.1.52
+- **依赖入口：** `Cargo.toml` 的 `mimalloc`；它带 `libmimalloc-sys`（一段 C 代码）。
+- **验证命令：** `cargo fmt --check`、`cargo check --all-targets`、`cargo test`、`cargo clippy --all-targets --all-features -- -D warnings`；运行程序量工作集与私有内存。
+- **风险与约束：** 构建时间变长；许可证 MIT；macOS 目标未在本机验证。
+- **回退策略：** 删掉依赖和 `#[global_allocator]`，回到系统分配器；没有数据迁移。
 
 ### gpui-component 与 tree-sitter
 

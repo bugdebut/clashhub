@@ -58,9 +58,25 @@ pub fn sync_members(
                 matched.push(node.id.clone());
             }
         }
+        // The relation is only written when it changed: opening the page
+        // writes nothing while the groups still hold the same nodes.
+        if same_members(&store.group_member_ids(&group.id)?, &matched) {
+            continue;
+        }
         store.sync_group_members(&group.id, &matched)?;
     }
     Ok(())
+}
+
+/// Whether the members a group has in the database are the ones it should
+/// have. The order does not matter: `existing` is sorted.
+fn same_members(existing: &[String], wanted: &[String]) -> bool {
+    if existing.len() != wanted.len() {
+        return false;
+    }
+    let mut wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    wanted.sort_unstable();
+    existing.iter().map(String::as_str).eq(wanted)
 }
 
 /// Moves a group to another place in the order.
@@ -153,5 +169,17 @@ mod tests {
     fn moving_an_unknown_group_is_an_error() {
         let mut groups = vec![group("a", 0)];
         assert!(move_group(&mut groups, "nope", 0).is_err());
+    }
+    /// The members a group already has are not written again ✓.
+    #[test]
+    fn the_members_a_group_already_has_are_not_written_again() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<String>>();
+        // The same members in another order are the same members ✓.
+        assert!(same_members(&ids(&["a", "b"]), &ids(&["b", "a"])));
+        assert!(same_members(&[], &[]));
+        // One more, one less, or another one is a change ✓.
+        assert!(!same_members(&ids(&["a"]), &ids(&["a", "b"])));
+        assert!(!same_members(&ids(&["a", "b"]), &ids(&["a"])));
+        assert!(!same_members(&ids(&["a"]), &ids(&["b"])));
     }
 }
