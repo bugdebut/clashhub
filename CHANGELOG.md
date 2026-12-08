@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- macOS 上的检查不再报死代码和多余的 `mut` ✓：系统代理的「当前设置」与两条规则只在 Windows 和测试里用，别的系统不再编译它们 ✓；不弹控制台窗口的命令只在 Windows 上被改动，别的系统不再因为 `mut` 被 lint 拦下 ✓。
+
 - 界面引擎换成 GPUI Fast ✓（ADR 0041）：`gpui-kit` 的 `gpui-fast` 特性换掉默认的 `gpui-pre`，业务代码一行没改 ✓；宿主在 `build.rs` 里嵌 Windows 应用程序清单（没有它，程序在启动前报「无法定位程序输入点 TaskDialogIndirect」）✓。
 
 - 全局分配器换成 mimalloc ✓（ADR 0041）。同一条件下实测内存变多（工作集 103 → 124 MB，提交 64 → 121 MB），空闲 CPU 没有变好（1.4% → 1.7%）✓；用户决定保留 ✓。

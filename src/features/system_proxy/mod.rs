@@ -115,6 +115,10 @@ pub fn write_pac(address: &ProxyAddress, bypass: &[String]) -> Result<PathBuf, S
 ///
 /// Only Windows keeps the system proxy there, but the rules about what they
 /// have to say are plain, so they live here where they can be tested.
+///
+/// Only the Windows module and the tests use them: on the other systems they
+/// are not built at all, so the linter does not call them dead code.
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InternetSettings {
     /// `ProxyEnable`: whether the fixed address is used.
@@ -129,6 +133,7 @@ struct InternetSettings {
 
 /// The address of the PAC file the way the system reads it:
 /// `file:///C:/dir/proxy.pac`.
+#[cfg(any(windows, test))]
 fn pac_file_url(path: &std::path::Path) -> String {
     let text = path.display().to_string().replace('\\', "/");
     if text.starts_with('/') {
@@ -144,6 +149,7 @@ fn pac_file_url(path: &std::path::Path) -> String {
 /// only one of them is in use while the proxy is on. With the proxy off nothing
 /// of the program is in use; a PAC file of another program is left alone in the
 /// fixed mode, because the program only turns its own proxy off.
+#[cfg(any(windows, test))]
 fn is_what_is_wanted(
     enabled: bool,
     pac_mode: bool,

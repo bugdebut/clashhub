@@ -64,6 +64,9 @@ pub fn is_managed_executable(observed: &Path, expected: &Path) -> bool {
 /// opens a black console for every console program it starts. The core and the
 /// commands that ask it something must not show one.
 pub fn command_without_window(program: &Path) -> std::process::Command {
+    // Only Windows changes the command; elsewhere the binding is never
+    // changed, and the linter would call the `mut` unused.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
     {
