@@ -67,22 +67,31 @@ impl NodeDelegate {
     ///
     /// The nodes come already sorted ✓ — the program sorts them, the way the
     /// user said in the sort menu ✓ — so the table shows them in that order ✓.
+    ///
+    /// Returns whether anything changed, so the table is only redrawn when it
+    /// has to be. The delays count: a delay can arrive while the rows, the
+    /// caps and the node being tested all stay the same.
     pub fn set_rows(
         &mut self,
         rows: &[NodeEntry],
         latency: &HashMap<String, Latency>,
         caps: &HashMap<String, NodeCaps>,
         testing: Option<&str>,
-    ) {
+    ) -> bool {
         let testing = testing.map(str::to_string);
-        if self.rows == rows && self.testing == testing && self.caps == *caps {
-            return;
+        if self.rows == rows
+            && self.testing == testing
+            && self.caps == *caps
+            && self.latency == *latency
+        {
+            return false;
         }
         self.rows = rows.to_vec();
         self.latency = latency.clone();
         self.caps = caps.clone();
         self.testing = testing;
         self.rebuild_rows();
+        true
     }
 
     /// The delay of a node.
@@ -589,5 +598,48 @@ mod tests {
         );
         delegate.set_rows(&nodes, &HashMap::new(), &caps, None);
         assert_eq!(delegate.caps_text(&delegate.rows[0]), "UDP");
+    }
+    #[test]
+    fn the_table_is_told_to_redraw_only_when_something_changed() {
+        let mut delegate = NodeDelegate::new();
+        let nodes = vec![node("香港 01", "sub", "Vless")];
+        let caps = HashMap::new();
+        assert!(
+            delegate.set_rows(&nodes, &HashMap::new(), &caps, None),
+            "the rows are new"
+        );
+        assert!(
+            !delegate.set_rows(&nodes, &HashMap::new(), &caps, None),
+            "nothing changed"
+        );
+    }
+
+    #[test]
+    fn a_delay_alone_redraws_the_table() {
+        // The rows, the caps and the node being tested can all stay the same
+        // while a delay arrives: the table still has to show it.
+        let mut delegate = NodeDelegate::new();
+        let nodes = vec![node("香港 01", "sub", "Vless")];
+        let caps = HashMap::new();
+        delegate.set_rows(&nodes, &HashMap::new(), &caps, None);
+        let mut latency = HashMap::new();
+        latency.insert(
+            "香港 01".to_string(),
+            Latency::Measured {
+                rtt: std::time::Duration::from_millis(80),
+                via: "core".to_string(),
+            },
+        );
+        assert!(
+            delegate.set_rows(&nodes, &latency, &caps, None),
+            "the delay changed"
+        );
+        assert!(
+            matches!(
+                delegate.latency_of(&delegate.rows[0]),
+                Latency::Measured { .. }
+            ),
+            "the new delay is in the table"
+        );
     }
 }

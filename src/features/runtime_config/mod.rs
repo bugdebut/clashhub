@@ -1813,6 +1813,38 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_group_does_not_reach_itself() {
+        // A group that names itself is refused by the core, so the member that
+        // points at the built-in group is left out of the built-in group.
+        let mut default = policy(
+            crate::features::policy_groups::DEFAULT_GROUP_NAME,
+            vec![
+                crate::features::policy_groups::PolicyMember::Group {
+                    id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+                },
+                crate::features::policy_groups::PolicyMember::Node {
+                    id: "sub/01".to_string(),
+                },
+            ],
+        );
+        default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
+            &[],
+            &[default],
+            &[],
+            None,
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            proxy_group_members(&runtime, crate::features::policy_groups::DEFAULT_GROUP_NAME),
+            ["01", "DIRECT", "REJECT"]
+        );
+    }
+
+    #[test]
     fn a_policy_group_can_point_at_the_built_in_exit_group() {
         let runtime = build_runtime(
             &custom("mode: rule\n"),

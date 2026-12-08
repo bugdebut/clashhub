@@ -386,6 +386,7 @@ pub struct App {
     _node_refresh_task: Option<Task<()>>,
     /// The read of the member every group of the core points at.
     _policy_selections_task: Option<Task<()>>,
+    _policy_page_task: Option<Task<()>>,
     /// The read of the CleanIP report.
     _cleanip_task: Option<Task<()>>,
     /// The task that waits for the exit check to finish.
@@ -557,6 +558,7 @@ impl App {
             _node_list_task: None,
             _node_refresh_task: None,
             _policy_selections_task: None,
+            _policy_page_task: None,
             _cleanip_task: None,
             _exit_check_task: None,
             _unlock_check_task: None,
@@ -1139,6 +1141,7 @@ impl App {
             async move {
                 loop {
                     let mut idle = true;
+                    let mut changed = false;
                     while let Ok(event) = receiver.try_recv() {
                         idle = false;
                         let gone = this
@@ -1146,29 +1149,52 @@ impl App {
                                 let reader = cx.default_global::<core_logs::CoreLogReader>();
                                 match event {
                                     core_logs::Event::Connected => {
-                                        reader.state.running = true;
-                                        reader.state.error = None;
+                                        if !reader.state.running || reader.state.error.is_some() {
+                                            reader.state.running = true;
+                                            reader.state.error = None;
+                                            changed = true;
+                                        }
                                     }
-                                    core_logs::Event::Line(line) => reader.state.push(line),
+                                    core_logs::Event::Line(line) => {
+                                        reader.state.push(line);
+                                        changed = true;
+                                    }
                                     core_logs::Event::History(lines) => {
-                                        reader.state.merge_history(lines)
+                                        reader.state.merge_history(lines);
+                                        changed = true;
                                     }
                                     core_logs::Event::Error(reason) => {
-                                        reader.state.running = false;
-                                        reader.state.error = Some(reason);
+                                        // The reader says the same thing
+                                        // every two seconds while the core
+                                        // is not there: that is not news.
+                                        if reader.state.running
+                                            || reader.state.error.as_deref()
+                                                != Some(reason.as_str())
+                                        {
+                                            reader.state.running = false;
+                                            reader.state.error = Some(reason);
+                                            changed = true;
+                                        }
                                     }
                                 }
-                                // Every window is refreshed, not only the one
-                                // of this application: the reader belongs to
-                                // the program, and the window that is open
-                                // may be another one.
-                                cx.refresh_windows();
                             })
                             .is_err();
                         // The application is gone: there is nothing left to read.
                         if gone {
                             break;
                         }
+                    }
+                    // One repaint for the whole batch, and only for a page
+                    // that shows the log. Every window is refreshed, not only
+                    // the one of this application: the reader belongs to the
+                    // program, and the window that is open may be another one.
+                    if changed {
+                        this.update(&mut cx, |app, cx| {
+                            if app.current_page.shows_logs() {
+                                cx.refresh_windows();
+                            }
+                        })
+                        .ok();
                     }
                     let wait = if idle {
                         Duration::from_millis(500)
@@ -1209,6 +1235,7 @@ impl App {
             async move {
                 loop {
                     let mut idle = true;
+                    let mut changed = false;
                     while let Ok(event) = receiver.try_recv() {
                         idle = false;
                         let gone = this
@@ -1216,28 +1243,46 @@ impl App {
                                 let reader = cx.default_global::<core_stats::ConnectionsReader>();
                                 match event {
                                     core_stats::ConnectionEvent::Connected => {
-                                        reader.state.running = true;
-                                        reader.state.error = None;
+                                        if !reader.state.running || reader.state.error.is_some() {
+                                            reader.state.running = true;
+                                            reader.state.error = None;
+                                            changed = true;
+                                        }
                                     }
                                     core_stats::ConnectionEvent::Snapshot(snapshot) => {
-                                        reader.state.apply(snapshot)
+                                        reader.state.apply(snapshot);
+                                        changed = true;
                                     }
                                     core_stats::ConnectionEvent::Error(reason) => {
-                                        reader.state.running = false;
-                                        reader.state.error = Some(reason);
+                                        // The reader says the same thing
+                                        // every two seconds while the core
+                                        // is not there: that is not news.
+                                        if reader.state.running
+                                            || reader.state.error.as_deref()
+                                                != Some(reason.as_str())
+                                        {
+                                            reader.state.running = false;
+                                            reader.state.error = Some(reason);
+                                            changed = true;
+                                        }
                                     }
                                 }
-                                // Every window is refreshed, not only the one
-                                // of this application: the reader belongs to
-                                // the program, and the window that is open
-                                // may be another one.
-                                cx.refresh_windows();
                             })
                             .is_err();
                         // The application is gone: there is nothing left to read.
                         if gone {
                             break;
                         }
+                    }
+                    // One repaint for the whole batch, and only for a page
+                    // that shows the connections.
+                    if changed {
+                        this.update(&mut cx, |app, cx| {
+                            if app.current_page.shows_connections() {
+                                cx.refresh_windows();
+                            }
+                        })
+                        .ok();
                     }
                     let wait = if idle {
                         Duration::from_millis(500)
@@ -1270,6 +1315,7 @@ impl App {
             async move {
                 loop {
                     let mut idle = true;
+                    let mut changed = false;
                     while let Ok(event) = receiver.try_recv() {
                         idle = false;
                         let gone = this
@@ -1277,27 +1323,48 @@ impl App {
                                 let reader = cx.default_global::<core_stats::StatsReader>();
                                 match event {
                                     core_stats::StatsEvent::Connected => {
-                                        reader.state.running = true;
-                                        reader.state.error = None;
+                                        if !reader.state.running || reader.state.error.is_some() {
+                                            reader.state.running = true;
+                                            reader.state.error = None;
+                                            changed = true;
+                                        }
                                     }
                                     core_stats::StatsEvent::Traffic(sample) => {
-                                        reader.state.push_traffic(sample)
+                                        reader.state.push_traffic(sample);
+                                        changed = true;
                                     }
                                     core_stats::StatsEvent::Memory(sample) => {
-                                        reader.state.push_memory(sample)
+                                        reader.state.push_memory(sample);
+                                        changed = true;
                                     }
                                     core_stats::StatsEvent::Error(reason) => {
-                                        reader.state.running = false;
-                                        reader.state.error = Some(reason);
+                                        // The reader says the same thing
+                                        // every two seconds while the core
+                                        // is not there: that is not news.
+                                        if reader.state.running
+                                            || reader.state.error.as_deref()
+                                                != Some(reason.as_str())
+                                        {
+                                            reader.state.running = false;
+                                            reader.state.error = Some(reason);
+                                            changed = true;
+                                        }
                                     }
                                 }
-                                cx.refresh_windows();
                             })
                             .is_err();
                         // The application is gone: there is nothing left to read.
                         if gone {
                             break;
                         }
+                    }
+                    // One repaint for the whole batch. The status bar shows
+                    // the traffic and the memory, so every page is refreshed.
+                    if changed {
+                        this.update(&mut cx, |_app, cx| {
+                            cx.refresh_windows();
+                        })
+                        .ok();
                     }
                     let wait = if idle {
                         Duration::from_millis(500)
@@ -2508,11 +2575,9 @@ impl App {
             // A policy group picks exit groups and nodes, so both have to be
             // known before the page is shown. The rules point at the policy
             // groups, so they are read as well. The saved configurations are
-            // listed in the policy management.
-            self.load_node_groups(cx);
-            self.load_policy_groups();
-            self.load_routing_rules();
-            self.load_policy_presets(cx);
+            // listed in the policy management. All of it is read on a thread
+            // of its own: it takes a few hundred milliseconds.
+            self.load_policy_page(cx);
             // The core says which member every group has picked, so the page
             // can show the delay of the node a group is really using.
             self.refresh_policy_selections(cx);
@@ -2520,24 +2585,98 @@ impl App {
         cx.notify();
     }
 
-    /// Reads the node groups from the database.
+    /// Reads what the policy page shows, on a thread of its own.
     ///
-    /// The groups and their nodes are recomputed, so the relation in the
-    /// database follows the nodes and the conditions.
-    pub fn load_node_groups(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = &self.subscription_store else {
-            self.node_groups.error = Some("订阅数据库不可用".to_string());
+    /// The page shows what it has until the answer is there: the window does not
+    /// wait for the database.
+    pub fn load_policy_page(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.subscription_store.clone() else {
+            let reason = "订阅数据库不可用".to_string();
+            self.node_groups.error = Some(reason.clone());
+            self.policy_groups.error = Some(reason.clone());
+            self.routing_rules.error = Some(reason);
             cx.notify();
             return;
         };
-        match node_groups::store::load(store) {
+        let nodes = self.node_entries();
+        let geo = Self::geo_settings(cx.global::<MihomoSettings>());
+        let presets_dir = policy_presets::store::presets_dir().ok();
+        let (tx, rx) = channel::<PolicyPageData>();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_policy_page(
+                &store,
+                &nodes,
+                geo,
+                presets_dir.as_deref(),
+            ));
+        });
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    match rx.try_recv() {
+                        Ok(data) => {
+                            this.update(&mut cx, |app, cx| app.apply_policy_page(data, cx))
+                                .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(50))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+            }
+        });
+        self._policy_page_task = Some(task);
+    }
+
+    /// Puts what the thread read into the state of the page.
+    fn apply_policy_page(&mut self, data: PolicyPageData, cx: &mut Context<Self>) {
+        match data.node_groups {
             Ok(groups) => {
                 self.node_groups.groups = groups;
                 self.node_groups.error = None;
-                self.sync_group_members(cx);
             }
             Err(error) => self.node_groups.error = Some(error),
         }
+        self.node_groups.members = data.members;
+        if let Some(error) = data.errors.into_iter().next() {
+            self.node_groups.error = Some(error);
+        }
+        match data.policy_groups {
+            Ok(groups) => {
+                // The built-in group 漏网之鱼 is not one of the policy groups of
+                // the list: it is the group the traffic that matches no rule goes
+                // through.
+                let mut fallback = None;
+                let mut list = Vec::new();
+                for group in groups {
+                    if policy_groups::is_fallback_group(&group) {
+                        fallback = Some(group);
+                    } else {
+                        list.push(group);
+                    }
+                }
+                self.policy_groups.groups = list;
+                self.policy_groups.fallback = fallback;
+                self.policy_groups.error = None;
+                if let Some(store) = self.subscription_store.clone() {
+                    self.ensure_default_group(&store);
+                }
+            }
+            Err(error) => self.policy_groups.error = Some(error),
+        }
+        match data.rules {
+            Ok(rules) => {
+                self.routing_rules.rules = rules;
+                self.routing_rules.error = None;
+            }
+            Err(error) => self.routing_rules.error = Some(error),
+        }
+        self.policy_presets.presets = data.presets;
         cx.notify();
     }
 
@@ -2565,15 +2704,6 @@ impl App {
     }
 
     /// Shows or hides the nodes of a group.
-    pub fn toggle_node_group(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.node_groups.expanded.iter().any(|item| item == id) {
-            self.node_groups.expanded.retain(|item| item != id);
-        } else {
-            self.node_groups.expanded.push(id.to_string());
-        }
-        cx.notify();
-    }
-
     /// Imports the groups of an earlier version from `node-groups.yaml`.
     ///
     /// The groups moved into the database. A file that is still there is read
@@ -2759,15 +2889,6 @@ impl App {
     }
 
     /// The node with the given runtime name, when it is known.
-    pub fn node_entry(
-        &self,
-        runtime_name: &str,
-    ) -> Option<&subscription_manager::nodes::NodeEntry> {
-        self.nodes
-            .iter()
-            .find(|node| node.runtime_name == runtime_name)
-    }
-
     /// The nodes of the subscriptions that are in use, or the reason they are
     /// missing.
     ///
@@ -3401,10 +3522,6 @@ impl App {
     }
 
     /// The members of a policy group, in the order the user picked them.
-    pub fn policy_group_members(&self, group: &PolicyGroup) -> Vec<PolicyMember> {
-        group.members.clone()
-    }
-
     /// Shows a theme while the pointer is over it.
     ///
     /// The theme is not kept: when the pointer leaves the list, the theme that
@@ -3856,26 +3973,9 @@ impl App {
     }
 
     /// The node with the given id, when it is known.
-    pub fn node_entry_by_id(&self, id: &str) -> Option<&subscription_manager::nodes::NodeEntry> {
-        self.nodes.iter().find(|node| node.id == id)
-    }
-
     /// The exit group with the given id, when it is known.
     ///
     /// The built-in group 漏网之鱼 is not stored, so it is answered here.
-    pub fn exit_group(&self, id: &str) -> Option<NodeGroup> {
-        if id == node_groups::FALLBACK_EXIT_ID {
-            let mut fallback = NodeGroup::new(node_groups::FALLBACK_EXIT_NAME.to_string());
-            fallback.id = node_groups::FALLBACK_EXIT_ID.to_string();
-            return Some(fallback);
-        }
-        self.node_groups
-            .groups
-            .iter()
-            .find(|group| group.id == id)
-            .cloned()
-    }
-
     /// Reads the policy groups from the database.
     ///
     /// The built-in group 漏网之鱼 is not stored; it is added when the list is
@@ -3956,6 +4056,107 @@ impl App {
     ///
     /// The group is the first one ✓ and holds the exit groups ✓. It is only
     /// filled when it does not exist yet ✓, so what the user changed stays ✓.
+    /// Remembers which node of the tree of the policy groups is picked.
+    pub fn set_policy_tree_selection(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
+        if self.policy_groups.tree_selected == selection {
+            return;
+        }
+        self.policy_groups.tree_selected = selection;
+        cx.notify();
+    }
+
+    /// Remembers which node of the tree of the exit groups is picked.
+    pub fn set_exit_tree_selection(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
+        if self.node_groups.tree_selected == selection {
+            return;
+        }
+        self.node_groups.tree_selected = selection;
+        cx.notify();
+    }
+
+    /// Puts a member of a policy group where another one is.
+    ///
+    /// The members are listed in the order the user arranged them, so the group
+    /// is written again and the runtime configuration follows the change. The
+    /// built-in group 漏网之鱼 is kept apart from the list, so it is written
+    /// through its own place.
+    pub fn move_policy_member(
+        &mut self,
+        group_id: &str,
+        moved: PolicyMember,
+        target: PolicyMember,
+        after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.subscription_store.clone() else {
+            self.policy_groups.error = Some("订阅数据库不可用".to_string());
+            cx.notify();
+            return;
+        };
+        if group_id == node_groups::FALLBACK_EXIT_ID {
+            let Some(mut group) = self.policy_groups.fallback.clone() else {
+                return;
+            };
+            if !policy_groups::move_member_to(&mut group.members, &moved, &target, after) {
+                return;
+            }
+            match policy_groups::store::save(&store, &group) {
+                Ok(()) => {
+                    self.policy_groups.fallback = Some(group);
+                    self.policy_groups.error = None;
+                    self.regenerate_runtime(cx);
+                }
+                Err(error) => self.policy_groups.error = Some(error),
+            }
+            cx.notify();
+            return;
+        }
+        let Some(index) = self
+            .policy_groups
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+        else {
+            return;
+        };
+        let mut group = self.policy_groups.groups[index].clone();
+        if !policy_groups::move_member_to(&mut group.members, &moved, &target, after) {
+            return;
+        }
+        match policy_groups::store::save(&store, &group) {
+            Ok(()) => {
+                self.policy_groups.groups[index] = group;
+                self.policy_groups.error = None;
+                self.regenerate_runtime(cx);
+            }
+            Err(error) => self.policy_groups.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// Says whether the policy view draws only the links that carry a
+    /// connection.
+    pub fn set_view_only_active(&mut self, only_active: bool, cx: &mut Context<Self>) {
+        if self.policy_groups.only_active() == only_active {
+            return;
+        }
+        self.policy_groups.view_only_active = Some(only_active);
+        cx.notify();
+    }
+
+    /// Ticks or unticks several exit groups at once.
+    pub fn set_exit_groups_ticked(&mut self, ids: &[String], ticked: bool, cx: &mut Context<Self>) {
+        for id in ids {
+            let there = self.node_groups.selected.iter().any(|picked| picked == id);
+            if ticked && !there {
+                self.node_groups.selected.push(id.clone());
+            } else if !ticked && there {
+                self.node_groups.selected.retain(|picked| picked != id);
+            }
+        }
+        cx.notify();
+    }
+
     /// Ticks an exit group for the batch action, or unticks it ✓.
     pub fn toggle_exit_group_selection(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(place) = self
@@ -4472,6 +4673,16 @@ impl App {
         on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
         cx: &mut Context<Self>,
     ) {
+        let mut group = group;
+        // A member that points at the group itself is ignored ✓: the core
+        // refuses a group that reaches itself ✓.
+        group.members = policy_groups::without_itself(&group);
+        // The built-in group 漏网之鱼 is kept apart from the list, so it is
+        // saved through its own place.
+        if group.id == node_groups::FALLBACK_EXIT_ID {
+            self.save_fallback_group(group, on_result, cx);
+            return;
+        }
         if let Err(reason) = policy_groups::validate(&group) {
             self.policy_groups.error = Some(reason.clone());
             on_result(cx, RuntimeCheck::Refused(reason));
@@ -4482,7 +4693,6 @@ impl App {
             return;
         }
         let mut groups = self.policy_groups.groups.clone();
-        let mut group = group;
         // Every policy group holds the built-in group first ✓.
         if !policy_groups::is_default_group(&group) {
             group.members = policy_groups::with_default_member(group.members);
@@ -4578,15 +4788,6 @@ impl App {
     }
 
     /// Shows or hides the members of a policy group.
-    pub fn toggle_policy_group(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.policy_groups.expanded.iter().any(|item| item == id) {
-            self.policy_groups.expanded.retain(|item| item != id);
-        } else {
-            self.policy_groups.expanded.push(id.to_string());
-        }
-        cx.notify();
-    }
-
     /// Moves a policy group to another place in the order.
     pub fn move_policy_group(&mut self, id: &str, target: usize, cx: &mut Context<Self>) {
         let Some(store) = &self.subscription_store else {
@@ -5517,6 +5718,63 @@ fn node_ids_the_core_knows(store: &SubscriptionStore) -> Option<Vec<String>> {
         .collect();
     let records = store.list_nodes(&ids).ok()?;
     Some(records.into_iter().map(|record| record.id).collect())
+}
+
+/// Everything the policy page reads from the machine, in one piece.
+struct PolicyPageData {
+    /// The exit groups, or why they could not be read.
+    node_groups: Result<Vec<NodeGroup>, String>,
+    /// The nodes of every exit group, by the id of the group.
+    members: HashMap<String, Vec<String>>,
+    /// The policy groups, or why they could not be read.
+    policy_groups: Result<Vec<PolicyGroup>, String>,
+    /// The routing rules, or why they could not be read.
+    rules: Result<Vec<RoutingRule>, String>,
+    /// The saved configurations, the one that comes with the program first.
+    presets: Vec<policy_presets::store::Preset>,
+    /// What went wrong while the groups were brought up to date.
+    errors: Vec<String>,
+}
+
+/// Reads what the policy page shows.
+///
+/// This is the slow part of opening the page: the database is read, the nodes
+/// of every exit group are matched and written back, and the saved
+/// configurations are parsed. It runs on a thread of its own, never while a
+/// page is drawn.
+fn read_policy_page(
+    store: &SubscriptionStore,
+    nodes: &[subscription_manager::nodes::NodeEntry],
+    geo: policy_presets::GeoSettings,
+    presets_dir: Option<&std::path::Path>,
+) -> PolicyPageData {
+    let mut errors = Vec::new();
+    let node_groups = node_groups::store::load(store);
+    let mut members = HashMap::new();
+    if let Ok(groups) = &node_groups {
+        if let Err(error) = node_groups::store::sync_members(store, groups, nodes) {
+            errors.push(error);
+        }
+        for group in groups {
+            let names: Vec<String> = node_groups::matching_nodes(group, nodes)
+                .into_iter()
+                .map(|node| node.runtime_name.clone())
+                .collect();
+            members.insert(group.id.clone(), names);
+        }
+    }
+    let mut presets = presets_dir.map_or_else(Vec::new, policy_presets::store::list);
+    if let Ok(built_in) = policy_presets::store::Preset::built_in(geo) {
+        presets.insert(0, built_in);
+    }
+    PolicyPageData {
+        node_groups,
+        members,
+        policy_groups: policy_groups::store::load(store),
+        rules: routing_rules::store::load(store),
+        presets,
+        errors,
+    }
 }
 
 fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {

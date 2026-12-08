@@ -78,6 +78,19 @@ impl Page {
             Self::About => "关于",
         }
     }
+
+    /// Whether the page shows the connections of the core.
+    ///
+    /// The connections arrive a few times a second; a page that does not show
+    /// them is not redrawn for them.
+    pub const fn shows_connections(self) -> bool {
+        matches!(self, Self::Connections | Self::PolicyGroups)
+    }
+
+    /// Whether the page shows the log of the core.
+    pub const fn shows_logs(self) -> bool {
+        matches!(self, Self::Logs)
+    }
 }
 
 /// The workspace dispatches to the selected page module. Keep page-specific UI
@@ -123,6 +136,24 @@ mod page_tests {
             assert_eq!(page.id(), id);
             assert_eq!(page.title(), title);
         }
+    }
+
+    #[test]
+    fn only_the_pages_that_show_the_connections_are_redrawn_for_them() {
+        assert!(Page::Connections.shows_connections());
+        // The policy view counts the connections of every link.
+        assert!(Page::PolicyGroups.shows_connections());
+        assert!(!Page::Nodes.shows_connections());
+        assert!(!Page::Dashboard.shows_connections());
+        assert!(!Page::Logs.shows_connections());
+    }
+
+    #[test]
+    fn only_the_log_page_is_redrawn_for_the_log() {
+        assert!(Page::Logs.shows_logs());
+        assert!(!Page::Nodes.shows_logs());
+        assert!(!Page::Connections.shows_logs());
+        assert!(!Page::Dashboard.shows_logs());
     }
 }
 

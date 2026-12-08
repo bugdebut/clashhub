@@ -119,8 +119,10 @@ fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -
     // The table is not refreshed: the columns do not change, and refreshing
     // them would throw the widths the user dragged out away.
     table_state.update(cx, |table, cx| {
-        table.delegate_mut().set_connections(&state.connections);
-        cx.notify();
+        // The table is only redrawn when something in it changed.
+        if table.delegate_mut().set_connections(&state.connections) {
+            cx.notify();
+        }
     });
 
     div()
@@ -184,12 +186,16 @@ impl ConnectionsDelegate {
     /// Puts the given connections in place of the old ones.
     ///
     /// The order of the core is kept: the newest connection is first.
-    pub fn set_connections(&mut self, connections: &[Connection]) {
+    ///
+    /// Returns whether anything changed, so the table is only redrawn when it
+    /// has to be.
+    pub fn set_connections(&mut self, connections: &[Connection]) -> bool {
         if self.rows == connections {
-            return;
+            return false;
         }
         self.rows = connections.to_vec();
         self.rebuild_rows();
+        true
     }
 
     /// The text of a cell.
@@ -527,5 +533,14 @@ mod tests {
         assert_eq!(super::format_bytes(512), "512 B");
         assert_eq!(super::format_bytes(2048), "2.0 KB");
         assert_eq!(super::format_bytes(5 * 1024 * 1024), "5.0 MB");
+    }
+    #[test]
+    fn the_table_is_told_to_redraw_only_when_the_connections_changed() {
+        let mut delegate = ConnectionsDelegate::new();
+        let rows = vec![connection("2026-11-10T09:00:00Z", "10.0.0.1", 10)];
+        assert!(delegate.set_connections(&rows), "the rows are new");
+        assert!(!delegate.set_connections(&rows), "nothing changed");
+        let other = vec![connection("2026-11-10T09:00:01Z", "10.0.0.2", 20)];
+        assert!(delegate.set_connections(&other), "the rows changed");
     }
 }

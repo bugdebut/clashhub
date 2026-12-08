@@ -4,7 +4,7 @@
 //! tried from the top down, so the order the user arranges them in is the
 //! order they are tried in. See <https://wiki.metacubex.one/config/rules/>.
 
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -13,14 +13,13 @@ use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitl
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::list::ListState;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::searchable_list::{
     SearchableListDelegate as _, SearchableListItem, SearchableVec,
 };
 use gpui_kit::component::select::{Select, SelectEvent, SelectGroup, SelectState};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::{
     FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
 };
@@ -31,13 +30,19 @@ use crate::features::node_groups::{FALLBACK_EXIT_ID, FALLBACK_EXIT_NAME};
 use crate::features::routing_rules::{
     self, RoutingRule, RuleGroup, RuleKind, RuleSet, RuleSetBehavior, RuleSetFormat, RuleSetKind,
 };
+use crate::pages::components::data_table::{
+    cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
+};
 use crate::pages::components::node_card::soft_tag;
 use crate::pages::policy_groups::rule_set_names;
+use crate::pages::policy_groups::tree_table::{place_of, DragOver};
 use crate::pages::settings::app_entity;
 
-/// The drag payload of a rule card.
+/// The drag payload of a rule row.
 struct RuleDrag {
     id: String,
+    /// The text shown while the row is dragged.
+    text: String,
 }
 
 /// The card that follows the pointer while a rule is dragged.
@@ -112,9 +117,9 @@ fn page_header(cx: &mut Context<App>) -> Div {
         )
 }
 
-/// The list of rules, or the empty state.
+/// The table of the rules, or the empty state.
 fn rule_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    let rules = app.routing_rules.rules.clone();
+    let rules = &app.routing_rules.rules;
     if rules.is_empty() {
         return div()
             .flex_1()
@@ -131,216 +136,445 @@ fn rule_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElemen
             )
             .into_any_element();
     }
+    let count = rules.len();
+    let rows: Vec<RuleRow> = rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| RuleRow::new(app, rule, index + 1 < count))
+        .collect();
+    let table = window.use_keyed_state("routing-rule-table", cx, |window, cx| {
+        TableState::new(RuleDelegate::new(), window, cx)
+            // The order of the rules is their priority, so the columns do not
+            // sort them.
+            .sortable(false)
+            .row_selectable(true)
+            .col_selectable(false)
+    });
+    table.update(cx, |table, cx| {
+        if table.delegate_mut().set_rows(&rows, rules) {
+            cx.notify();
+        }
+    });
+    let controls = window.use_keyed_state("routing-rule-table-controls", cx, |window, cx| {
+        TableControls::new(window, cx, table.clone(), "routing-rule-table", &[])
+    });
     div()
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .children(
-            rules
-                .iter()
-                .enumerate()
-                .map(|(index, rule)| rule_card(app, rule, index, window, cx)),
-        )
-        .into_any_element()
-}
-
-/// One rule: what it matches and where the traffic goes.
-fn rule_card(
-    app: &App,
-    rule: &RoutingRule,
-    index: usize,
-    _window: &mut Window,
-    cx: &mut Context<App>,
-) -> AnyElement {
-    // How many rules there are ✓, so the card knows how far it can go ✓.
-    let count = app.routing_rules.rules.len();
-    let edit_rule = rule.clone();
-    let delete_id = rule.id.clone();
-    let toggle_id = rule.id.clone();
-    let drag_id = rule.id.clone();
-    let drag_text = rule_text(app, rule);
-    let enabled = rule.enabled;
-
-    // The line that shows where the dragged card goes ✓.
-    let insertion = super::insertion_line(
-        index,
-        app.routing_rules.drag_target,
-        app.routing_rules.drag_index,
-    );
-    div()
-        .id(SharedString::from(format!("routing-rule-card-{}", rule.id)))
         .flex()
         .flex_col()
         .gap_2()
-        .p_4()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .when_some(insertion, |this, insertion| {
-            this.child(super::insertion_bar(insertion, cx))
-        })
-        .bg(cx.theme().background)
-        .opacity(if enabled { 1.0 } else { 0.55 })
-        .on_drag(
-            RuleDrag {
-                id: drag_id.clone(),
-            },
-            move |_drag, _offset, _window, cx| {
-                cx.new(|_| RuleDragPreview {
-                    text: drag_text.clone(),
-                })
-            },
-        )
-        .on_drag_move(move |event: &DragMoveEvent<RuleDrag>, window, cx| {
-            let position = event.event.position;
-            let bounds = event.bounds;
-            // Only the card under the pointer says where the drop goes ✓:
-            // the kernel tells every card about the move ✓. The gap around
-            // the card belongs to it ✓, so the pointer can be in the gap ✓.
-            let top = bounds.origin.y - px(super::CARD_GAP);
-            let bottom = bounds.origin.y + bounds.size.height + px(super::CARD_GAP);
-            if position.y < top || position.y >= bottom {
-                return;
-            }
-            let Some(drag) = event.dragged_item().downcast_ref::<RuleDrag>() else {
-                return;
-            };
-            if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, _| {
-                    let Some(dragged) = app
-                        .routing_rules
-                        .rules
-                        .iter()
-                        .position(|rule| rule.id == drag.id)
-                    else {
-                        return;
-                    };
-                    // The dragged card itself ✓: dropping it where it is
-                    // changes nothing ✓.
-                    if drag.id == drag_id {
-                        app.routing_rules.drag_target = Some(dragged);
-                        app.routing_rules.drag_index = Some(dragged);
-                        return;
-                    }
-                    // The pointer in the upper half of the card means the
-                    // dragged card goes before it ✓, in the lower half after
-                    // it ✓.
-                    let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
-                    let target = super::drop_index(index, dragged, before, count);
-                    app.routing_rules.drag_target = Some(target);
-                    app.routing_rules.drag_index = Some(dragged);
-                });
-            }
-        })
-        .on_drop(move |drag: &RuleDrag, window, cx| {
-            let target =
-                app_entity(window, &*cx).and_then(|app| app.read(cx).routing_rules.drag_target);
-            if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, cx| {
-                    if let Some(target) = target {
-                        app.move_routing_rule(&drag.id, target, cx);
-                    }
-                    app.routing_rules.drag_target = None;
-                    app.routing_rules.drag_index = None;
-                });
-            }
-        })
-        .context_menu(move |menu, _, _| {
-            menu.item(PopupMenuItem::new("编辑规则").on_click({
-                let edit_rule = edit_rule.clone();
-                move |_, window, cx| {
-                    open_rule_dialog(window, cx, Some(edit_rule.clone()));
-                }
-            }))
-            .item(
-                PopupMenuItem::new(if enabled {
-                    "停用规则"
-                } else {
-                    "启用规则"
-                })
-                .on_click({
-                    let toggle_id = toggle_id.clone();
-                    let enabled = !enabled;
-                    move |_, window, cx| {
-                        if let Some(app) = app_entity(window, &*cx) {
-                            app.update(cx, |app, cx| {
-                                app.set_routing_rule_enabled(&toggle_id, enabled, cx);
-                            });
-                        }
-                    }
-                }),
-            )
-            .item(PopupMenuItem::separator())
-            .item(PopupMenuItem::new("删除规则").on_click({
-                let delete_id = delete_id.clone();
-                move |_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| app.delete_routing_rule(&delete_id, cx));
-                    }
-                }
-            }))
-        })
+        .p_3()
+        .child(div().flex().items_center().justify_end().child(controls))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .child(Tag::secondary().child(rule.kind.config_name()))
-                .child(div().text_sm().font_semibold().truncate().child(
-                    if rule.kind.needs_value() {
-                        rule.value.clone()
-                    } else {
-                        "匹配所有请求".to_string()
-                    },
-                ))
+                .flex_1()
+                .min_h_0()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("→"),
-                )
-                .child(div().text_sm().truncate().child(target_name(app, rule)))
-                .child(if enabled {
-                    soft_tag(cx.theme().success).child("已启用")
-                } else {
-                    soft_tag(cx.theme().muted_foreground).child("已停用")
-                }),
-        )
-        .when(
-            rule.is_catch_all() && index + 1 < app.routing_rules.rules.len(),
-            |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().warning)
-                        .child("这条规则匹配所有请求，后面的规则不会生效。"),
-                )
-            },
+                    DataTable::new(&table)
+                        .stripe(true)
+                        .bordered(true)
+                        .with_size(Size::Small)
+                        .accessibility_label("路由规则"),
+                ),
         )
         .into_any_element()
 }
 
-/// The rule as one line of text, for the drag preview.
-fn rule_text(app: &App, rule: &RoutingRule) -> String {
-    let content = if rule.kind.needs_value() {
-        rule.value.clone()
-    } else {
-        String::new()
-    };
-    if content.is_empty() {
-        format!("{} → {}", rule.kind.config_name(), target_name(app, rule))
-    } else {
-        format!(
-            "{} {} → {}",
-            rule.kind.config_name(),
-            content,
-            target_name(app, rule)
+/// One rule, as a row of the table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RuleRow {
+    id: String,
+    /// The kind the core knows the rule by (`DOMAIN-SUFFIX`).
+    kind: String,
+    /// What the rule matches.
+    content: String,
+    /// The name of the group the matched traffic goes to.
+    target: String,
+    enabled: bool,
+    /// Whether the rule matches every request and is not the last one.
+    shadowed: bool,
+}
+
+impl RuleRow {
+    fn new(app: &App, rule: &RoutingRule, not_last: bool) -> Self {
+        Self {
+            id: rule.id.clone(),
+            kind: rule.kind.config_name().to_string(),
+            content: if rule.kind.needs_value() {
+                rule.value.clone()
+            } else {
+                "匹配所有请求".to_string()
+            },
+            target: target_name(app, rule),
+            enabled: rule.enabled,
+            shadowed: rule.is_catch_all() && not_last,
+        }
+    }
+}
+
+/// The columns of the table of the rules: the key, the name and the width.
+const RULE_COLUMNS: [(&str, &str, f32); 4] = [
+    ("kind", "类型", 150.),
+    ("content", "内容", 360.),
+    ("target", "目标", 200.),
+    ("state", "状态", 100.),
+];
+
+/// The delegate of the table of the rules.
+struct RuleDelegate {
+    /// All the rows the table has.
+    rows: Vec<RuleRow>,
+    /// The rules themselves, in the order of the rows, for the menu of a row.
+    rules: Vec<RoutingRule>,
+    /// The rows that are shown; they are indexes into `rows`.
+    visible: Vec<usize>,
+    /// The columns, their order and widths, and the filter.
+    shell: TableShell,
+    /// The row a dragged row is over right now, and where in it the pointer is.
+    drag_over: Option<DragOver>,
+}
+
+impl RuleDelegate {
+    /// A delegate over no rules.
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            rules: Vec::new(),
+            visible: Vec::new(),
+            drag_over: None,
+            shell: TableShell::new(
+                RULE_COLUMNS
+                    .iter()
+                    .map(|(key, name, width)| TableColumn::new(key, name, *width))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Puts the given rows in place of the old ones.
+    ///
+    /// Answers whether anything changed, so the table is only drawn again when
+    /// it has to be.
+    fn set_rows(&mut self, rows: &[RuleRow], rules: &[RoutingRule]) -> bool {
+        if self.rows == rows && self.rules == rules {
+            return false;
+        }
+        self.rows = rows.to_vec();
+        self.rules = rules.to_vec();
+        self.rebuild_rows();
+        true
+    }
+
+    /// The row that is shown at the given place.
+    fn row(&self, row_ix: usize) -> Option<&RuleRow> {
+        self.visible.get(row_ix).map(|&row| &self.rows[row])
+    }
+
+    /// Whether a row is kept by the filter.
+    fn keeps(&self, row: &RuleRow) -> bool {
+        self.shell.matches(&row.kind)
+            || self.shell.matches(&row.content)
+            || self.shell.matches(&row.target)
+    }
+
+    /// What dragging the row carries, when the row can be dragged.
+    ///
+    /// A row cannot be dragged while the rows are filtered: the places of the
+    /// rows on the screen are not the places of the rules then.
+    fn drag_of(&self, row_ix: usize) -> Option<RuleDrag> {
+        if !self.shell.keyword().is_empty() {
+            return None;
+        }
+        let row = self.row(row_ix)?;
+        Some(RuleDrag {
+            id: row.id.clone(),
+            text: row.content.clone(),
+        })
+    }
+
+    /// The cell as the handle of a row that can be dragged: pressing it and
+    /// moving starts the drag, and a rule dropped on it takes its place.
+    fn draggable(
+        &self,
+        id: &str,
+        row_ix: usize,
+        cell: AnyElement,
+        cx: &mut Context<TableState<Self>>,
+    ) -> AnyElement {
+        let Some(drag) = self.drag_of(row_ix) else {
+            return cell;
+        };
+        let target_id = drag.id.clone();
+        let text = drag.text.clone();
+        let table = cx.entity();
+        div()
+            .id(SharedString::from(id.to_string()))
+            .w_full()
+            .h_full()
+            .on_drag(drag, move |_drag, _offset, _window, cx| {
+                cx.new(|_| RuleDragPreview { text: text.clone() })
+            })
+            .on_drop(move |drag: &RuleDrag, window, cx| {
+                // Where in the row the pointer was when it was let go: the
+                // lower half puts the rule after the one it is on.
+                let after = table
+                    .read(cx)
+                    .delegate()
+                    .drag_over
+                    .is_some_and(|over| over.after);
+                table.update(cx, |table, cx| {
+                    table.delegate_mut().drag_over = None;
+                    cx.notify();
+                });
+                let Some(app) = app_entity(window, cx) else {
+                    return;
+                };
+                let moved = drag.id.clone();
+                let target = target_id.clone();
+                app.update(cx, |app, cx| {
+                    let place = {
+                        let rules = &app.routing_rules.rules;
+                        match (
+                            rules.iter().position(|rule| rule.id == moved),
+                            rules.iter().position(|rule| rule.id == target),
+                        ) {
+                            (Some(from), Some(to)) => Some(place_of(from, to, after)),
+                            _ => None,
+                        }
+                    };
+                    if let Some(place) = place {
+                        app.move_routing_rule(&moved, place, cx);
+                    }
+                });
+            })
+            .child(cell)
+            .into_any_element()
+    }
+}
+
+impl ShellDelegate for RuleDelegate {
+    fn shell(&self) -> &TableShell {
+        &self.shell
+    }
+
+    fn shell_mut(&mut self) -> &mut TableShell {
+        &mut self.shell
+    }
+
+    fn rebuild_rows(&mut self) {
+        self.visible = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.keeps(row))
+            .map(|(ix, _)| ix)
+            .collect();
+    }
+}
+
+impl TableDelegate for RuleDelegate {
+    fn columns_count(&self, _: &gpui_kit::App) -> usize {
+        self.shell.columns_count()
+    }
+
+    fn rows_count(&self, _: &gpui_kit::App) -> usize {
+        self.visible.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &gpui_kit::App) -> Column {
+        self.shell.column(col_ix)
+    }
+
+    /// The row: the line that shows where a dragged row goes sits where the
+    /// pointer is, so it follows it across the row.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let table = cx.entity();
+        let mut row = div().id(("routing-rule-row", row_ix)).relative();
+        if let Some(over) = self.drag_over.filter(|over| over.row == row_ix) {
+            row = row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(over.y))
+                    .h(px(2.))
+                    .bg(cx.theme().primary),
+            );
+        }
+        row.on_drag_move(move |event: &DragMoveEvent<RuleDrag>, _window, cx| {
+            // Every row is asked on every move of the pointer: only the one
+            // under the pointer answers, and a row the pointer left takes its
+            // line away.
+            let inside = DragOver::inside(event);
+            let over = DragOver::at(row_ix, event);
+            table.update(cx, |table, cx| {
+                // The rows under the last one only fill the table: nothing
+                // can be dropped there.
+                if row_ix >= table.delegate().visible.len() {
+                    return;
+                }
+                let current = table.delegate().drag_over;
+                if inside {
+                    if current != Some(over) {
+                        table.delegate_mut().drag_over = Some(over);
+                        cx.notify();
+                    }
+                } else if current.map(|over| over.row) == Some(row_ix) {
+                    table.delegate_mut().drag_over = None;
+                    cx.notify();
+                }
+            });
+        })
+    }
+
+    /// The menu of a row.
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let Some(&row) = self.visible.get(row_ix) else {
+            return menu;
+        };
+        let Some(rule) = self.rules.get(row).cloned() else {
+            return menu;
+        };
+        let enabled = rule.enabled;
+        let id = rule.id.clone();
+        menu.item(
+            PopupMenuItem::new("编辑规则").on_click(move |_, window, cx| {
+                open_rule_dialog(window, cx, Some(rule.clone()));
+            }),
         )
+        .item(
+            PopupMenuItem::new(if enabled {
+                "停用规则"
+            } else {
+                "启用规则"
+            })
+            .on_click({
+                let id = id.clone();
+                move |_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| {
+                            app.set_routing_rule_enabled(&id, !enabled, cx)
+                        });
+                    }
+                }
+            }),
+        )
+        .item(PopupMenuItem::separator())
+        .item(
+            PopupMenuItem::new("删除规则").on_click(move |_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.delete_routing_rule(&id, cx));
+                }
+            }),
+        )
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let key = self.shell.key_at(col_ix);
+        let id = format!("routing-rule-cell-{row_ix}-{col_ix}");
+        let cell: AnyElement = match (key, self.row(row_ix)) {
+            ("kind", Some(row)) => cell_text(id.clone(), row.kind.clone(), None),
+            ("content", Some(row)) => {
+                let mut content = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_sm().truncate().child(row.content.clone()));
+                if row.shadowed {
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child("这条规则匹配所有请求，后面的规则不会生效。"),
+                    );
+                }
+                content.into_any_element()
+            }
+            ("target", Some(row)) => cell_text(id.clone(), row.target.clone(), None),
+            ("state", Some(row)) => {
+                if row.enabled {
+                    soft_tag(cx.theme().success)
+                        .child("已启用")
+                        .into_any_element()
+                } else {
+                    soft_tag(cx.theme().muted_foreground)
+                        .child("已停用")
+                        .into_any_element()
+                }
+            }
+            _ => div().into_any_element(),
+        };
+        self.draggable(
+            &format!("routing-rule-drag-{row_ix}-{col_ix}"),
+            row_ix,
+            cell,
+            cx,
+        )
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &gpui_kit::App) -> Option<SharedString> {
+        let row = self.row(row_ix)?;
+        let text = self.text_of(row, col_ix);
+        (!text.is_empty()).then(|| text.into())
+    }
+
+    /// The width the column needs to show its content whole.
+    fn fit_column(
+        &mut self,
+        col_ix: usize,
+        window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> Option<Pixels> {
+        let mut widest = 0.0f32;
+        for row_ix in 0..self.visible.len() {
+            let Some(row) = self.row(row_ix) else {
+                continue;
+            };
+            let text = self.text_of(row, col_ix);
+            widest = widest.max(measure_text_width(&text.into(), px(14.), window));
+        }
+        let header = self.shell.name_at(col_ix);
+        widest = widest.max(measure_text_width(&header.into(), px(14.), window));
+        Some(px(widest))
+    }
+}
+
+impl RuleDelegate {
+    /// The text of a cell.
+    fn text_of(&self, row: &RuleRow, col_ix: usize) -> String {
+        match self.shell.key_at(col_ix) {
+            "kind" => row.kind.clone(),
+            "content" => row.content.clone(),
+            "target" => row.target.clone(),
+            "state" => if row.enabled {
+                "已启用"
+            } else {
+                "已停用"
+            }
+            .to_string(),
+            _ => String::new(),
+        }
     }
 }
 
@@ -1020,4 +1254,61 @@ fn target_picker(state: &Entity<RuleEditorState>, cx: &mut gpui_kit::App) -> imp
                 menu
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    // The parent's glob import brings in `gpui_kit::*`, whose `test` module
+    // shadows the built-in `#[test]` attribute, so the imports are explicit.
+    use super::{RuleDelegate, RuleRow};
+    use crate::pages::components::data_table::ShellDelegate as _;
+
+    fn row(id: &str, kind: &str, content: &str, target: &str) -> RuleRow {
+        RuleRow {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            content: content.to_string(),
+            target: target.to_string(),
+            enabled: true,
+            shadowed: false,
+        }
+    }
+
+    fn delegate() -> RuleDelegate {
+        let mut delegate = RuleDelegate::new();
+        let rows = vec![
+            row("r1", "DOMAIN-SUFFIX", "google.com", "媒体"),
+            row("r2", "GEOIP", "CN", "国内网站"),
+        ];
+        delegate.set_rows(&rows, &[]);
+        delegate
+    }
+
+    #[test]
+    fn the_table_has_a_column_for_every_thing_a_rule_shows() {
+        let delegate = RuleDelegate::new();
+        assert_eq!(delegate.shell().columns_count(), 4);
+        assert_eq!(delegate.shell().key_at(0), "kind");
+        assert_eq!(delegate.shell().name_at(1), "内容");
+        assert_eq!(delegate.shell().name_at(2), "目标");
+        assert_eq!(delegate.shell().name_at(3), "状态");
+    }
+
+    #[test]
+    fn a_keyword_keeps_the_rows_that_hold_it() {
+        let mut delegate = delegate();
+        assert_eq!(delegate.visible.len(), 2);
+        delegate.shell_mut().set_keyword("google");
+        delegate.rebuild_rows();
+        assert_eq!(delegate.visible.len(), 1);
+    }
+
+    #[test]
+    fn a_row_can_be_dragged_unless_the_rows_are_filtered() {
+        let mut delegate = delegate();
+        assert!(delegate.drag_of(0).is_some());
+        delegate.shell_mut().set_keyword("CN");
+        delegate.rebuild_rows();
+        assert!(delegate.drag_of(0).is_none());
+    }
 }

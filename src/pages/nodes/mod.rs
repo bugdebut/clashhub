@@ -281,7 +281,7 @@ fn node_content(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyEle
             this.child(warning_banner(
                 "node-core-down",
                 "内核未启动，下面显示的是上次测速的结果。".to_string(),
-                start_core_button(cx),
+                start_core_button(app, cx),
                 cx,
             ))
         })
@@ -305,13 +305,15 @@ fn node_table(
     // The table is not refreshed: the columns do not change, and refreshing
     // them would throw the widths the user dragged out away.
     table_state.update(cx, |table, cx| {
-        table.delegate_mut().set_rows(
+        // The table is only redrawn when something in it changed.
+        if table.delegate_mut().set_rows(
             &nodes,
             &app.subscriptions.latency,
             &app.subscriptions.node_caps,
             app.subscriptions.latency_target.as_deref(),
-        );
-        cx.notify();
+        ) {
+            cx.notify();
+        }
     });
     let controls = window.use_keyed_state(
         SharedString::from("node-table-controls"),
@@ -416,11 +418,16 @@ fn warning_banner(
 /// Shown instead of any node list when the core is stopped. It offers the same
 /// start action as the core page.
 /// The button that starts the core, shown while it is not running.
-fn start_core_button(_cx: &mut Context<App>) -> AnyElement {
+fn start_core_button(app: &App, _cx: &mut Context<App>) -> AnyElement {
+    // The button says so while the core is being started, the way the buttons
+    // of the core page do.
+    let busy = app.core_run.is_busy();
     Button::new("node-start-core")
         .primary()
         .small()
         .label("启动内核")
+        .loading(busy)
+        .disabled(busy)
         .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(app) = crate::pages::settings::app_entity(window, cx) {
                 app.update(cx, |app, cx| app.start_core(cx));

@@ -261,8 +261,10 @@ fn log_table(
     // the newest ones. The table is not refreshed: the columns do not change,
     // and refreshing them would throw the widths the user dragged out away.
     table_state.update(cx, |table, cx| {
-        table.delegate_mut().set_rows(&rows);
-        cx.notify();
+        // The table is only redrawn when something in it changed.
+        if table.delegate_mut().set_rows(&rows) {
+            cx.notify();
+        }
     });
 
     div()
@@ -339,12 +341,16 @@ impl LogDelegate {
     }
 
     /// Puts the given lines in place of the old ones.
-    pub fn set_rows(&mut self, rows: &[LogRow]) {
+    ///
+    /// Returns whether anything changed, so the table is only redrawn when it
+    /// has to be.
+    pub fn set_rows(&mut self, rows: &[LogRow]) -> bool {
         if self.rows == rows {
-            return;
+            return false;
         }
         self.rows = rows.to_vec();
         self.rebuild_rows();
+        true
     }
 
     /// The text of a cell.
@@ -680,5 +686,14 @@ mod tests {
         delegate.shell_mut().set_keyword("b");
         delegate.rebuild_rows();
         assert_eq!(delegate.visible, vec![2]);
+    }
+    #[test]
+    fn the_table_is_told_to_redraw_only_when_the_lines_changed() {
+        let mut delegate = LogDelegate::new();
+        let rows = vec![row("2026-11-10 00:00:01", "INFO", "a")];
+        assert!(delegate.set_rows(&rows), "the rows are new");
+        assert!(!delegate.set_rows(&rows), "nothing changed");
+        let other = vec![row("2026-11-10 00:00:02", "WARN", "b")];
+        assert!(delegate.set_rows(&other), "the rows changed");
     }
 }

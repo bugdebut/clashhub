@@ -1,7 +1,7 @@
 //! The icons a group can be given.
 //!
-//! The icons come from three icon packs: the 离歌 pack, the 离歌 Emby pack
-//! and the Qure colour pack. Every pack is a JSON file that lists the icons
+//! The icons come from four icon packs: the 离歌 pack, the 离歌 Emby pack,
+//! the Qure colour pack and the circle flags. Every pack is a JSON file that lists the icons
 //! and where to fetch them. The files are shipped with the application, so the
 //! picker works without a network, and the picker can update them from the
 //! source.
@@ -10,11 +10,12 @@
 //! later file has under the same name is left out.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, DevicePixels, Global, RenderImage, Size, SvgSize};
 use serde::{Deserialize, Serialize};
 
 /// The icon set of the 离歌 icon pack.
@@ -27,7 +28,7 @@ pub const LIGE_EMBY_ICON_URL: &str =
 
 /// The icon set of the Qure colour icon pack.
 pub const QURE_ICON_URL: &str =
-    "https://github.com/Koolson/Qure/raw/refs/heads/master/Other/QureColor-All.json";
+    "https://raw.githubusercontent.com/Koolson/Qure/refs/heads/master/Other/QureColor-All.json";
 
 /// The folder the icons of the pack live in.
 ///
@@ -44,8 +45,15 @@ const QURE_PACK_PATH: &str = "https://raw.githubusercontent.com/Koolson/Qure/mas
 /// The group the icons of the Qure pack are shown in.
 const QURE_FOLDER: &str = "qure-color";
 
+/// The folder the icons of the circle-flags pack live in.
+const CIRCLE_FLAGS_PACK_PATH: &str =
+    "https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/";
+
+/// The group the icons of the circle-flags pack are shown in.
+const CIRCLE_FLAGS_FOLDER: &str = "circle-flags";
+
 /// The icon files that come with the application, in the order they are read.
-const BUNDLED: [(&str, &str); 3] = [
+const BUNDLED: [(&str, &str); 4] = [
     (
         "离歌图标包",
         include_str!("../../config/icons/ligeicon.json"),
@@ -57,6 +65,10 @@ const BUNDLED: [(&str, &str); 3] = [
     (
         "Qure 彩色图标包",
         include_str!("../../config/icons/QureColor-All.json"),
+    ),
+    (
+        "圆形国旗",
+        include_str!("../../config/icons/circle-flags.json"),
     ),
 ];
 
@@ -88,6 +100,11 @@ impl Icon {
     /// the icon is (a country, an airport, a program …). The icons that are
     /// directly in the folder of the pack have no folder of their own.
     pub fn folder(&self) -> String {
+        if self.url.starts_with(CIRCLE_FLAGS_PACK_PATH) {
+            // The pack has one folder only, so its icons are told apart by the
+            // pack they come from.
+            return CIRCLE_FLAGS_FOLDER.to_string();
+        }
         if self.url.starts_with(QURE_PACK_PATH) {
             // The Qure pack has one folder only, so its icons are told apart
             // by the pack they come from.
@@ -131,6 +148,7 @@ pub fn group_name(folder: &str) -> String {
         "06jichang" => "机场".to_string(),
         "emby" => "Emby".to_string(),
         QURE_FOLDER => "Qure 彩色图标".to_string(),
+        CIRCLE_FLAGS_FOLDER => "圆形国旗".to_string(),
         other => other.to_string(),
     }
 }
@@ -263,10 +281,12 @@ fn parse_file(content: &str) -> Result<Vec<Icon>, String> {
 /// The Qure pack lists the names with the extension (`Proxy.png`), while the
 /// other packs do not, so the extension is taken off.
 fn icon_name(name: &str) -> String {
-    match name.strip_suffix(".png") {
-        Some(stripped) => stripped.to_string(),
-        None => name.to_string(),
+    for extension in [".png", ".svg"] {
+        if let Some(stripped) = name.strip_suffix(extension) {
+            return stripped.to_string();
+        }
     }
+    name.to_string()
 }
 
 /// Reads the icon files as one set.
@@ -389,6 +409,44 @@ pub fn download_picture(url: &str) -> Result<PathBuf, String> {
     crate::features::web_image::download(PICTURE_DIR, url)
 }
 
+/// The SVG icons that were drawn, by the address and the size they were
+/// drawn at.
+#[derive(Default)]
+struct DrawnSvgs {
+    drawn: HashMap<String, Option<Arc<RenderImage>>>,
+}
+
+impl Global for DrawnSvgs {}
+
+/// The picture of an SVG icon that is in the cache, drawn at the given size.
+///
+/// The picture is drawn twice the size it is shown in, so it is sharp on a
+/// screen with more pixels, and it is kept: the icon is not drawn again in
+/// every frame. A file that cannot be drawn has no picture.
+pub fn drawn_svg(url: &str, path: &Path, size: f32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = format!("{url}@{size}");
+    if let Some(image) = cx.default_global::<DrawnSvgs>().drawn.get(&key).cloned() {
+        return image;
+    }
+    let image = draw_svg(path, size, cx);
+    cx.default_global::<DrawnSvgs>()
+        .drawn
+        .insert(key, image.clone());
+    image
+}
+
+/// Draws the SVG file at `path`.
+fn draw_svg(path: &Path, size: f32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let bytes = std::fs::read(path).ok()?;
+    let renderer = cx.svg_renderer();
+    let parsed = renderer.parse_svg(&bytes).ok()?;
+    let size = Size {
+        width: DevicePixels::from((size * 2.) as i32),
+        height: DevicePixels::from(1),
+    };
+    renderer.render_parsed(&parsed, SvgSize::Size(size)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +540,41 @@ mod tests {
     fn a_broken_icon_file_is_refused() {
         assert!(parse_file("not json").is_err());
         assert!(parse_file("{\"icons\": []}").is_ok());
+    }
+
+    #[test]
+    fn the_circle_flags_are_in_a_set_of_their_own() {
+        let set = IconSet::bundled();
+        let flags: Vec<&Icon> = set
+            .icons
+            .iter()
+            .filter(|icon| icon.url.starts_with(CIRCLE_FLAGS_PACK_PATH))
+            .collect();
+        assert!(
+            flags.len() > 200,
+            "the pack has the flags of the world: {}",
+            flags.len()
+        );
+        // Every flag is an SVG, named by its two-letter code.
+        assert!(flags.iter().all(|icon| icon.url.ends_with(".svg")));
+        assert!(flags.iter().all(|icon| {
+            icon.name.len() == 2 && icon.name.chars().all(|letter| letter.is_ascii_lowercase())
+        }));
+        // The flags are in a group of their own.
+        assert!(flags
+            .iter()
+            .all(|icon| icon.folder() == CIRCLE_FLAGS_FOLDER));
+        assert_eq!(group_name(CIRCLE_FLAGS_FOLDER), "圆形国旗");
+        let groups = set.grouped("");
+        assert!(groups
+            .iter()
+            .any(|group| group.folder == CIRCLE_FLAGS_FOLDER && group.icons.len() == flags.len()));
+    }
+
+    #[test]
+    fn the_name_of_an_icon_loses_the_file_extension() {
+        assert_eq!(icon_name("ad.svg"), "ad");
+        assert_eq!(icon_name("Proxy.png"), "Proxy");
+        assert_eq!(icon_name("lige"), "lige");
     }
 }

@@ -35,11 +35,6 @@ pub const FALLBACK_EXIT_ID: &str = "builtin-fallback";
 /// The name of the built-in exit group that catches every node.
 pub const FALLBACK_EXIT_NAME: &str = "漏网之鱼";
 
-/// The icon of the built-in group: a fish, for the group that catches the
-/// traffic nothing else caught.
-pub const FALLBACK_EXIT_ICON: &str =
-    "https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/yu(1).png";
-
 /// The longest group name the page accepts.
 pub const MAX_NAME_LENGTH: usize = 64;
 
@@ -60,14 +55,6 @@ impl Combinator {
         match self {
             Self::All => "全部满足",
             Self::Any => "任一满足",
-        }
-    }
-
-    /// The short label used between two conditions.
-    pub const fn short(self) -> &'static str {
-        match self {
-            Self::All => "且",
-            Self::Any => "或",
         }
     }
 }
@@ -406,25 +393,6 @@ impl NodeGroup {
     }
 
     /// A one-line summary of the conditions, for the group card.
-    pub fn summary(&self) -> String {
-        if self.conditions.is_empty() {
-            return "没有条件".to_string();
-        }
-        let parts: Vec<String> = self
-            .conditions
-            .iter()
-            .map(|condition| {
-                format!(
-                    "{} {} {}",
-                    condition.field.label(),
-                    condition.operator.label(),
-                    condition.value.trim()
-                )
-            })
-            .collect();
-        parts.join(&format!(" {} ", self.combinator.short()))
-    }
-
     /// The row this group is stored as.
     pub fn to_row(&self) -> crate::features::subscription_manager::store::GroupRow {
         crate::features::subscription_manager::store::GroupRow {
@@ -679,19 +647,12 @@ pub struct NodeGroupsState {
     pub error: Option<String>,
     /// What the last action did ✓.
     pub notice: Option<String>,
-    /// The groups whose nodes are shown.
-    pub expanded: Vec<String>,
+    /// The node of the tree that is picked.
+    pub tree_selected: Option<String>,
     /// The group whose nodes are being tested, if any.
     pub testing: Option<String>,
     /// The node names of every group, by group id.
     pub members: HashMap<String, Vec<String>>,
-    /// Where the dragged group would be dropped.
-    pub drag_target: Option<usize>,
-    /// Which group is being dragged ✓.
-    ///
-    /// The line that shows where it goes ✓ is drawn between the cards ✓, so
-    /// the place of the dragged card matters ✓.
-    pub drag_index: Option<usize>,
     /// The groups that are ticked for the batch action ✓ (adding them to
     /// policy groups ✓).
     pub selected: Vec<String>,
@@ -907,18 +868,6 @@ mod tests {
             )],
         );
         assert!(validate(&group).unwrap_err().contains("值"));
-    }
-
-    #[test]
-    fn the_summary_reads_as_a_sentence() {
-        let group = group(
-            Combinator::All,
-            vec![
-                condition(ConditionField::Name, ConditionOperator::Contains, "香港"),
-                condition(ConditionField::Kind, ConditionOperator::OneOf, "vless"),
-            ],
-        );
-        assert_eq!(group.summary(), "节点名称 包含 香港 且 协议 属于其一 vless");
     }
 
     #[test]

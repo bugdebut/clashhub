@@ -6,8 +6,11 @@
 //! A group holds conditions that look at the node name, the protocol or the
 //! subscription, and the groups are chosen by the conditions.
 //!
-//! The built-in group 漏网之鱼 catches every node. It is not stored and always
-//! comes last.
+//! The tab shows a tree of the groups on the left and the nodes of the picked
+//! group on the right. The built-in group 漏网之鱼 catches every node; it is not
+//! stored and is edited from the 策略组 tab.
+
+use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
@@ -15,22 +18,18 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::form::{field, Form};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{
     SearchableListDelegate as _, SearchableListItem, SearchableVec,
 };
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _,
 };
-use gpui_kit::prelude::{
-    FluentBuilder as _, InteractiveElement as _, StatefulInteractiveElement as _,
-};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{App, RuntimeCheck};
@@ -39,25 +38,12 @@ use crate::features::node_groups::{
     LoadBalanceStrategy, NodeGroup,
 };
 use crate::features::policy_groups;
-use crate::pages::components::flip_card::FlipCard;
-use crate::pages::components::icon_picker::icon_field;
-use crate::pages::components::node_card::{card_columns, node_card, soft_tag, CardId, NodeState};
-use crate::pages::policy_groups::identity::{identity, picked_node, GroupIdentity};
-use crate::pages::policy_groups::preview::GroupDragPreview;
+use crate::pages::components::icon_picker::{group_icon_sized, icon_field};
+use crate::pages::policy_groups::tree_table::{self, Owner, RowOrder};
 use crate::pages::settings::app_entity;
 
-/// How many matched node names a group shows when it is expanded.
-/// How tall the members of an expanded card may be.
-const MEMBER_LIST_HEIGHT: f32 = 420.0;
-
-const SHOWN_NODES: usize = 40;
-
-/// The drag payload of an exit group card.
-struct GroupDrag {
-    id: String,
-}
-
-/// The 出口分组 tab: the groups and the button that starts a new one.
+/// The 出口分组 tab: the tree of the groups on the left and the nodes of the
+/// picked group on the right.
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     div()
         .size_full()
@@ -82,12 +68,22 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                 })
         }))
         .child(page_header(app, cx))
-        .child(group_list(app, window, cx))
+        .child(tree_and_table(app, window, cx))
 }
 
-/// The header with the button that starts a new group.
+/// The exit group the tree has picked, when one is picked.
+fn picked_group(app: &App) -> Option<String> {
+    app.node_groups
+        .tree_selected
+        .as_deref()
+        .and_then(|id| id.split('@').next().unwrap_or(id).strip_prefix("exit:"))
+        .map(str::to_string)
+}
+
+/// The header with the buttons of the tab.
 fn page_header(app: &App, cx: &mut Context<App>) -> Div {
     let selected = app.node_groups.selected.len();
+    let picked = picked_group(app);
     div()
         .flex()
         .items_center()
@@ -99,13 +95,31 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("按条件把节点分成出口分组：名称包含某段文字、协议、订阅。拖动卡片可以排序，右键点击可以编辑或删除。"),
+                .child("左边选一个出口分组，右边列出它的节点；选「全部分组」可以勾选几个分组，一起加进策略组。右键点树节点可以编辑、禁用、排序或删除。"),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(
+                    Button::new("exit-group-speed")
+                        .small()
+                        .label("测试延迟")
+                        // The button says so while the group is being tested.
+                        .loading(app.node_groups.testing.as_deref() == picked.as_deref())
+                        .disabled(picked.is_none())
+                        .on_click({
+                            let picked = picked.clone();
+                            move |_, window: &mut Window, cx: &mut gpui_kit::App| {
+                                let (Some(id), Some(app)) = (picked.clone(), app_entity(window, cx))
+                                else {
+                                    return;
+                                };
+                                app.update(cx, |app, cx| app.measure_group_latency(id, cx));
+                            }
+                        }),
+                )
                 .child(
                     Button::new("exit-group-add-to-policy")
                         .small()
@@ -149,412 +163,149 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
         )
 }
 
-/// The list of exit groups, or the empty state.
-///
-/// The groups are cards rather than an accordion: the accordion's title row is
-/// the item's trigger, and a drag that starts there ends with the click that
-/// toggles the item, so the reorder never lands. The card keeps the drag and the
-/// expand/collapse apart.
-fn group_list(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    let groups = app.node_groups.groups.clone();
-    div()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scrollbar()
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .when(groups.is_empty(), |this| {
-            this.child(
-                Empty::new().header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child("还没有出口分组"))
-                        .description(
-                            EmptyDescription::new()
-                                .child("新建一个出口分组，用条件挑出需要的节点。"),
-                        ),
-                ),
-            )
-        })
-        .children(
-            groups
-                .iter()
-                .enumerate()
-                .map(|(index, group)| group_card(app, group, index, window, cx)),
-        )
-        .into_any_element()
-}
-
-/// One group: its name, its conditions, its actions and the nodes it picks.
-fn group_card(
-    app: &App,
-    group: &NodeGroup,
-    index: usize,
-    window: &mut Window,
-    cx: &mut Context<App>,
-) -> AnyElement {
-    // How many groups there are ✓, so the card knows how far it can go ✓.
-    let count = app.node_groups.groups.len();
-    // A disabled group keeps its conditions but is not used, so it does not
-    // show its nodes.
-    let expanded = group.enabled && app.node_groups.expanded.contains(&group.id);
-    let members = app
-        .node_groups
-        .members
-        .get(&group.id)
-        .cloned()
-        .unwrap_or_default();
-    let edit_group = group.clone();
-    let delete_id = group.id.clone();
-    let toggle_id = group.id.clone();
-    let expand_id = group.id.clone();
-    let drag_id = group.id.clone();
-    let drag_name = group.name.clone();
-    let drag_icon = group.icon.clone();
-    let drag_kind = group.kind.label().to_string();
-    let drag_picked = picked_node(app, &group.name, group.kind);
-    let drag_count = members.len();
-    let group_enabled = group.enabled;
-    let testing = app.node_groups.testing.as_deref() == Some(group.id.as_str());
-    // The tick that picks the group for the batch action ✓.
-    let picked_for_batch = app
-        .node_groups
-        .selected
-        .iter()
-        .any(|picked| picked == &group.id);
-    let pick_box = Checkbox::new(SharedString::from(format!("exit-group-pick-{}", group.id)))
-        .checked(picked_for_batch)
-        .accessibility_label(format!("选中 {}", group.name))
-        .on_click({
-            let pick_id = group.id.clone();
-            move |_, window, cx| {
-                if let Some(app) = app_entity(window, cx) {
-                    app.update(cx, |app, cx| app.toggle_exit_group_selection(&pick_id, cx));
-                }
-            }
-        });
-
-    let header = identity(
-        GroupIdentity {
-            name: &group.name,
-            icon: group.icon.as_deref(),
-            kind: group.kind.label(),
-            picked: picked_node(app, &group.name, group.kind).as_deref(),
-            expanded: Some(expanded),
-            tags: vec![
-                Tag::secondary()
-                    .child(format!("{} 个节点", members.len()))
-                    .into_any_element(),
-                if group_enabled {
-                    soft_tag(cx.theme().success)
-                        .child("已启用")
-                        .into_any_element()
-                } else {
-                    soft_tag(cx.theme().muted_foreground)
-                        .child("已禁用")
-                        .into_any_element()
-                },
-            ],
-        },
-        cx,
+/// The tree of the exit groups and the table of what the picked one holds.
+fn tree_and_table(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+    let nodes = tree_table::exit_tree_nodes(&app.node_groups.groups, &app.node_groups.members);
+    let selection = tree_table::settled_selection(app.node_groups.tree_selected.as_deref(), &nodes);
+    let rows = tree_table::rows_for_selection(
+        selection.as_deref(),
+        &app.policy_groups.groups,
+        app.policy_groups.fallback.as_ref(),
+        &app.node_groups.groups,
+        &app.node_groups.members,
+        &app.nodes,
     );
-
-    // The line that shows where the dragged card goes ✓.
-    let insertion = super::insertion_line(
-        index,
-        app.node_groups.drag_target,
-        app.node_groups.drag_index,
-    );
-    let card = div()
-        .id(SharedString::from(format!("exit-group-card-{}", group.id)))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_4()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
-        .when_some(insertion, |this, insertion| {
-            this.child(super::insertion_bar(insertion, cx))
-        })
-        .on_drag(
-            GroupDrag {
-                id: drag_id.clone(),
-            },
-            move |_drag, _offset, _window, cx| {
-                cx.new(|_| GroupDragPreview {
-                    name: drag_name.clone(),
-                    icon: drag_icon.clone(),
-                    kind: drag_kind.clone(),
-                    picked: drag_picked.clone(),
-                    count: Some(drag_count),
-                })
-            },
-        )
-        .on_drag_move(move |event: &DragMoveEvent<GroupDrag>, window, cx| {
-            let position = event.event.position;
-            let bounds = event.bounds;
-            // Only the card under the pointer says where the drop goes ✓:
-            // the kernel tells every card about the move ✓. The gap around
-            // the card belongs to it ✓, so the pointer can be in the gap ✓.
-            let top = bounds.origin.y - px(super::CARD_GAP);
-            let bottom = bounds.origin.y + bounds.size.height + px(super::CARD_GAP);
-            if position.y < top || position.y >= bottom {
-                return;
-            }
-            let Some(drag) = event.dragged_item().downcast_ref::<GroupDrag>() else {
-                return;
-            };
-            if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, _| {
-                    let Some(dragged) = app
-                        .node_groups
-                        .groups
-                        .iter()
-                        .position(|group| group.id == drag.id)
-                    else {
-                        return;
-                    };
-                    // The dragged card itself ✓: dropping it where it is
-                    // changes nothing ✓.
-                    if drag.id == drag_id {
-                        app.node_groups.drag_target = Some(dragged);
-                        app.node_groups.drag_index = Some(dragged);
-                        return;
-                    }
-                    // The pointer in the upper half of the card means the
-                    // dragged card goes before it ✓, in the lower half after
-                    // it ✓.
-                    let before = position.y < bounds.origin.y + bounds.size.height / 2.0;
-                    let target = super::drop_index(index, dragged, before, count);
-                    app.node_groups.drag_target = Some(target);
-                    app.node_groups.drag_index = Some(dragged);
-                });
-            }
-        })
-        .on_drop(move |drag: &GroupDrag, window, cx| {
-            let target =
-                app_entity(window, &*cx).and_then(|app| app.read(cx).node_groups.drag_target);
-            if let Some(app) = app_entity(window, &*cx) {
-                app.update(cx, |app, cx| {
-                    if let Some(target) = target {
-                        app.move_node_group(&drag.id, target, cx);
-                    }
-                    app.node_groups.drag_target = None;
-                    app.node_groups.drag_index = None;
-                });
-            }
-        })
-        .context_menu(move |menu, _, _| {
-            menu.item(PopupMenuItem::new("编辑出口分组").on_click({
-                let edit_group = edit_group.clone();
-                move |_, window, cx| {
-                    open_group_dialog(window, cx, Some(edit_group.clone()));
-                }
-            }))
-            .item(
-                PopupMenuItem::new(if group_enabled {
-                    "禁用出口分组"
-                } else {
-                    "启用出口分组"
-                })
-                .on_click({
-                    let toggle_id = toggle_id.clone();
-                    let enabled = !group_enabled;
-                    move |_, window, cx| {
-                        if let Some(app) = app_entity(window, &*cx) {
-                            app.update(cx, |app, cx| {
-                                app.set_node_group_enabled(&toggle_id, enabled, cx);
-                            });
-                        }
-                    }
-                }),
-            )
-            .item(PopupMenuItem::separator())
-            .item(PopupMenuItem::new("删除出口分组").on_click({
-                let delete_id = delete_id.clone();
-                move |_, window, cx| {
-                    if let Some(app) = app_entity(window, &*cx) {
-                        app.update(cx, |app, cx| app.delete_node_group(&delete_id, cx));
-                    }
-                }
-            }))
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(pick_box)
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "exit-group-toggle-{}",
-                            group.id
-                        )))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .flex_1()
-                        .cursor_pointer()
-                        .on_click({
-                            let expand_id = expand_id.clone();
-                            let enabled = group_enabled;
-                            move |_, window, cx| {
-                                if !enabled {
-                                    return;
-                                }
-                                if let Some(app) = app_entity(window, &*cx) {
-                                    app.update(cx, |app, cx| app.toggle_node_group(&expand_id, cx));
-                                }
-                            }
-                        })
-                        .child(header),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("exit-group-speed-{}", group.id)))
-                        .ghost()
-                        .small()
-                        .label("测速")
-                        // Only the group that is being tested is dimmed; the
-                        // other groups keep their own state.
-                        .loading(testing)
-                        .disabled(!group_enabled)
-                        .on_click({
-                            let group_id = group.id.clone();
-                            move |_, window, cx| {
-                                if let Some(app) = app_entity(window, &*cx) {
-                                    app.update(cx, |app, cx| {
-                                        app.measure_group_latency(group_id.clone(), cx)
-                                    });
-                                }
-                            }
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(group.summary()),
-        )
-        .when(expanded, |this| {
-            this.child(member_cards(
-                app,
-                &members,
-                &MemberOwner {
-                    id: group.id.clone(),
+    let (owner, order, empty) = match selection.as_deref() {
+        Some(tree_table::EXIT_ALL_ID) => (None, RowOrder::ExitGroups, "还没有出口分组"),
+        Some(id) => match id
+            .split('@')
+            .next()
+            .unwrap_or(id)
+            .strip_prefix("exit:")
+            .and_then(|id| app.node_groups.groups.iter().find(|group| group.id == id))
+        {
+            Some(group) => (
+                Some(Owner {
                     name: group.name.clone(),
                     kind: group.kind,
                     manual_nodes: !group.nodes.is_empty(),
-                },
-                // The core says which node the group points at ✓.
-                app.policy_groups
-                    .selections
-                    .get(&group.name)
-                    .map(String::as_str),
-                window,
-                cx,
-            ))
-        })
-        .into_any_element();
-
-    // The card slides to its place when the order changes ✓, the same way the
-    // policy groups do ✓.
-    FlipCard::new(group.id.clone(), card).into_any_element()
-}
-
-/// The nodes a group picks, as the cards the node page uses.
-pub(crate) fn member_cards(
-    app: &App,
-    members: &[String],
-    owner: &MemberOwner,
-    active_member: Option<&str>,
-    window: &mut Window,
-    cx: &mut Context<App>,
-) -> AnyElement {
-    let mut cards = div().grid().grid_cols(card_columns(window)).gap_3();
-    for name in members.iter().take(SHOWN_NODES) {
-        let Some(node) = app.node_entry(name) else {
-            continue;
-        };
-        let latency = app
-            .subscriptions
-            .latency
-            .get(name)
-            .cloned()
-            .unwrap_or(crate::features::node_latency::Latency::Pending);
-        let testing = app.subscriptions.latency_target.as_deref() == Some(name.as_str());
-        let caps = app
-            .subscriptions
-            .node_caps
-            .get(name)
-            .copied()
-            .unwrap_or_default();
-        cards = cards.child(node_card(
-            &CardId::new(format!("exit-{}", owner.id), name),
-            node,
-            NodeState {
-                caps,
-                latency: &latency,
-                testing,
-                active: active_member == Some(name),
-            },
-            super::pick_member(Some(&owner.name), name, owner.kind, owner.manual_nodes),
-            cx,
-        ));
-    }
+                }),
+                RowOrder::None,
+                "这个出口分组没有节点",
+            ),
+            None => (None, RowOrder::None, "在左边选一个分组"),
+        },
+        None => (None, RowOrder::None, "在左边选一个分组"),
+    };
     div()
+        .flex_1()
+        .min_h_0()
         .flex()
-        .flex_col()
-        .gap_2()
-        // The members have a height of their own ✓, so an expanded card does
-        // not push the rest of the page away ✓ and the members that do not fit
-        // can be scrolled to ✓.
-        .max_h(px(MEMBER_LIST_HEIGHT))
-        .overflow_y_scrollbar()
-        .child(cards)
-        .when(members.len() > SHOWN_NODES, |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("等 {} 个节点", members.len())),
-            )
-        })
-        // The members can be picked by hand ✓, so the user knows it ✓.
-        .when(
-            owner.kind == GroupKind::Select || owner.manual_nodes,
-            |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("点一个节点，这个组的流量就走它。"),
-                )
-            },
-        )
-        .id(SharedString::from(format!(
-            "exit-group-members-{}",
-            owner.id
-        )))
+        .child(tree_table::tree_panel(
+            window,
+            cx,
+            "exit-tree",
+            false,
+            Rc::new(tree_menu),
+            &nodes,
+            selection.as_deref(),
+        ))
+        .child(tree_table::member_panel(
+            app,
+            window,
+            cx,
+            "exit-member-table",
+            "exit-member-controls",
+            &rows,
+            owner,
+            order,
+            empty,
+        ))
         .into_any_element()
 }
 
-/// The group whose members are shown.
-pub(crate) struct MemberOwner {
-    /// The id of the group ✓ (the element ids ✓).
-    pub id: String,
-    /// The name the core knows the group by ✓.
-    pub name: String,
-    /// The kind of the group ✓.
-    pub kind: GroupKind,
-    /// Whether the nodes were picked by hand ✓.
-    pub manual_nodes: bool,
+/// The menu of a node of the tree.
+fn tree_menu(
+    id: &str,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(app) = app_entity(window, cx) else {
+        return menu;
+    };
+    let Some(group_id) = id.strip_prefix("exit:") else {
+        return menu;
+    };
+    let group_id = group_id.to_string();
+    let found = {
+        let app = app.read(cx);
+        app.node_groups
+            .groups
+            .iter()
+            .position(|group| group.id == group_id)
+            .map(|index| {
+                (
+                    index,
+                    app.node_groups.groups[index].clone(),
+                    app.node_groups.groups.len(),
+                )
+            })
+    };
+    let Some((index, group, count)) = found else {
+        return menu;
+    };
+    let enabled = group.enabled;
+    let mut menu = menu
+        .item(PopupMenuItem::new("编辑出口分组").on_click({
+            let group = group.clone();
+            move |_, window, cx| open_group_dialog(window, cx, Some(group.clone()))
+        }))
+        .item(
+            PopupMenuItem::new(if enabled {
+                "禁用出口分组"
+            } else {
+                "启用出口分组"
+            })
+            .on_click({
+                let group_id = group_id.clone();
+                move |_, window, cx| {
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| {
+                            app.set_node_group_enabled(&group_id, !enabled, cx)
+                        });
+                    }
+                }
+            }),
+        );
+    if index > 0 {
+        menu = menu.item(PopupMenuItem::new("上移").on_click({
+            let group_id = group_id.clone();
+            move |_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.move_node_group(&group_id, index - 1, cx));
+                }
+            }
+        }));
+    }
+    if index + 1 < count {
+        menu = menu.item(PopupMenuItem::new("下移").on_click({
+            let group_id = group_id.clone();
+            move |_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.move_node_group(&group_id, index + 1, cx));
+                }
+            }
+        }));
+    }
+    menu.item(PopupMenuItem::separator())
+        .item(
+            PopupMenuItem::new("删除出口分组").on_click(move |_, window, cx| {
+                if let Some(app) = app_entity(window, cx) {
+                    app.update(cx, |app, cx| app.delete_node_group(&group_id, cx));
+                }
+            }),
+        )
 }
 
 /// One row of the condition editor.
@@ -711,7 +462,9 @@ fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
         let state = window.use_keyed_state(key.clone(), cx, |_, _| AddToPolicyState {
             picked: Vec::new(),
         });
-        let groups: Vec<(String, String)> = app_entity(window, cx)
+        // The name and the icon of every policy group the exit groups can go
+        // into.
+        let groups: Vec<(String, String, Option<String>)> = app_entity(window, cx)
             .map(|app| {
                 app.read(cx)
                     .policy_groups
@@ -719,7 +472,7 @@ fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                     .iter()
                     // The built-in group holds the exit groups itself ✓.
                     .filter(|group| !policy_groups::is_default_group(group))
-                    .map(|group| (group.id.clone(), group.name.clone()))
+                    .map(|group| (group.id.clone(), group.name.clone(), group.icon.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -733,7 +486,7 @@ fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
         } else {
             groups
                 .iter()
-                .map(|(id, name)| {
+                .map(|(id, name, icon)| {
                     let ticked = picked.contains(id);
                     let row_state = state.clone();
                     let row_id = id.clone();
@@ -759,6 +512,12 @@ fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                                     });
                                 }),
                         )
+                        // The icon of the policy group, the way the tree and
+                        // the table show it.
+                        .child(match group_icon_sized(icon.as_deref(), 18., cx) {
+                            Some(image) => image,
+                            None => div().size(px(18.)).into_any_element(),
+                        })
                         .child(div().text_sm().truncate().child(name.clone()))
                         .into_any_element()
                 })
@@ -817,7 +576,11 @@ fn open_add_to_policy_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
     });
 }
 
-fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<NodeGroup>) {
+pub(super) fn open_group_dialog(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    group: Option<NodeGroup>,
+) {
     // A new group has no id of its own yet, so the dialog knows it is new.
     let is_new = group.is_none();
     let target = group.unwrap_or_else(|| NodeGroup::new(String::new()));

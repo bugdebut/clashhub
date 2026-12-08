@@ -625,13 +625,6 @@ pub struct RoutingRulesState {
     pub rules: Vec<RoutingRule>,
     /// Why the rules could not be read, written or validated.
     pub error: Option<String>,
-    /// Where the dragged rule would be dropped.
-    pub drag_target: Option<usize>,
-    /// Which rule is being dragged ✓.
-    ///
-    /// The line that shows where it goes ✓ is drawn between the cards ✓, so
-    /// the place of the dragged rule matters ✓.
-    pub drag_index: Option<usize>,
 }
 
 /// Checks a rule before it is saved.

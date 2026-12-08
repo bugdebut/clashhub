@@ -47,12 +47,6 @@ const GRID_HEIGHT: f32 = 320.0;
 /// How wide the list of groups is.
 const GROUP_WIDTH: f32 = 140.0;
 
-/// How big the icon of a group card is.
-///
-/// The icon of a group card stands next to the name of the group, so it is
-/// drawn much bigger than the one in the editor.
-pub const GROUP_ICON_SIZE: f32 = 40.0;
-
 /// How big the icon in the editor is.
 const FIELD_SIZE: f32 = 18.0;
 
@@ -474,10 +468,27 @@ pub fn picture(
     on_ready: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     if let Some(path) = icons::cached_picture(url) {
-        return img(path)
-            .size(px(size))
-            .object_fit(ObjectFit::Contain)
-            .into_any_element();
+        // An SVG is drawn by the renderer of the framework; the other pictures
+        // are drawn as they are. A file that cannot be drawn falls through to
+        // the placeholder below.
+        let drawn = if url.ends_with(".svg") {
+            icons::drawn_svg(url, &path, size, cx).map(|image| {
+                img(ImageSource::Render(image))
+                    .size(px(size))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            })
+        } else {
+            Some(
+                img(path)
+                    .size(px(size))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            )
+        };
+        if let Some(drawn) = drawn {
+            return drawn;
+        }
     }
     fetch_picture(url.to_string(), cx, on_ready);
     let muted = cx.theme().muted_foreground;

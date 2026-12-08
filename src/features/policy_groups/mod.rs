@@ -24,15 +24,6 @@ pub const DIRECT: &str = "DIRECT";
 /// The name the core knows the rejecting connection by.
 pub const REJECT: &str = "REJECT";
 
-/// The type the core gives the direct connection.
-///
-/// The core's own entries are not nodes; they have a type of their own, which
-/// the card shows next to the name.
-pub const DIRECT_KIND: &str = "Direct";
-
-/// The type the core gives the rejecting connection.
-pub const REJECT_KIND: &str = "Reject";
-
 /// The id of the built-in group that holds the exit groups.
 ///
 /// The group is always the first one ✓ and every other policy group holds it
@@ -63,6 +54,65 @@ pub fn with_default_member(members: Vec<PolicyMember>) -> Vec<PolicyMember> {
         }
     }
     result
+}
+
+/// Leaves out the members that point at the group itself ✓.
+///
+/// A group that reaches itself is refused by the core ✓ (`loop is detected in
+/// ProxyGroup`), so such a member is ignored ✓ instead of being an error ✓.
+pub fn without_itself(group: &PolicyGroup) -> Vec<PolicyMember> {
+    group
+        .members
+        .iter()
+        .filter(|member| member.reference() != group.id)
+        .cloned()
+        .collect()
+}
+
+/// The members a group shows in the editor.
+///
+/// Every policy group holds the built-in group first ✓ — except the built-in
+/// group itself ✓, which holds the exit groups ✓.
+pub fn members_for_editing(group: &PolicyGroup) -> Vec<PolicyMember> {
+    let members = without_itself(group);
+    if is_default_group(group) {
+        members
+    } else {
+        with_default_member(members)
+    }
+}
+
+/// Puts `moved` where `target` is, when both are members of the list ✓.
+///
+/// The member that was moved is taken out first ✓, so it ends up right before
+/// the one it was dropped on ✓. Nothing happens when one of them is not there ✓
+/// or when they are the same member ✓.
+/// Puts `moved` right before or right after `target` ✓, when both are members
+/// of the list ✓.
+///
+/// The member that was moved is taken out first ✓. Nothing happens when one of
+/// them is not there ✓ or when they are the same member ✓.
+pub fn move_member_to(
+    members: &mut Vec<PolicyMember>,
+    moved: &PolicyMember,
+    target: &PolicyMember,
+    after: bool,
+) -> bool {
+    let Some(from) = members.iter().position(|member| member == moved) else {
+        return false;
+    };
+    if moved == target || !members.iter().any(|member| member == target) {
+        return false;
+    }
+    let member = members.remove(from);
+    // The place of the target moved when the member was taken out ✓.
+    let at = members
+        .iter()
+        .position(|member| member == target)
+        .unwrap_or(members.len());
+    let to = if after { at + 1 } else { at };
+    members.insert(to, member);
+    true
 }
 
 /// Adds the given members to the ones a group has ✓.
@@ -224,6 +274,13 @@ fn default_enabled() -> bool {
     true
 }
 
+impl PolicyGroupsState {
+    /// Whether the policy view draws only the links that carry a connection.
+    pub fn only_active(&self) -> bool {
+        self.view_only_active.unwrap_or(true)
+    }
+}
+
 impl PolicyGroup {
     /// A new, empty group with a fresh identifier.
     pub fn new(name: String) -> Self {
@@ -237,21 +294,6 @@ impl PolicyGroup {
             enabled: true,
             position: 0,
         }
-    }
-
-    /// A one-line summary of the picked members, for the group card.
-    pub fn summary(&self, groups: usize, nodes: usize) -> String {
-        let mut parts = Vec::new();
-        if groups > 0 {
-            parts.push(format!("{groups} 个出口分组"));
-        }
-        if nodes > 0 {
-            parts.push(format!("{nodes} 个节点"));
-        }
-        if parts.is_empty() {
-            return "没有成员".to_string();
-        }
-        parts.join(" · ")
     }
 }
 
@@ -268,15 +310,11 @@ pub struct PolicyGroupsState {
     pub fallback: Option<PolicyGroup>,
     /// Why the groups could not be read, written or validated.
     pub error: Option<String>,
-    /// The group whose members are shown.
-    pub expanded: Vec<String>,
-    /// Where the dragged group would be dropped.
-    pub drag_target: Option<usize>,
-    /// Which group is being dragged ✓.
-    ///
-    /// The line that shows where it goes ✓ is drawn between the cards ✓, so
-    /// the place of the dragged card matters ✓.
-    pub drag_index: Option<usize>,
+    /// The node of the tree that is picked.
+    pub tree_selected: Option<String>,
+    /// Whether the policy view draws only the links that carry a connection.
+    /// `None` is the default: only those links.
+    pub view_only_active: Option<bool>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
     /// view.
@@ -344,6 +382,10 @@ impl MemberNames {
             let Some(name) = name else {
                 continue;
             };
+            // A group that reaches itself is refused by the core ✓.
+            if name == &group.name {
+                continue;
+            }
             if !names.contains(name) {
                 names.push(name.clone());
             }
@@ -675,12 +717,6 @@ mod tests {
     }
 
     #[test]
-    fn the_core_entries_have_a_type_of_their_own() {
-        assert_eq!(DIRECT_KIND, "Direct");
-        assert_eq!(REJECT_KIND, "Reject");
-    }
-
-    #[test]
     fn validation_needs_a_name_and_a_member() {
         let mut group = group("我的策略", vec![PolicyMember::Node { id: "a".into() }]);
         assert!(validate(&group).is_ok());
@@ -700,6 +736,118 @@ mod tests {
         assert!(validate(&group).unwrap_err().contains("内置"));
     }
 
+    /// The built-in group does not hold itself in the editor ✓: a group that
+    /// reaches itself is refused by the core ✓.
+    #[test]
+    fn the_built_in_group_does_not_hold_itself_in_the_editor() {
+        let mut default = group(
+            DEFAULT_GROUP_NAME,
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        default.id = DEFAULT_GROUP_ID.to_string();
+        assert_eq!(
+            members_for_editing(&default),
+            vec![PolicyMember::Group {
+                id: "g1".to_string()
+            }]
+        );
+        // A member that points at itself is left out ✓.
+        default.members = vec![
+            default_member(),
+            PolicyMember::Group {
+                id: "g1".to_string(),
+            },
+        ];
+        assert_eq!(
+            members_for_editing(&default),
+            vec![PolicyMember::Group {
+                id: "g1".to_string()
+            }]
+        );
+        // Every other group holds the built-in group first ✓.
+        let other = group(
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        );
+        assert_eq!(
+            members_for_editing(&other),
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g1".to_string()
+                }
+            ]
+        );
+    }
+
+    /// A member that points at the group itself is ignored ✓: the core refuses
+    /// a group that reaches itself ✓, so it is dropped and not an error ✓.
+    #[test]
+    fn a_member_that_points_at_the_group_itself_is_ignored() {
+        let mut default = group(
+            DEFAULT_GROUP_NAME,
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g1".to_string(),
+                },
+            ],
+        );
+        default.id = DEFAULT_GROUP_ID.to_string();
+        // Not an error ✓.
+        assert!(validate(&default).is_ok());
+        assert_eq!(
+            without_itself(&default),
+            vec![PolicyMember::Group {
+                id: "g1".to_string()
+            }]
+        );
+        // Every other group keeps the built-in group ✓.
+        let other = group("我的策略", vec![default_member()]);
+        assert_eq!(without_itself(&other), vec![default_member()]);
+    }
+
+    #[test]
+    fn a_group_does_not_pick_itself() {
+        let mut names = names();
+        names.default_group = Some(DEFAULT_GROUP_NAME.to_string());
+        let mut default = group(
+            DEFAULT_GROUP_NAME,
+            vec![
+                default_member(),
+                PolicyMember::Group {
+                    id: "g1".to_string(),
+                },
+            ],
+        );
+        default.id = DEFAULT_GROUP_ID.to_string();
+        assert_eq!(names.proxies(&default), ["香港", "DIRECT", "REJECT"]);
+    }
+
+    /// A member that is dragged onto another one takes its place ✓.
+    #[test]
+    fn a_member_takes_the_place_of_the_one_it_is_dropped_on() {
+        let a = PolicyMember::Node { id: "a".into() };
+        let b = PolicyMember::Node { id: "b".into() };
+        let c = PolicyMember::Node { id: "c".into() };
+        let mut members = vec![a.clone(), b.clone(), c.clone()];
+        assert!(move_member_to(&mut members, &c, &a, false));
+        assert_eq!(members, vec![c.clone(), a.clone(), b.clone()]);
+        // And back again ✓.
+        assert!(move_member_to(&mut members, &a, &c, false));
+        assert_eq!(members, vec![a.clone(), c.clone(), b.clone()]);
+        // Nothing to do when one of them is not there, or when they are the
+        // same member ✓.
+        assert!(!move_member_to(&mut members, &a, &a, false));
+        let gone = PolicyMember::Node { id: "gone".into() };
+        assert!(!move_member_to(&mut members, &a, &gone, false));
+        assert!(!move_member_to(&mut members, &gone, &a, false));
+    }
+
     #[test]
     fn moving_a_group_renumbers_the_others() {
         let mut groups = vec![group("a", vec![]), group("b", vec![]), group("c", vec![])];
@@ -717,5 +865,22 @@ mod tests {
     fn moving_an_unknown_group_is_an_error() {
         let mut groups = vec![group("a", vec![])];
         assert!(move_group(&mut groups, "nope", 0).is_err());
+    }
+    /// A member dropped on the lower half of another one goes after it ✓.
+    #[test]
+    fn a_member_dropped_on_the_lower_half_goes_after_the_one_it_is_on() {
+        let a = PolicyMember::Node { id: "a".into() };
+        let b = PolicyMember::Node { id: "b".into() };
+        let c = PolicyMember::Node { id: "c".into() };
+        let mut members = vec![a.clone(), b.clone(), c.clone()];
+        // From before it: the one it was dropped on moves up one place ✓.
+        assert!(move_member_to(&mut members, &a, &c, true));
+        assert_eq!(members, vec![b.clone(), c.clone(), a.clone()]);
+        // From after it: it goes right behind the one it was dropped on ✓.
+        let mut members = vec![a.clone(), b.clone(), c.clone()];
+        assert!(move_member_to(&mut members, &c, &a, true));
+        assert_eq!(members, vec![a.clone(), c.clone(), b.clone()]);
+        // The lower half of the one before it is its own place ✓.
+        assert!(!move_member_to(&mut members, &a, &a, true));
     }
 }
