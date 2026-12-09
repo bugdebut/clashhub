@@ -35,7 +35,7 @@ use crate::pages::components::data_table::{
 };
 use crate::pages::components::node_card::soft_tag;
 use crate::pages::policy_groups::rule_set_names;
-use crate::pages::policy_groups::tree_table::{place_of, DragOver};
+use crate::pages::policy_groups::tree_table::{drop_line, place_of, DragOver};
 use crate::pages::settings::app_entity;
 
 /// The drag payload of a rule row.
@@ -389,8 +389,8 @@ impl TableDelegate for RuleDelegate {
         self.shell.column(col_ix)
     }
 
-    /// The row: the line that shows where a dragged row goes sits where the
-    /// pointer is, so it follows it across the row.
+    /// The row: the line that shows where a dragged row goes sits on the edge
+    /// of the row the pointer is over.
     fn render_tr(
         &mut self,
         row_ix: usize,
@@ -400,15 +400,7 @@ impl TableDelegate for RuleDelegate {
         let table = cx.entity();
         let mut row = div().id(("routing-rule-row", row_ix)).relative();
         if let Some(over) = self.drag_over.filter(|over| over.row == row_ix) {
-            row = row.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(over.y))
-                    .h(px(2.))
-                    .bg(cx.theme().primary),
-            );
+            row = row.child(drop_line(over.after, cx));
         }
         row.on_drag_move(move |event: &DragMoveEvent<RuleDrag>, _window, cx| {
             // Every row is asked on every move of the pointer: only the one

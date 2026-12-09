@@ -83,21 +83,31 @@ jobs:
       - name: Build the application bundle
         run: scripts/build-macos-app.sh
 
+      # The zip is named like the Windows one: the program, the version, the
+      # system and the architecture.
+      - name: Name the zip
+        id: zip
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          echo "name=ClashHub-${TAG#v}-macos-$(uname -m).zip" >> "$GITHUB_OUTPUT"
+          echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+
       - name: Keep the bundle
         uses: actions/upload-artifact@v6
         with:
-          name: ClashHub-macos
+          name: ClashHub-macos-${{ steps.zip.outputs.arch }}
           path: dist/ClashHub.app
           if-no-files-found: error
 
       # A release takes files ✓, so the bundle is zipped ✓.
       - name: Zip the application bundle
-        run: (cd dist && zip -r ClashHub-macos.zip ClashHub.app)
+        run: (cd dist && zip -r "${{ steps.zip.outputs.name }}" ClashHub.app)
 
       - name: Put the bundle into the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.release.outputs.tag }}" dist/ClashHub-macos.zip --clobber
+        run: gh release upload "${{ needs.release.outputs.tag }}" "dist/${{ steps.zip.outputs.name }}" --clobber
 
   # The release of the version is made before the builds ✓: two jobs that
   # create the same release at the same time would fight ✓.

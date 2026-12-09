@@ -495,21 +495,75 @@ pub fn apply_to_store(
         routing_rules::store::delete(store, &rule.id)?;
     }
     for group in groups::store::load(store)? {
+        // The two built-in groups are the program's own: they stay.
+        if is_builtin_id(&group.id) {
+            continue;
+        }
         groups::store::delete(store, &group.id)?;
     }
     for group in node_groups::store::load(store)? {
         node_groups::store::delete(store, &group.id)?;
     }
     for group in exit_groups {
+        // The built-in 漏网之鱼 is built by the program, not stored.
+        if group.id == node_groups::FALLBACK_EXIT_ID {
+            continue;
+        }
         node_groups::store::save(store, group)?;
     }
     for group in policy_groups {
+        // A group of the configuration never replaces a built-in one.
+        if is_builtin_id(&group.id) {
+            continue;
+        }
         groups::store::save(store, group)?;
     }
     for rule in rules {
         routing_rules::store::save(store, rule)?;
     }
     Ok(())
+}
+
+/// Whether the id is one of the two built-in groups the program keeps itself.
+///
+/// 「默认节点」 holds the exit groups and 「漏网之鱼」 catches the traffic that
+/// matches no rule. A configuration can carry groups with these ids, but they
+/// never replace the ones of the program.
+pub fn is_builtin_id(id: &str) -> bool {
+    id == crate::features::policy_groups::DEFAULT_GROUP_ID
+        || id == crate::features::node_groups::FALLBACK_EXIT_ID
+}
+
+/// The policy groups the database holds after the configuration is applied.
+///
+/// The two built-in groups are the program's own: the ones in the database
+/// stay, and a group of the configuration that carries one of their ids is
+/// left out. The second value is the built-in 漏网之鱼, which the runtime
+/// configuration takes apart from the list.
+pub fn after_apply(
+    store: &crate::features::subscription_manager::store::SubscriptionStore,
+    policy_groups: &[PolicyGroup],
+) -> Result<(Vec<PolicyGroup>, Option<PolicyGroup>), String> {
+    use crate::features::policy_groups as groups;
+
+    let mut fallback = None;
+    let mut default_group = None;
+    for group in groups::store::load(store)? {
+        if groups::is_fallback_group(&group) {
+            fallback = Some(group);
+        } else if groups::is_default_group(&group) {
+            default_group = Some(group);
+        }
+    }
+    // The built-in 默认节点 is the first one, as it always is.
+    let mut policies: Vec<PolicyGroup> = default_group.into_iter().collect();
+    policies.extend(
+        policy_groups
+            .iter()
+            .filter(|group| !is_builtin_id(&group.id))
+            .cloned(),
+    );
+    Ok((policies, fallback))
 }
 
 impl PolicyGroupFile {
@@ -926,6 +980,113 @@ rules:
         // group, so the references still hold.
         assert_eq!(rules[0].target, policies[0].id);
         assert_eq!(policies[0].members[0].reference(), groups[0].id);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn applying_a_configuration_keeps_the_built_in_groups() {
+        use crate::features::subscription_manager::store::SubscriptionStore;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-presets-builtin-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store =
+            SubscriptionStore::new(root.join("subscriptions.sqlite3"), root.join("subscribes"))
+                .unwrap();
+
+        // The program keeps two groups of its own in the database.
+        let mut default_group = policy_group();
+        default_group.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        default_group.name = crate::features::policy_groups::DEFAULT_GROUP_NAME.to_string();
+        default_group.members = vec![PolicyMember::Group {
+            id: "old".to_string(),
+        }];
+        crate::features::policy_groups::store::save(&store, &default_group).unwrap();
+        let mut fallback = policy_group();
+        fallback.id = crate::features::node_groups::FALLBACK_EXIT_ID.to_string();
+        fallback.name = crate::features::node_groups::FALLBACK_EXIT_NAME.to_string();
+        fallback.members = vec![PolicyMember::Group {
+            id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+        }];
+        crate::features::policy_groups::store::save(&store, &fallback).unwrap();
+        // A group of the user, which the configuration replaces.
+        let mut old_policy = policy_group();
+        old_policy.id = "old".to_string();
+        old_policy.name = "旧策略".to_string();
+        crate::features::policy_groups::store::save(&store, &old_policy).unwrap();
+
+        // The configuration carries its own versions of the two built-in
+        // groups; they must not replace the ones of the program.
+        let mut config = config();
+        let mut impostor_default = policy_group();
+        impostor_default.id = crate::features::policy_groups::DEFAULT_GROUP_ID.to_string();
+        impostor_default.name = "冒牌的默认节点".to_string();
+        let mut impostor_fallback = policy_group();
+        impostor_fallback.id = crate::features::node_groups::FALLBACK_EXIT_ID.to_string();
+        impostor_fallback.name = "冒牌的漏网之鱼".to_string();
+        config
+            .policy_groups
+            .push(PolicyGroupFile::capture(&impostor_default, &HashMap::new()));
+        config.policy_groups.push(PolicyGroupFile::capture(
+            &impostor_fallback,
+            &HashMap::new(),
+        ));
+        let resolved = config.resolve(&[]);
+
+        // What the core is asked about is what is written.
+        let (policies, fallback_after) = after_apply(&store, &resolved.policy_groups).unwrap();
+        assert_eq!(policies.len(), 2, "{policies:?}");
+        assert_eq!(
+            policies[0].id,
+            crate::features::policy_groups::DEFAULT_GROUP_ID
+        );
+        assert_eq!(
+            policies[0].name,
+            crate::features::policy_groups::DEFAULT_GROUP_NAME
+        );
+        assert_eq!(policies[1].id, "p1");
+        assert_eq!(
+            fallback_after.as_ref().map(|group| group.name.as_str()),
+            Some(crate::features::node_groups::FALLBACK_EXIT_NAME)
+        );
+
+        apply_to_store(
+            &store,
+            &resolved.exit_groups,
+            &resolved.policy_groups,
+            &resolved.rules,
+        )
+        .unwrap();
+
+        let policies = crate::features::policy_groups::store::load(&store).unwrap();
+        // The built-in groups are still there, as the program made them, and
+        // the group of the user is replaced by the one of the configuration.
+        assert_eq!(policies.len(), 3, "{policies:?}");
+        let default_after = policies
+            .iter()
+            .find(|group| group.id == crate::features::policy_groups::DEFAULT_GROUP_ID)
+            .expect("默认节点还在");
+        assert_eq!(
+            default_after.name,
+            crate::features::policy_groups::DEFAULT_GROUP_NAME
+        );
+        assert_eq!(default_after.members, default_group.members);
+        let fallback_after = policies
+            .iter()
+            .find(|group| group.id == crate::features::node_groups::FALLBACK_EXIT_ID)
+            .expect("漏网之鱼还在");
+        assert_eq!(
+            fallback_after.name,
+            crate::features::node_groups::FALLBACK_EXIT_NAME
+        );
+        assert_eq!(fallback_after.members, fallback.members);
+        assert!(policies.iter().any(|group| group.id == "p1"));
+        assert!(!policies.iter().any(|group| group.id == "old"));
 
         let _ = std::fs::remove_dir_all(root);
     }

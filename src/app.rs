@@ -3125,15 +3125,20 @@ impl App {
                 policy_groups,
                 rules,
                 ..
-            } => runtime_config::candidate_runtime(
-                custom,
-                store,
-                Some(exit_groups),
-                Some(policy_groups),
-                Some(rules),
-                self.policy_groups.fallback.as_ref(),
-                health_check,
-            ),
+            } => {
+                // The two built-in groups stay in the database, so the core is
+                // asked about the configuration that is really written.
+                let (policies, fallback) = policy_presets::after_apply(store, policy_groups)?;
+                runtime_config::candidate_runtime(
+                    custom,
+                    store,
+                    Some(exit_groups),
+                    Some(&policies),
+                    Some(rules),
+                    fallback.as_ref(),
+                    health_check,
+                )
+            }
         }
     }
 
@@ -3228,11 +3233,14 @@ impl App {
                         self.policy_presets.error = None;
                         self.policy_presets.notice = Some(format!("已应用「{name}」"));
                         self.node_groups.groups = exit_groups.clone();
-                        self.policy_groups.groups = policy_groups.clone();
                         self.routing_rules.rules = rules.clone();
                         self.node_groups.error = None;
-                        self.policy_groups.error = None;
                         self.routing_rules.error = None;
+                        // The two built-in groups are the program's own and
+                        // stayed in the database, so the list is read again:
+                        // they are part of it, and `ensure_default_group` puts
+                        // them in place.
+                        self.load_policy_groups();
                         // The nodes of the exit groups follow the nodes that are
                         // there now.
                         self.sync_group_members(cx);
@@ -4032,6 +4040,14 @@ impl App {
         on_result: impl FnOnce(&mut Context<Self>, RuntimeCheck) + 'static,
         cx: &mut Context<Self>,
     ) {
+        // The built-in group keeps its name.
+        if group.name != node_groups::FALLBACK_EXIT_NAME {
+            let reason = "「漏网之鱼」是内置的，不能改名".to_string();
+            self.policy_groups.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        }
         if self.group_check_running {
             return;
         }
@@ -4106,6 +4122,17 @@ impl App {
             cx.notify();
             return;
         };
+        // The two built-in groups stay where they are: they are not moved and
+        // nothing is moved onto them.
+        let built_in = |member: &PolicyMember| {
+            matches!(member, PolicyMember::Group { id }
+                if id == policy_groups::DEFAULT_GROUP_ID || id == node_groups::FALLBACK_EXIT_ID)
+        };
+        if built_in(&moved) || built_in(&target) {
+            self.policy_groups.error = Some("内置分组不能调整位置".to_string());
+            cx.notify();
+            return;
+        }
         if group_id == node_groups::FALLBACK_EXIT_ID {
             let Some(mut group) = self.policy_groups.fallback.clone() else {
                 return;
@@ -4690,6 +4717,16 @@ impl App {
         // A member that points at the group itself is ignored ✓: the core
         // refuses a group that reaches itself ✓.
         group.members = policy_groups::without_itself(&group);
+        // The built-in group keeps its name.
+        if policy_groups::is_default_group(&group)
+            && group.name != policy_groups::DEFAULT_GROUP_NAME
+        {
+            let reason = "「默认节点」是内置的，不能改名".to_string();
+            self.policy_groups.error = Some(reason.clone());
+            on_result(cx, RuntimeCheck::Refused(reason));
+            cx.notify();
+            return;
+        }
         // The built-in group 漏网之鱼 is kept apart from the list, so it is
         // saved through its own place.
         if group.id == node_groups::FALLBACK_EXIT_ID {
@@ -5826,6 +5863,7 @@ impl Render for App {
         // The layer of the text selection ✓: it is the first child of the root
         // ✓, so the text of the tables can be selected and copied ✓.
         div()
+            .size_full()
             .child(gpui_kit::base::TextSelectionLayer)
             .child(crate::timed::timed(
                 "shell",

@@ -40,6 +40,10 @@ const QUIT: &str = "quit";
 struct TrayTarget {
     /// The main window, when it is open.
     window: Option<AnyWindowHandle>,
+    /// Whether a main window is on its way. The window opens on a later turn
+    /// of the loop, so its handle is not there yet; asking again would open a
+    /// second one.
+    opening: bool,
     /// The tray icon, so it lives as long as the application does.
     tray: Option<tray_icon::TrayIcon>,
     /// The size the main window has right now, in points.
@@ -424,12 +428,7 @@ fn opens_the_panel(
 /// the main window, and the card of the report on the overview is marked, so
 /// the user sees where the report is.
 pub fn show_report(cx: &mut App) {
-    // The window is opened first, so the application can be reached through it.
-    open_main_window(cx);
-    let Some(app) = app_entity(cx) else {
-        return;
-    };
-    app.update(cx, |app, cx| app.show_report(cx));
+    open_main_window_and(cx, true);
 }
 
 /// The entity of the application, taken from the main window.
@@ -445,6 +444,17 @@ fn app_entity(cx: &mut App) -> Option<Entity<crate::app::App>> {
 
 /// Opens the main window, or brings it to the front.
 pub fn open_main_window(cx: &mut App) {
+    open_main_window_and(cx, false);
+}
+
+/// Opens the main window, or brings it to the front, and marks the card of the
+/// report when `mark_report` is set.
+///
+/// The window opens on a later turn of the loop: `open_window` hands back a
+/// task, and the handle and the application arrive when that task is done. So
+/// the window is asked for once, and what depends on it is done when the task
+/// has finished.
+fn open_main_window_and(cx: &mut App, mark_report: bool) {
     if let Some(handle) = cx.default_global::<TrayTarget>().window {
         // The window may be closed already; then a new one is opened.
         let alive = handle
@@ -455,13 +465,24 @@ pub fn open_main_window(cx: &mut App) {
             // application, and the application may still be a menu bar tool
             // from the last time the window was closed.
             show_in_dock(cx);
+            if mark_report {
+                if let Some(app) = app_entity(cx) {
+                    app.update(cx, |app, cx| app.show_report(cx));
+                }
+            }
             return;
         }
+    }
+    // A window that is on its way has no handle yet.
+    if cx.default_global::<TrayTarget>().opening {
+        show_in_dock(cx);
+        return;
     }
     // The Dock icon belongs to the window, so it comes back before the window
     // appears.
     show_in_dock(cx);
-    let window = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+    cx.default_global::<TrayTarget>().opening = true;
+    let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
         let app = cx.new(crate::app::build);
         app.update(cx, |_, cx| {
             let observer =
@@ -470,9 +491,20 @@ pub fn open_main_window(cx: &mut App) {
         });
         app
     });
-    if let Ok((handle, _)) = window {
-        cx.default_global::<TrayTarget>().window = Some(handle);
-    }
+    cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
+        Ok((handle, app)) => cx.update(|cx| {
+            cx.default_global::<TrayTarget>().window = Some(handle);
+            cx.default_global::<TrayTarget>().opening = false;
+            if mark_report {
+                app.update(cx, |app, cx| app.show_report(cx));
+            }
+        }),
+        Err(error) => cx.update(|cx| {
+            cx.default_global::<TrayTarget>().opening = false;
+            crate::features::logging::error("app", &format!("主窗口没打开：{error}"));
+        }),
+    })
+    .detach();
 }
 
 #[cfg(test)]

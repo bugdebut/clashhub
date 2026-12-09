@@ -49,6 +49,10 @@ const MENU_BAR_THICKNESS: f32 = 22.0;
 struct PanelTarget {
     /// The window of the panel, when it is open.
     window: Option<AnyWindowHandle>,
+    /// Whether a panel is on its way. The window opens on a later turn of the
+    /// loop, so its handle is not there yet; asking again would open a second
+    /// one.
+    opening: bool,
 }
 
 impl Global for PanelTarget {}
@@ -64,6 +68,10 @@ pub fn toggle(cx: &mut App) {
         {
             return;
         }
+    }
+    // A panel that is on its way has no handle yet.
+    if cx.default_global::<PanelTarget>().opening {
+        return;
     }
     open(cx);
 }
@@ -94,13 +102,24 @@ fn open(cx: &mut App) {
         is_movable: false,
         ..WindowOptions::default()
     };
-    let Ok((handle, _)) = gpui_kit::open_window(options, cx, |_, cx| {
+    cx.default_global::<PanelTarget>().opening = true;
+    let opening = gpui_kit::open_window(options, cx, |_, cx| {
         let view: Entity<PanelView> = cx.new(|_| PanelView::new());
         view
-    }) else {
-        return;
-    };
-    cx.default_global::<PanelTarget>().window = Some(handle);
+    });
+    // The window opens on a later turn of the loop: the handle arrives with
+    // the task `open_window` hands back.
+    cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
+        Ok((handle, _)) => cx.update(|cx| {
+            cx.default_global::<PanelTarget>().window = Some(handle);
+            cx.default_global::<PanelTarget>().opening = false;
+        }),
+        Err(error) => cx.update(|cx| {
+            cx.default_global::<PanelTarget>().opening = false;
+            crate::features::logging::error("panel", &format!("面板没打开：{error}"));
+        }),
+    })
+    .detach();
 }
 
 /// Where the panel is opened: under the icon of the menu bar.

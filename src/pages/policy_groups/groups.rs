@@ -390,7 +390,14 @@ impl PolicyEditorState {
         };
         PolicyGroup {
             id: self.id.clone(),
-            name: self.name.read(cx).value().to_string(),
+            // The two built-in groups keep their names.
+            name: if self.id == policy_groups::DEFAULT_GROUP_ID {
+                policy_groups::DEFAULT_GROUP_NAME.to_string()
+            } else if self.id == FALLBACK_EXIT_ID {
+                FALLBACK_EXIT_NAME.to_string()
+            } else {
+                self.name.read(cx).value().to_string()
+            },
             kind: self.kind,
             params: GroupParams {
                 url: self.url.read(cx).value().trim().to_string(),
@@ -458,6 +465,8 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
     // built-in group itself ✓.
     let members = policy_groups::members_for_editing(&target);
     let icon = target.icon.clone();
+    // The two built-in groups cannot be renamed.
+    let builtin = target.id == policy_groups::DEFAULT_GROUP_ID || target.id == FALLBACK_EXIT_ID;
 
     // The picker offers the node groups and the nodes that exist right now.
     let candidates = read_candidates(window, cx);
@@ -530,9 +539,25 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                             .label_layout(Axis::Horizontal)
                             .label_width(px(96.0))
                             .children([
-                                field()
-                                    .label("策略名称")
-                                    .child(Input::new(&name_input).aria_label("策略名称")),
+                                field().label("策略名称").child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Input::new(&name_input)
+                                                .aria_label("策略名称")
+                                                .disabled(builtin),
+                                        )
+                                        .when(builtin, |this| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child("内置分组，不能改名"),
+                                            )
+                                        }),
+                                ),
                                 field().label("策略组类型").child(kind_button),
                                 field().label("图标").child(icon_button),
                             ]),

@@ -360,7 +360,7 @@ pub fn install(_data_dir: &Path) -> Result<(), String> {
 fn install_script(temporary: &Path, installed: &Path) -> String {
     format!(
         "{old}cp {temporary} {installed} && chown root:wheel {installed} && chmod 644 {installed} && \
-         (launchctl bootout system {label} 2>/dev/null || true) && \
+         (launchctl bootout system/{label} 2>/dev/null || true) && \
          launchctl bootstrap system {installed}",
         old = remove_old_services(),
         temporary = shell_quote(temporary),
@@ -376,7 +376,7 @@ fn install_script(temporary: &Path, installed: &Path) -> String {
 #[cfg(target_os = "macos")]
 fn uninstall_script() -> String {
     format!(
-        "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}{old}",
+        "(launchctl bootout system/{label} 2>/dev/null || true) && rm -f {installed}; {old}",
         label = SERVICE_LABEL,
         installed = shell_quote(&plist_path()),
         old = remove_old_services(),
@@ -387,12 +387,16 @@ fn uninstall_script() -> String {
 ///
 /// Every one of them ✓ is booted out ✓ and its plist ✓ is removed ✓, so
 /// only the service of the new name ✓ is left ✓.
+///
+/// The form of the command matters ✓: bootout takes the service target
+/// system/<label> ✓, and a label of its own is refused (5: Input/output error)
+/// with the service still running ✓.
 #[cfg(target_os = "macos")]
 fn remove_old_services() -> String {
     let mut script = String::new();
     for label in OLD_SERVICE_LABELS {
         script.push_str(&format!(
-            "(launchctl bootout system {label} 2>/dev/null || true) && rm -f {installed}; ",
+            "(launchctl bootout system/{label} 2>/dev/null || true) && rm -f {installed}; ",
             label = label,
             installed = shell_quote(&plist_path_of(label)),
         ));
@@ -797,10 +801,10 @@ mod tests {
         assert!(script.contains("chown root:wheel"));
         // A service that is already there is put out of the way first ✓, so
         // the install works again ✓.
-        assert!(script.contains("launchctl bootout system com.clashhub.core"));
+        assert!(script.contains("launchctl bootout system/com.clashhub.core"));
         // The service of the old name ✓ is removed as well ✓: two cores ✓
         // would fight over the same port ✓.
-        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("launchctl bootout system/com.yanet.clash.core"));
         assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
     }
 
@@ -808,10 +812,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn the_uninstall_command_names_the_service() {
         let script = super::uninstall_script();
-        assert!(script.contains("launchctl bootout system com.clashhub.core"));
+        assert!(script.contains("launchctl bootout system/com.clashhub.core"));
         assert!(script.contains("rm -f"));
         // The service of the old name ✓ goes with it ✓.
-        assert!(script.contains("launchctl bootout system com.yanet.clash.core"));
+        assert!(script.contains("launchctl bootout system/com.yanet.clash.core"));
         assert!(script.contains("'/Library/LaunchDaemons/com.yanet.clash.core.plist'"));
     }
 
@@ -819,5 +823,28 @@ mod tests {
     fn a_text_with_quotes_survives_the_trip_to_apple_script() {
         let quoted = apple_quote("say \"hi\"");
         assert_eq!(quoted, "\"say \\\"hi\\\"\"");
+    }
+
+    /// The shell parses a whole line before it runs any of it ✓, so a command
+    /// that does not parse does nothing at all ✓: sh -n reads the scripts
+    /// without running them ✓.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_scripts_are_valid_shell() {
+        for script in [
+            super::uninstall_script(),
+            install_script(
+                Path::new("/tmp/com.clashhub.core.plist"),
+                Path::new("/Library/LaunchDaemons/com.clashhub.core.plist"),
+            ),
+        ] {
+            let status = std::process::Command::new("/bin/sh")
+                .arg("-n")
+                .arg("-c")
+                .arg(&script)
+                .status()
+                .expect("sh runs");
+            assert!(status.success(), "脚本不是合法的 shell：{script}");
+        }
     }
 }

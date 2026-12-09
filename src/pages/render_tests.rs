@@ -25,14 +25,32 @@ fn init(cx: &mut gpui_kit::App) {
     crate::features::icons::init(cx);
 }
 
+/// The output of a task the test has already run to completion ✓, e.g. the
+/// window of the test after `run_until_parked` ✓.
+fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+    use std::future::Future as _;
+
+    let mut task = std::pin::pin!(task);
+    match task
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the window of the test has not opened yet"),
+    }
+}
+
 /// Opens a window with the program in it ✓.
+///
+/// The window opens on a later turn of the loop ✓: `open_window` hands back a
+/// task ✓, the test lets the loop run ✓, and takes what the task has ✓.
 fn open(cx: &mut TestAppContext, page: Page) -> (WindowHandle<gpui_kit::base::Root>, Entity<App>) {
-    cx.update(|cx| {
+    let opening = cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
             size: size(px(1400.), px(1000.)),
         };
-        let (window, content) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -40,14 +58,15 @@ fn open(cx: &mut TestAppContext, page: Page) -> (WindowHandle<gpui_kit::base::Ro
             cx,
             move |_, cx| cx.new(|_| App::build_for_test(page)),
         )
-        .expect("the window of the test opens");
-        (
-            window
-                .downcast::<gpui_kit::base::Root>()
-                .expect("the root of the window"),
-            content,
-        )
-    })
+    });
+    cx.run_until_parked();
+    let (window, content) = ready(opening).expect("the window of the test opens");
+    (
+        window
+            .downcast::<gpui_kit::base::Root>()
+            .expect("the root of the window"),
+        content,
+    )
 }
 
 /// Draws the window once ✓ and hands it to the check ✓.
@@ -74,6 +93,40 @@ fn id_of(window: &Window, label: &str) -> ElementId {
         .last()
         .cloned()
         .unwrap_or_else(|| panic!("the element {label} has no id of its own"))
+}
+
+/// The left navigation is drawn with the pages in it ✓.
+///
+/// The pages are reached through it, so a window without it leaves the user
+/// nowhere to go. The navigation takes the height of the shell, so the shell
+/// has to fill the window: without that the navigation gets no height and
+/// nothing of it is drawn, while it still takes its width.
+#[gpui_kit::test]
+fn the_sidebar_lists_the_pages(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Dashboard);
+    draw(cx, window, |window, _cx| {
+        for label in [
+            "首页",
+            "订阅",
+            "节点",
+            "分流策略",
+            "调试",
+            "连接",
+            "日志",
+            "测试",
+            "设置",
+            "程序配置",
+            "内核管理",
+            "Mihomo 配置",
+            "关于",
+        ] {
+            let item = window
+                .try_find_by_label(label)
+                .unwrap_or_else(|| panic!("左侧导航里没有「{label}」"));
+            assert!(item.visible(), "左侧导航的「{label}」没有画出来");
+        }
+    });
 }
 
 /// Entering the core page does not read the version on the UI thread ✓.

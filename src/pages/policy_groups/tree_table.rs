@@ -435,14 +435,16 @@ pub fn tree_move(
     // group itself.
     let dragged = dragged.split('@').next().unwrap_or(dragged);
     let target = target.split('@').next().unwrap_or(target);
+    // The two built-in groups stay where they are: they are neither dragged
+    // nor dropped on.
+    if is_builtin_node(dragged) || is_builtin_node(target) {
+        return None;
+    }
     if dragged_parent.is_empty() {
         if let (Some(moved), Some(target)) = (
             dragged.strip_prefix("policy:"),
             target.strip_prefix("policy:"),
         ) {
-            if moved == DEFAULT_GROUP_ID {
-                return None;
-            }
             return Some(TreeMove::PolicyGroups {
                 moved: moved.to_string(),
                 target: target.to_string(),
@@ -476,13 +478,27 @@ pub fn tree_move(
     })
 }
 
-/// Whether the node can be dragged to another place among its siblings.
-pub fn can_drag(id: &str, parent: &str) -> bool {
-    match id {
-        EXIT_ALL_ID | FALLBACK_ID => false,
-        _ if parent.is_empty() && id.strip_prefix("policy:") == Some(DEFAULT_GROUP_ID) => false,
-        _ => true,
+/// Whether the node of the tree stands for one of the two built-in groups, or
+/// for the root that stands for every exit group.
+///
+/// The built-in 默认节点 holds the exit groups and 漏网之鱼 catches the traffic
+/// that matches no rule: they stay where they are, so nothing is dragged from
+/// or onto them.
+fn is_builtin_node(id: &str) -> bool {
+    let own = id.split('@').next().unwrap_or(id);
+    if own == EXIT_ALL_ID || own == FALLBACK_ID {
+        return true;
     }
+    let group = own
+        .strip_prefix("policy:")
+        .or_else(|| own.strip_prefix("exit:"))
+        .unwrap_or(own);
+    group == DEFAULT_GROUP_ID || group == crate::features::node_groups::FALLBACK_EXIT_ID
+}
+
+/// Whether the node can be dragged to another place among its siblings.
+pub fn can_drag(id: &str, _parent: &str) -> bool {
+    !is_builtin_node(id)
 }
 
 /// One node of the tree.
@@ -604,18 +620,18 @@ pub struct MemberDelegate {
 pub struct DragOver {
     /// The row the pointer is over.
     pub row: usize,
-    /// How far below the top of the row the pointer is, in whole pixels.
-    pub y: f32,
     /// Whether the pointer is in the lower half of the row, so the dragged row
     /// goes after the one it is over.
     pub after: bool,
 }
 
 impl DragOver {
-    /// Where the pointer is in the row it is over.
+    /// The row the pointer is over, and which side of it the dragged row goes.
     pub fn at<T>(row: usize, event: &DragMoveEvent<T>) -> Self {
-        let (y, after) = Self::offset_in(event);
-        Self { row, y, after }
+        Self {
+            row,
+            after: Self::after(event),
+        }
     }
 
     /// Whether the pointer is over the element at all.
@@ -623,13 +639,32 @@ impl DragOver {
         pointer_is_over(event.bounds, event.event.position)
     }
 
-    /// How far below the top of the element the pointer is, in whole pixels,
-    /// and whether it is in the lower half of it.
-    pub fn offset_in<T>(event: &DragMoveEvent<T>) -> (f32, bool) {
+    /// Whether the pointer is in the lower half of the element, so what is
+    /// dragged goes after it.
+    pub fn after<T>(event: &DragMoveEvent<T>) -> bool {
         let height = f32::from(event.bounds.size.height);
         let y = f32::from(event.event.position.y - event.bounds.origin.y).clamp(0., height);
-        // Whole pixels: the line does not move for a fraction of one.
-        (y.round(), y > height / 2.)
+        y > height / 2.
+    }
+}
+
+/// The line that shows where what is dragged goes.
+///
+/// It sits on the edge of the row the pointer is over — the top edge when it
+/// goes before the row, the bottom edge when it goes after it — and spans the
+/// whole row. That is the way the table draws the line of a column that is
+/// dragged to another place.
+pub fn drop_line(after: bool, cx: &gpui_kit::App) -> Div {
+    let line = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(2.))
+        .bg(cx.theme().drag_border);
+    if after {
+        line.bottom_0()
+    } else {
+        line.top_0()
     }
 }
 
@@ -743,6 +778,10 @@ impl MemberDelegate {
         }
         let (member, label) = match self.row(row_ix)? {
             MemberRow::Group { id, name, .. } => {
+                // The two built-in groups stay where they are.
+                if id == DEFAULT_GROUP_ID || id == crate::features::node_groups::FALLBACK_EXIT_ID {
+                    return None;
+                }
                 (PolicyMember::Group { id: id.clone() }, name.clone())
             }
             MemberRow::Node { id, name, .. } => {
@@ -882,16 +921,27 @@ impl MemberDelegate {
         };
         let ticked = self.ticked.iter().any(|ticked| ticked == group_id);
         let group_id = group_id.clone();
-        Checkbox::new(SharedString::from(id.to_string()))
-            .checked(ticked)
-            .accessibility_label(format!("选中 {name}"))
-            .on_click(move |_, window, cx| {
-                // Ticking a group must not make the group use it.
-                cx.stop_propagation();
-                if let Some(app) = app_entity(window, cx) {
-                    app.update(cx, |app, cx| app.toggle_exit_group_selection(&group_id, cx));
-                }
-            })
+        // The box sits in the middle of the cell, the way the box of the
+        // header does, so the two line up.
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Checkbox::new(SharedString::from(id.to_string()))
+                    .checked(ticked)
+                    .accessibility_label(format!("选中 {name}"))
+                    .on_click(move |_, window, cx| {
+                        // Ticking a group must not make the group use it.
+                        cx.stop_propagation();
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| {
+                                app.toggle_exit_group_selection(&group_id, cx)
+                            });
+                        }
+                    }),
+            )
             .into_any_element()
     }
 
@@ -971,6 +1021,14 @@ impl MemberDelegate {
                 });
                 // A row of another table does not belong here.
                 if drag.table != table {
+                    return;
+                }
+                // The two built-in groups stay where they are: nothing is
+                // dropped on them.
+                if matches!(&target, PolicyMember::Group { id }
+                    if id == DEFAULT_GROUP_ID
+                        || id == crate::features::node_groups::FALLBACK_EXIT_ID)
+                {
                     return;
                 }
                 let Some(app) = app_entity(window, cx) else {
@@ -1246,8 +1304,8 @@ impl TableDelegate for MemberDelegate {
         self.draggable(&format!("member-drag-{row_ix}-{col_ix}"), row_ix, cell, cx)
     }
 
-    /// The row: the line that shows where a dragged row goes sits where the
-    /// pointer is, so it follows it across the row.
+    /// The row: the line that shows where a dragged row goes sits on the edge
+    /// of the row the pointer is over.
     fn render_tr(
         &mut self,
         row_ix: usize,
@@ -1257,15 +1315,7 @@ impl TableDelegate for MemberDelegate {
         let table = cx.entity();
         let mut row = div().id(("member-row", row_ix)).relative();
         if let Some(over) = self.drag_over.filter(|over| over.row == row_ix) {
-            row = row.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(over.y))
-                    .h(px(2.))
-                    .bg(cx.theme().primary),
-            );
+            row = row.child(drop_line(over.after, cx));
         }
         row.on_drag_move(move |event: &DragMoveEvent<RowDrag>, _window, cx| {
             // Every row is asked on every move of the pointer: only the one
@@ -1308,7 +1358,11 @@ impl TableDelegate for MemberDelegate {
                 .into_any_element();
         }
         let tickable = self.tickable_ids();
-        let all = !tickable.is_empty() && tickable.iter().all(|id| self.ticked.contains(id));
+        // A table whose rows cannot be ticked has no box to tick them all with.
+        if tickable.is_empty() {
+            return div().w_full().into_any_element();
+        }
+        let all = tickable.iter().all(|id| self.ticked.contains(id));
         div()
             .w_full()
             .flex()
@@ -1499,8 +1553,6 @@ pub struct GroupTree {
 struct TreeDragOver {
     /// The id of the node the pointer is over.
     id: String,
-    /// How far below the top of the row the pointer is, in whole pixels.
-    y: f32,
     /// Whether the pointer is in the lower half of the row, so the dragged node
     /// goes after the one it is over.
     after: bool,
@@ -1623,18 +1675,10 @@ impl Render for GroupTree {
                 .w_full()
                 .min_w_0()
                 .h(px(ROW_HEIGHT));
-            // The line that shows where a dragged node goes sits where the
-            // pointer is.
+            // The line that shows where a dragged node goes sits on the edge
+            // of the row the pointer is over.
             if let Some(over) = drag_over.as_ref().filter(|over| over.id == id) {
-                row = row.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(over.y))
-                        .h(px(2.))
-                        .bg(cx.theme().primary),
-                );
+                row = row.child(drop_line(over.after, cx));
             }
             if depth > 0 {
                 let mut guides = div()
@@ -1738,11 +1782,9 @@ impl Render for GroupTree {
                             });
                             return;
                         }
-                        let (y, after) = DragOver::offset_in(event);
                         let wanted = TreeDragOver {
                             id: move_id.clone(),
-                            y,
-                            after,
+                            after: DragOver::after(event),
                         };
                         tree_for_move.update(cx, |tree, cx| {
                             if tree.drag_over.as_ref() != Some(&wanted) {
@@ -2458,9 +2500,10 @@ mod tests {
     #[test]
     fn the_members_of_a_group_can_be_dragged_but_the_core_entries_cannot() {
         let delegate = delegate_of_the_members();
-        // The built-in group, the exit group and the node are members; their
-        // order is the order the group lists them in.
-        assert!(delegate.drag_of(0).is_some());
+        // The built-in group stays where it is.
+        assert!(delegate.drag_of(0).is_none());
+        // The exit group and the node are members; their order is the order
+        // the group lists them in.
         assert!(delegate.drag_of(1).is_some());
         assert!(delegate.drag_of(2).is_some());
         // DIRECT and REJECT are not members the user arranged.
@@ -2506,16 +2549,21 @@ mod tests {
     #[test]
     fn two_policy_groups_change_places_when_one_is_dropped_on_the_other() {
         assert_eq!(
+            tree_move("policy:p-media", "", "policy:p-other", ""),
+            Some(TreeMove::PolicyGroups {
+                moved: "p-media".to_string(),
+                target: "p-other".to_string(),
+            })
+        );
+        // The built-in group stays where it is: nothing is dropped on it.
+        assert_eq!(
             tree_move(
                 "policy:p-media",
                 "",
                 &format!("policy:{DEFAULT_GROUP_ID}"),
                 ""
             ),
-            Some(TreeMove::PolicyGroups {
-                moved: "p-media".to_string(),
-                target: DEFAULT_GROUP_ID.to_string(),
-            })
+            None
         );
     }
 
@@ -2577,13 +2625,25 @@ mod tests {
         assert!(!can_drag(&built_in, ""));
         assert!(!can_drag(FALLBACK_ID, ""));
         assert!(!can_drag(EXIT_ALL_ID, ""));
-        // The built-in group is a member of 漏网之鱼, so there it can.
-        assert!(can_drag(&built_in, FALLBACK_ID));
+        // The built-in group is a member of 漏网之鱼, and it stays there too.
+        assert!(!can_drag(&built_in, FALLBACK_ID));
+        assert!(!can_drag(&format!("{built_in}@{FALLBACK_ID}"), FALLBACK_ID));
         assert!(can_drag("policy:p-media", ""));
         assert!(can_drag("exit:g1", ""));
         assert_eq!(tree_move(&built_in, "", "policy:p-media", ""), None);
         assert_eq!(tree_move("fallback", "", "policy:p-media", ""), None);
         assert_eq!(tree_move("exit-all", "", "exit:g1", ""), None);
+        // Nothing is dropped on them either: their place does not change.
+        assert_eq!(tree_move("policy:p-media", "", &built_in, ""), None);
+        assert_eq!(
+            tree_move(
+                "exit:g1",
+                FALLBACK_ID,
+                &format!("{built_in}@{FALLBACK_ID}"),
+                FALLBACK_ID
+            ),
+            None
+        );
     }
 
     /// The lines of the tree follow the siblings: a node is the last one of its
@@ -2718,5 +2778,118 @@ mod tests {
         assert!(!pointer_is_over(row, Point::new(px(10.), px(133.))));
         assert!(!pointer_is_over(row, Point::new(px(-1.), px(110.))));
         assert!(!pointer_is_over(row, Point::new(px(301.), px(110.))));
+    }
+
+    /// The table of the members, drawn in a window without a screen.
+    struct TableHarness {
+        rows: Vec<MemberRow>,
+    }
+
+    impl gpui_kit::Render for TableHarness {
+        fn render(
+            &mut self,
+            window: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::component::table::{DataTable, TableState};
+            use gpui_kit::component::Sizable as _;
+
+            let table = window.use_keyed_state(
+                gpui_kit::SharedString::from("test-member-table"),
+                cx,
+                |window, cx| {
+                    TableState::new(MemberDelegate::new(), window, cx)
+                        .sortable(true)
+                        .row_selectable(true)
+                        .col_selectable(false)
+                },
+            );
+            table.update(cx, |table, cx| {
+                if table.delegate_mut().set_rows(
+                    &self.rows,
+                    None,
+                    RowOrder::None,
+                    &Default::default(),
+                    &Default::default(),
+                    None,
+                    &Default::default(),
+                    None,
+                    &[],
+                ) {
+                    cx.notify();
+                }
+            });
+            DataTable::new(&table).with_size(gpui_kit::component::Size::Small)
+        }
+    }
+
+    /// Draws a table over the given rows and hands the window to the check.
+    fn draw_table<R>(
+        cx: &mut gpui_kit::TestAppContext,
+        rows: Vec<MemberRow>,
+        check: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> R,
+    ) -> R {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::AppContext as _;
+
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(move |window, cx| {
+            gpui_kit::base::Root::new(cx.new(|_| TableHarness { rows }), window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            check(window, cx)
+        })
+        .expect("the window of the test is there")
+    }
+
+    /// An exit group as a row of the table.
+    fn exit_row(id: &str, name: &str) -> MemberRow {
+        MemberRow::Group {
+            id: id.to_string(),
+            name: name.to_string(),
+            icon: None,
+            nodes: 1,
+            kind: "手动选择".to_string(),
+        }
+    }
+
+    /// The box that ticks every row of the header lines up with the boxes of
+    /// the rows.
+    #[gpui_kit::test]
+    fn the_box_of_the_header_lines_up_with_the_boxes_of_the_rows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestQueryExt as _;
+
+        draw_table(
+            cx,
+            vec![exit_row("g1", "香港"), exit_row("g2", "日本")],
+            |window, _cx| {
+                let header = window.try_find_by_label("全选").expect("表头有全选框");
+                let row = window.try_find_by_label("选中 香港").expect("行有选择框");
+                assert_eq!(
+                    header.bounds().origin.x,
+                    row.bounds().origin.x,
+                    "表头全选框没有和行的选择框对齐"
+                );
+                assert_eq!(header.bounds().size, row.bounds().size);
+            },
+        );
+    }
+
+    /// A table whose rows cannot be ticked has no box to tick them all with.
+    #[gpui_kit::test]
+    fn a_table_whose_rows_cannot_be_ticked_has_no_box_for_all_of_them(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestQueryExt as _;
+
+        draw_table(cx, vec![node_row("01")], |window, _cx| {
+            assert!(
+                window.try_find_by_label("全选").is_none(),
+                "没有可勾选的行时不应有全选框"
+            );
+        });
     }
 }
