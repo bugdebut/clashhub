@@ -6,6 +6,12 @@ trailer.
 
 ## Unreleased
 
+- 「Mihomo 配置」页按 mihomo 的配置项补全了 ✓：新增全局端口与监听项 ✓、DNS ✓、TUN ✓、嗅探 ✓、TLS ✓，以及
+  `tuic-server` ✓、`iptables` ✓、`experimental` ✓、`clash-for-android` ✓ 四个新段落 ✓；`hosts` ✓、`listeners` ✓、
+  `tunnels` ✓ 这类结构自由的配置项仍然只能改配置文件 ✓。
+
+- 整数配置值不再被写成浮点 ✓：`mixed-port` 这类整数在运行时配置里曾被写成 `7894.0` ✓，现在保存与读回都保持整数 ✓。
+
 - 预置出口分组「低倍率」的图标换成 Qure 的 Magic ✓（原来是不丹国旗，看起来是选错了）。
 
 - 默认策略带上图标了 ✓：预置的 33 个出口分组和 11 个策略组都写进了现在设的图标 ✓；预置出口分组的文件以前只认名字和正则，现在也认 `icon` ✓。

@@ -32,6 +32,10 @@ application:
 
 # 全局配置：https://wiki.metacubex.one/config/general/
 mixed-port: 7894 # 内核的本机代理端口（HTTP 和 SOCKS 都在这个端口上）；出口检测用它来问各个站点看到的是哪个出口地址
+port: 0 # 只开 HTTP 代理的端口；0 是不开
+socks-port: 0 # 只开 SOCKS5 代理的端口；0 是不开
+redir-port: 0 # 透明代理端口（Linux 的 REDIRECT、macOS 的 pf）；0 是不开
+tproxy-port: 0 # 透明代理端口（Linux 的 TPROXY）；0 是不开
 allow-lan: false
 bind-address: "127.0.0.1"
 lan-allowed-ips:
@@ -40,6 +44,10 @@ lan-allowed-ips:
 lan-disallowed-ips: []
 authentication: []
 skip-auth-prefixes: []
+ss-config: "" # Shadowsocks 服务端的配置文件；留空不开
+vmess-config: "" # VMess 服务端的配置文件；留空不开
+inbound-tfo: false # 入站连接开 TCP Fast Open
+inbound-mptcp: false # 入站连接开 MPTCP
 mode: rule
 log-level: warning
 ipv6: false
@@ -53,6 +61,8 @@ external-controller-cors:
   allow-private-network: true
 external-controller-tls: ""
 external-controller-routing-mark: 5566
+external-controller-pipe: "" # 外部控制器的命名管道（仅 Windows）；留空不开
+external-controller-unix: "" # 外部控制器的 Unix 套接字（仅 Linux 和 macOS）；留空不开
 external-doh-server: ""
 secret: ""
 external-ui: "./external-ui"
@@ -69,8 +79,12 @@ tls:
   certificate: ""
   private-key: ""
   ech-key: ""
+  client-auth-type: "" # 客户端证书的校验方式；留空不校验
+  client-auth-cert: "" # 校验客户端证书用的证书；留空用 tls.certificate
+  custom-certifactes: [] # 额外的证书（内核的字段名就是这个拼写）
 geodata-mode: false
 geodata-loader: memconservative
+geosite-matcher: "" # 规则集里 geosite 的匹配器；留空用内核默认的
 geo-auto-update: true
 geo-update-interval: 24
 geox-url:
@@ -85,12 +99,15 @@ etag-support: true
 dns:
   enable: true
   cache-algorithm: arc
+  cache-max-size: 0 # DNS 缓存最多存多少条；0 是内核默认
   prefer-h3: false
   use-hosts: true
   use-system-hosts: true
   respect-rules: true
   listen: 127.0.0.1:1053
+  listen-routing-mark: 0 # DNS 监听端口的路由标记；0 是不设
   ipv6: false
+  ipv6-timeout: 100 # 等 IPv6 的 DNS 结果多久，单位是毫秒
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
@@ -121,6 +138,9 @@ dns:
   fallback-filter:
     geoip: true
     geoip-code: CN
+    ipcidr: [] # 这些网段的 IP 不走 fallback
+    domain: [] # 这些域名不走 fallback
+    geosite: [] # 这些 geosite 里的域名不走 fallback
   fallback-lazy-query: false
   nameserver-policy:
     "geosite:private": system
@@ -191,11 +211,29 @@ tun:
     - 10
   include-package: []
   exclude-package: []
+  auto-redirect-input-mark: 0 # 自动重定向的输入标记；0 是内核默认
+  auto-redirect-output-mark: 0 # 自动重定向的输出标记；0 是内核默认
+  auto-redirect-iproute2-fallback-rule-index: 0 # 自动重定向的 iproute2 兜底规则序号
+  loopback-address: [] # TUN 设备用的回环地址
+  exclude-src-port: [] # 这些来源端口不走 TUN
+  exclude-src-port-range: [] # 这些来源端口区间不走 TUN
+  exclude-dst-port: [] # 这些目标端口不走 TUN
+  exclude-dst-port-range: [] # 这些目标端口区间不走 TUN
+  icmp-timeout: 0 # ICMP 的超时，单位是毫秒；0 是内核默认
+  disable-icmp-forwarding: false # 不转发 ICMP
+  file-descriptor: 0 # TUN 设备用的文件描述符；0 是内核自己开
+  inet4-route-address: [] # 只给 IPv4 用的路由地址
+  inet6-route-address: [] # 只给 IPv6 用的路由地址
+  inet4-route-exclude-address: [] # 只给 IPv4 用的排除地址
+  inet6-route-exclude-address: [] # 只给 IPv6 用的排除地址
+  processors-per-channel: 1 # 每个通道用几个处理器；1 省内存
 
 # 嗅探配置：https://wiki.metacubex.one/config/sniff/
 sniffer:
   enable: true
   parse-pure-ip: true
+  sniffing: [] # 只嗅探这些协议（TLS、HTTP、QUIC）；留空按 sniff 里的端口
+  force-domain: [] # 这些域名强制嗅探
   force-dns-mapping: true
   override-destination: false
   sniff:
@@ -258,3 +296,38 @@ ntp:
   port: 123
   interval: 30
   dialer-proxy: DIRECT
+
+
+# TUIC 服务端
+tuic-server:
+  enable: false
+  listen: ""
+  token: []
+  certificate: ""
+  private-key: ""
+  congestion-controller: ""
+  max-idle-time: 15000
+  authentication-timeout: 1000
+  alpn:
+    - h3
+  max-udp-relay-packet-size: 1500
+  cwnd: 0
+
+# iptables 转发：只在 Linux 上生效
+iptables:
+  enable: false
+  inbound-interface: lo
+  bypass: []
+  dns-redirect: true
+
+# 实验性选项
+experimental:
+  fingerprints: []
+  quic-go-disable-gso: false
+  quic-go-disable-ecn: true
+  dialer-ip4p-convert: false
+
+# Clash for Android 的选项：只在 Android 上生效
+clash-for-android:
+  append-system-dns: false
+  ui-subtitle-pattern: ""

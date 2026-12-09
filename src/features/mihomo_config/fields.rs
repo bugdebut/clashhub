@@ -683,6 +683,289 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
             scope: PlatformScope::Any,
         },
 
+
+        // ---------------------------------------------------------- 补全的配置项
+        "port" => FieldMeta {
+            title: "HTTP 代理端口",
+            description: "只开 HTTP 代理的端口；0 是不开",
+            scope: PlatformScope::Any,
+        },
+        "socks-port" => FieldMeta {
+            title: "SOCKS5 代理端口",
+            description: "只开 SOCKS5 代理的端口；0 是不开",
+            scope: PlatformScope::Any,
+        },
+        "redir-port" => FieldMeta {
+            title: "透明代理端口",
+            description: "Linux 的 REDIRECT 和 macOS 的 pf 用的端口；0 是不开",
+            scope: PlatformScope::Any,
+        },
+        "tproxy-port" => FieldMeta {
+            title: "TPROXY 端口",
+            description: "Linux 的 TPROXY 用的端口；0 是不开",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "ss-config" => FieldMeta {
+            title: "Shadowsocks 服务端配置",
+            description: "Shadowsocks 服务端的配置文件；留空不开",
+            scope: PlatformScope::Any,
+        },
+        "vmess-config" => FieldMeta {
+            title: "VMess 服务端配置",
+            description: "VMess 服务端的配置文件；留空不开",
+            scope: PlatformScope::Any,
+        },
+        "inbound-tfo" => FieldMeta {
+            title: "入站 TCP Fast Open",
+            description: "入站连接开 TCP Fast Open",
+            scope: PlatformScope::Any,
+        },
+        "inbound-mptcp" => FieldMeta {
+            title: "入站 MPTCP",
+            description: "入站连接开 MPTCP",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-pipe" => FieldMeta {
+            title: "外部控制器管道",
+            description: "外部控制器的命名管道；仅 Windows，留空不开",
+            scope: PlatformScope::Any,
+        },
+        "external-controller-unix" => FieldMeta {
+            title: "外部控制器套接字",
+            description: "外部控制器的 Unix 套接字；仅 Linux 和 macOS，留空不开",
+            scope: PlatformScope::Any,
+        },
+        "geosite-matcher" => FieldMeta {
+            title: "geosite 匹配器",
+            description: "规则集里 geosite 的匹配器；留空用内核默认的",
+            scope: PlatformScope::Any,
+        },
+        "dns.ipv6-timeout" => FieldMeta {
+            title: "IPv6 超时",
+            description: "等 IPv6 的 DNS 结果多久，单位是毫秒",
+            scope: PlatformScope::Any,
+        },
+        "dns.listen-routing-mark" => FieldMeta {
+            title: "DNS 路由标记",
+            description: "DNS 监听端口的路由标记；0 是不设",
+            scope: PlatformScope::Any,
+        },
+        "dns.cache-max-size" => FieldMeta {
+            title: "缓存上限",
+            description: "DNS 缓存最多存多少条；0 是内核默认",
+            scope: PlatformScope::Any,
+        },
+        "tun.auto-redirect-input-mark" => FieldMeta {
+            title: "自动重定向的输入标记",
+            description: "自动重定向的输入标记；0 是内核默认",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.auto-redirect-output-mark" => FieldMeta {
+            title: "自动重定向的输出标记",
+            description: "自动重定向的输出标记；0 是内核默认",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.auto-redirect-iproute2-fallback-rule-index" => FieldMeta {
+            title: "兜底规则序号",
+            description: "自动重定向的 iproute2 兜底规则序号；0 是内核默认",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.loopback-address" => FieldMeta {
+            title: "回环地址",
+            description: "TUN 设备用的回环地址",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.exclude-src-port" => FieldMeta {
+            title: "排除的来源端口",
+            description: "这些来源端口不走 TUN",
+            scope: PlatformScope::Any,
+        },
+        "tun.exclude-src-port-range" => FieldMeta {
+            title: "排除的来源端口区间",
+            description: "这些来源端口区间不走 TUN，如 1000-2000",
+            scope: PlatformScope::Any,
+        },
+        "tun.exclude-dst-port" => FieldMeta {
+            title: "排除的目标端口",
+            description: "这些目标端口不走 TUN",
+            scope: PlatformScope::Any,
+        },
+        "tun.exclude-dst-port-range" => FieldMeta {
+            title: "排除的目标端口区间",
+            description: "这些目标端口区间不走 TUN，如 1000-2000",
+            scope: PlatformScope::Any,
+        },
+        "tun.icmp-timeout" => FieldMeta {
+            title: "ICMP 超时",
+            description: "ICMP 的超时，单位是毫秒；0 是内核默认",
+            scope: PlatformScope::Any,
+        },
+        "tun.disable-icmp-forwarding" => FieldMeta {
+            title: "不转发 ICMP",
+            description: "不转发 ICMP",
+            scope: PlatformScope::Any,
+        },
+        "tun.file-descriptor" => FieldMeta {
+            title: "文件描述符",
+            description: "TUN 设备用的文件描述符；0 是内核自己开",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "tun.inet4-route-address" => FieldMeta {
+            title: "IPv4 路由地址",
+            description: "只给 IPv4 用的路由地址",
+            scope: PlatformScope::Any,
+        },
+        "tun.inet6-route-address" => FieldMeta {
+            title: "IPv6 路由地址",
+            description: "只给 IPv6 用的路由地址",
+            scope: PlatformScope::Any,
+        },
+        "tun.inet4-route-exclude-address" => FieldMeta {
+            title: "IPv4 排除地址",
+            description: "只给 IPv4 用的排除地址",
+            scope: PlatformScope::Any,
+        },
+        "tun.inet6-route-exclude-address" => FieldMeta {
+            title: "IPv6 排除地址",
+            description: "只给 IPv6 用的排除地址",
+            scope: PlatformScope::Any,
+        },
+        "tun.processors-per-channel" => FieldMeta {
+            title: "每通道处理器数",
+            description: "每个通道用几个处理器；1 省内存",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.sniffing" => FieldMeta {
+            title: "嗅探的协议",
+            description: "只嗅探这些协议（TLS、HTTP、QUIC）；留空按 sniff 里的端口",
+            scope: PlatformScope::Any,
+        },
+        "sniffer.force-domain" => FieldMeta {
+            title: "强制嗅探的域名",
+            description: "这些域名强制嗅探",
+            scope: PlatformScope::Any,
+        },
+        "tls.client-auth-type" => FieldMeta {
+            title: "客户端证书校验方式",
+            description: "校验客户端证书的方式；留空不校验",
+            scope: PlatformScope::Any,
+        },
+        "tls.client-auth-cert" => FieldMeta {
+            title: "校验用的证书",
+            description: "校验客户端证书用的证书；留空用 tls.certificate",
+            scope: PlatformScope::Any,
+        },
+        "tls.custom-certifactes" => FieldMeta {
+            title: "额外的证书",
+            description: "额外的证书（内核的字段名就是这个拼写）",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.enable" => FieldMeta {
+            title: "启用 TUIC 服务端",
+            description: "在内核里开一个 TUIC 服务端",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.listen" => FieldMeta {
+            title: "监听地址",
+            description: "TUIC 服务端监听的地址和端口；留空不开",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.token" => FieldMeta {
+            title: "令牌",
+            description: "客户端连上来用的令牌",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.certificate" => FieldMeta {
+            title: "证书",
+            description: "TLS 证书的路径",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.private-key" => FieldMeta {
+            title: "私钥",
+            description: "TLS 私钥的路径",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.congestion-controller" => FieldMeta {
+            title: "拥塞控制",
+            description: "拥塞控制算法；留空用内核默认的",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.max-idle-time" => FieldMeta {
+            title: "最大空闲时间",
+            description: "连接空闲多久就断开，单位是毫秒",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.authentication-timeout" => FieldMeta {
+            title: "认证超时",
+            description: "客户端多久没认证就断开，单位是毫秒",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.alpn" => FieldMeta {
+            title: "ALPN",
+            description: "TLS 的 ALPN",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.max-udp-relay-packet-size" => FieldMeta {
+            title: "UDP 中继包上限",
+            description: "UDP 中继包的最大长度",
+            scope: PlatformScope::Any,
+        },
+        "tuic-server.cwnd" => FieldMeta {
+            title: "初始拥塞窗口",
+            description: "初始拥塞窗口；0 是内核默认",
+            scope: PlatformScope::Any,
+        },
+        "iptables.enable" => FieldMeta {
+            title: "启用 iptables 转发",
+            description: "用 iptables 把流量转发到 TUN",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "iptables.inbound-interface" => FieldMeta {
+            title: "入站网卡",
+            description: "从哪个网卡进来的流量转发到 TUN",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "iptables.bypass" => FieldMeta {
+            title: "绕过",
+            description: "这些地址不转发",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "iptables.dns-redirect" => FieldMeta {
+            title: "DNS 重定向",
+            description: "把 53 端口的 DNS 请求转到内核",
+            scope: PlatformScope::Only(Platform::Linux),
+        },
+        "experimental.fingerprints" => FieldMeta {
+            title: "指纹",
+            description: "TLS 指纹的列表",
+            scope: PlatformScope::Any,
+        },
+        "experimental.quic-go-disable-gso" => FieldMeta {
+            title: "禁用 QUIC GSO",
+            description: "关掉 QUIC 的 GSO",
+            scope: PlatformScope::Any,
+        },
+        "experimental.quic-go-disable-ecn" => FieldMeta {
+            title: "禁用 QUIC ECN",
+            description: "关掉 QUIC 的 ECN；不支持 ECN 的网络会卡住",
+            scope: PlatformScope::Any,
+        },
+        "experimental.dialer-ip4p-convert" => FieldMeta {
+            title: "IP4P 转换",
+            description: "拨号时把 IPv4 映射成 IPv6 的 IP4P 地址",
+            scope: PlatformScope::Any,
+        },
+        "clash-for-android.append-system-dns" => FieldMeta {
+            title: "追加系统 DNS",
+            description: "把系统的 DNS 服务器追加到 DNS 列表",
+            scope: PlatformScope::Only(Platform::Android),
+        },
+        "clash-for-android.ui-subtitle-pattern" => FieldMeta {
+            title: "副标题样式",
+            description: "界面上副标题的写法",
+            scope: PlatformScope::Only(Platform::Android),
+        },
+
         _ => return None,
     })
 }

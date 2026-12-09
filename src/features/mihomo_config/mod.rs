@@ -147,6 +147,10 @@ impl MihomoSettings {
         match read_overrides(&path) {
             Ok(Some(overrides)) => {
                 settings.values = deep_merge(&settings.default_root, &overrides);
+                // A whole number that an older version saved as a float is
+                // read as an integer again.
+                let default_root = settings.default_root.clone();
+                keep_integer_types(&default_root, &mut settings.values);
                 for path in REMOVED_OPTIONS {
                     remove_value_at(&mut settings.values, path);
                 }
@@ -256,7 +260,7 @@ impl MihomoSettings {
     }
 
     pub fn set_number(cx: &mut App, path: &str, value: f64) {
-        Self::set_value(cx, path, Value::from(value), false);
+        Self::set_value(cx, path, number_setting(value), false);
     }
 
     pub fn is_modified(cx: &App) -> bool {
@@ -620,6 +624,49 @@ fn read_overrides(path: &Path) -> Result<Option<Value>, String> {
     mihomo_root(&document).map(Some)
 }
 
+/// The value a number typed into the page takes.
+///
+/// A whole number stays an integer: the kernel reads ports, timeouts and sizes as integers, and
+/// `7894.0` in the runtime configuration is not what the user typed.
+fn number_setting(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() <= 9.0e15 {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    }
+}
+
+/// Puts the numbers of the saved overrides back into the type the default has.
+///
+/// An integer that was written as a float (`7894.0`) is read as an integer again, so a
+/// configuration saved by an older version does not carry the float into the runtime file.
+fn keep_integer_types(default: &Value, values: &mut Value) {
+    match (default, values) {
+        (Value::Mapping(default), Value::Mapping(values)) => {
+            for (key, default_value) in default {
+                if let Some(value) = values.get_mut(key) {
+                    keep_integer_types(default_value, value);
+                }
+            }
+        }
+        (Value::Sequence(default), Value::Sequence(values)) => {
+            for (default_value, value) in default.iter().zip(values.iter_mut()) {
+                keep_integer_types(default_value, value);
+            }
+        }
+        (Value::Number(default), Value::Number(value))
+            if (default.is_i64() || default.is_u64()) && !value.is_i64() && !value.is_u64() =>
+        {
+            if let Some(float) = value.as_f64() {
+                if float.fract() == 0.0 && float.abs() <= 9.0e15 {
+                    *value = serde_yaml::Number::from(float as i64);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn build_groups(root: &Value) -> Result<Vec<ConfigGroup>, String> {
     let root = root
         .as_mapping()
@@ -812,6 +859,31 @@ fn field_kind(path: &str, value: &Value) -> ConfigFieldKind {
 
 #[cfg(test)]
 mod tests {
+    /// A whole number typed into the page stays an integer ✓.
+    #[test]
+    fn a_whole_number_stays_an_integer() {
+        let value = number_setting(7894.0);
+        assert_eq!(value.as_i64(), Some(7894), "the port is an integer");
+        assert!(value.as_f64().is_some(), "it still reads as a number");
+        // A number with a fraction stays what it is ✓.
+        assert_eq!(number_setting(1.5).as_f64(), Some(1.5));
+    }
+
+    /// A whole number that was saved as a float is read as an integer again ✓.
+    #[test]
+    fn a_whole_number_saved_as_a_float_is_read_as_an_integer() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let saved: Value = serde_yaml::from_str("mixed-port: 7894.0\n").unwrap();
+        let mut values = deep_merge(&settings.default_root, &saved);
+        keep_integer_types(&settings.default_root, &mut values);
+        assert_eq!(
+            value_at(&values, "mixed-port").and_then(Value::as_i64),
+            Some(7894)
+        );
+        let yaml = serde_yaml::to_string(&values).unwrap();
+        assert!(yaml.contains("mixed-port: 7894\n"), "{yaml}");
+    }
+
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
