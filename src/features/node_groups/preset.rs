@@ -1,8 +1,8 @@
 //! The exit groups the program ships with.
 //!
-//! The file `src/config/default_exit_groups.yaml` holds the groups: a name and
-//! the regular expression that picks the nodes. They are the groups a user
-//! usually wants, so a new installation starts with them.
+//! The file `src/config/default_exit_groups.yaml` holds the groups: a name, the
+//! regular expression that picks the nodes, and the icon the group shows. They
+//! are the groups a user usually wants, so a new installation starts with them.
 //!
 //! The groups are ordinary groups once they are in the database: they can be
 //! renamed, their conditions changed, disabled and deleted. A group the
@@ -19,9 +19,14 @@ pub const DEFAULT_EXIT_GROUPS_YAML: &str = include_str!("../../config/default_ex
 /// The groups the program ships with.
 ///
 /// Every group picks its nodes with one regular expression ✓, on the name the
-/// node page shows ✓.
+/// node page shows ✓, and shows the icon the file gives it ✓.
 pub fn groups() -> Result<Vec<NodeGroup>, String> {
-    let document: Value = serde_yaml::from_str(DEFAULT_EXIT_GROUPS_YAML)
+    groups_of(DEFAULT_EXIT_GROUPS_YAML)
+}
+
+/// The groups of a file with the shape of the one the program ships with.
+fn groups_of(content: &str) -> Result<Vec<NodeGroup>, String> {
+    let document: Value = serde_yaml::from_str(content)
         .map_err(|error| format!("预置出口分组文件解析失败：{error}"))?;
     let list = document
         .get("groups")
@@ -45,6 +50,7 @@ pub fn groups() -> Result<Vec<NodeGroup>, String> {
             operator: ConditionOperator::Matches,
             value: pattern,
         }];
+        group.icon = text(mapping, "icon");
         groups.push(group);
     }
     Ok(groups)
@@ -140,5 +146,20 @@ mod tests {
             !missing.iter().any(|group| group.name == "香港"),
             "the group of the machine is the one that stays"
         );
+    }
+    /// A preset group keeps the icon the file gives it ✓.
+    #[test]
+    fn a_preset_group_keeps_the_icon_the_file_gives_it() {
+        let groups = groups_of(
+            "groups:\n  - name: 香港\n    pattern: 'HK'\n    icon: https://example.com/hk.png\n",
+        )
+        .unwrap();
+        assert_eq!(
+            groups[0].icon.as_deref(),
+            Some("https://example.com/hk.png")
+        );
+        // A group without an icon has none ✓.
+        let plain = groups_of("groups:\n  - name: 日本\n    pattern: 'JP'\n").unwrap();
+        assert_eq!(plain[0].icon, None);
     }
 }
