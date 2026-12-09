@@ -84,7 +84,7 @@ groups:
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/home.png
   - name: 低倍率
     pattern: '(?i)(0\.[0-9]+|1\.0)\s*[xX倍率]'
-    icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/bt.svg
+    icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Magic.png
   - name: 标准倍率
     pattern: '(?i)(?:^|[^0-9.])1(?:\.0+)?\s*[xX倍率]'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/SSID_1.png
