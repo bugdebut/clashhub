@@ -9,7 +9,8 @@ use super::model::{SubscriptionPayload, SubscriptionUsage};
 use super::parser::{decode_profile_text, parse_filename_header, parse_subinfo_header};
 use super::share_links::{convert_share_links, looks_like_share_links};
 
-pub const DEFAULT_USER_AGENT: &str = "clash.mate";
+/// The agent the program asks with when the user does not name one.
+pub const DEFAULT_USER_AGENT: &str = "clash.verge/v2.5.2";
 const MAX_PROFILE_BYTES: usize = 10 * 1024 * 1024;
 /// How long a subscription request may take, from connecting to the last byte.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -203,8 +204,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_user_agent_is_clash_mate() {
-        assert_eq!(DEFAULT_USER_AGENT, "clash.mate");
+    fn the_default_user_agent_is_clash_verge() {
+        assert_eq!(DEFAULT_USER_AGENT, "clash.verge/v2.5.2");
     }
 
     #[test]

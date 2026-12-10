@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 订阅下载的默认 User-Agent 换成了 `clash.verge/v2.5.2` ✓：之前用的 `clash.mate` ✓，有的订阅站点不认它 ✓，下载就失败了 ✓。
+
 - 内核下载解压修好了 ✓：mihomo 的 Windows 压缩包里是 `mihomo-windows-amd64-v3.exe` 这类文件名 ✓，不是 `mihomo.exe` ✓，程序之前按固定名字找，所以报「decompression failed: entry mihomo.exe: specified file not found in archive」✓；现在先按资源名找 ✓，找不到就取压缩包里那个内核 ✓。
 
 - 内核按 CPU 挑最好的版本 ✓：v3 ✓、v2 ✓、v1 ✓、compatible ✓ 一级一级往下找 ✓，发布里没有那一档时用下一档 ✓，不会因为「没有这个文件」而装不上 ✓。
