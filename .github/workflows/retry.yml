@@ -47,5 +47,8 @@ jobs:
           fi
           for job in $jobs; do
             echo "running job $job again"
-            gh run rerun "$RUN_ID" --job "$job"
+            # The API of the job is used, not `gh run rerun`: that one wants a
+            # git repository around it to find the repository, and the runner
+            # of this job has no repository ✓.
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"
           done
