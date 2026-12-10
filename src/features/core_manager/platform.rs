@@ -53,7 +53,19 @@ impl MihomoPlatform {
 
     /// Builds the expected asset name for a given release tag.
     pub fn asset_name(&self, tag: &str) -> String {
-        let level_suffix = self.level.map(|l| format!("-{l}")).unwrap_or_default();
+        self.asset_name_of_level(self.level.unwrap_or_default(), tag)
+    }
+
+    /// Builds the asset name of a given level for a given release tag.
+    ///
+    /// An empty level is the asset without a level: the one that runs
+    /// everywhere.
+    fn asset_name_of_level(&self, level: &str, tag: &str) -> String {
+        let level_suffix = if level.is_empty() {
+            String::new()
+        } else {
+            format!("-{level}")
+        };
         format!(
             "mihomo-{}-{}{}-{}.{}",
             self.os,
@@ -64,12 +76,53 @@ impl MihomoPlatform {
         )
     }
 
+    /// Builds the names of the assets that fit this platform, the best first.
+    ///
+    /// The best one is the one the processor can run: the level of the
+    /// processor is used. The ones below it are the fallbacks, so a release
+    /// that has no asset of that level is still usable.
+    pub fn asset_names(&self, tag: &str) -> Vec<String> {
+        let mut names = vec![self.asset_name(tag)];
+        for level in self.fallback_levels() {
+            let name = self.asset_name_of_level(level, tag);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        // The asset without a level runs on every processor of this kind.
+        let plain = self.asset_name_of_level("", tag);
+        if !names.contains(&plain) {
+            names.push(plain);
+        }
+        names
+    }
+
+    /// The levels below the one of the processor, the best first.
+    fn fallback_levels(&self) -> Vec<&'static str> {
+        match self.level {
+            Some("v3") => vec!["v2", "v1", "compatible"],
+            Some("v2") => vec!["v1", "compatible"],
+            Some("compatible") => vec!["v1"],
+            Some(_) => vec!["v1", "compatible"],
+            None => vec![],
+        }
+    }
+
     /// Returns the executable name inside the archive.
-    pub fn binary_name_in_archive(&self) -> &'static str {
+    ///
+    /// The release names the file after the asset, so the name of the file is
+    /// the name of the asset without its version: the archive
+    /// `mihomo-windows-amd64-v3-v1.19.34.zip` holds the file
+    /// `mihomo-windows-amd64-v3.exe`.
+    pub fn binary_name_in_archive(&self) -> String {
         if self.os == "windows" {
-            "mihomo.exe"
+            let level = self
+                .level
+                .map(|level| format!("-{level}"))
+                .unwrap_or_default();
+            format!("mihomo-{}-{}{}.exe", self.os, self.arch, level)
         } else {
-            "mihomo"
+            "mihomo".to_string()
         }
     }
 }
@@ -134,6 +187,58 @@ mod tests {
         assert_eq!(
             platform.asset_name("v1.19.33"),
             "mihomo-darwin-arm64-v1.19.33.gz"
+        );
+    }
+
+    /// The assets are tried from the best one to the one that runs everywhere.
+    #[test]
+    fn the_assets_are_tried_from_the_best_one_to_the_one_that_runs_everywhere() {
+        let platform = MihomoPlatform {
+            os: "windows",
+            arch: "amd64",
+            level: Some("v3"),
+        };
+        assert_eq!(
+            platform.asset_names("v1.19.34"),
+            vec![
+                "mihomo-windows-amd64-v3-v1.19.34.zip",
+                "mihomo-windows-amd64-v2-v1.19.34.zip",
+                "mihomo-windows-amd64-v1-v1.19.34.zip",
+                "mihomo-windows-amd64-compatible-v1.19.34.zip",
+                "mihomo-windows-amd64-v1.19.34.zip",
+            ]
+        );
+        let arm = MihomoPlatform {
+            os: "darwin",
+            arch: "arm64",
+            level: None,
+        };
+        assert_eq!(
+            arm.asset_names("v1.19.34"),
+            vec!["mihomo-darwin-arm64-v1.19.34.gz"]
+        );
+    }
+
+    /// The file of the archive is named after the asset, without its version.
+    #[test]
+    fn the_name_of_the_file_in_the_archive_is_the_name_of_the_asset_without_its_version() {
+        let platform = MihomoPlatform {
+            os: "windows",
+            arch: "amd64",
+            level: Some("v3"),
+        };
+        assert_eq!(
+            platform.binary_name_in_archive(),
+            "mihomo-windows-amd64-v3.exe"
+        );
+        let compatible = MihomoPlatform {
+            os: "windows",
+            arch: "amd64",
+            level: Some("compatible"),
+        };
+        assert_eq!(
+            compatible.binary_name_in_archive(),
+            "mihomo-windows-amd64-compatible.exe"
         );
     }
 

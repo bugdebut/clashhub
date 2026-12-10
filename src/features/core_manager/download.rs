@@ -140,12 +140,16 @@ fn find_asset<'a>(
     release: &'a Release,
     platform: &MihomoPlatform,
 ) -> Result<&'a Asset, DownloadError> {
-    let expected = platform.asset_name(&release.tag_name);
-    release
-        .assets
-        .iter()
-        .find(|a| a.name == expected)
-        .ok_or_else(|| DownloadError::AssetNotFound(expected))
+    // The asset the processor can run is the first one; the ones below it
+    // are the fallbacks, so a release that has no asset of that level is still
+    // usable.
+    let names = platform.asset_names(&release.tag_name);
+    for name in &names {
+        if let Some(asset) = release.assets.iter().find(|asset| &asset.name == name) {
+            return Ok(asset);
+        }
+    }
+    Err(DownloadError::AssetNotFound(names.join(", ")))
 }
 
 /// Downloads the asset at `url` to `temp_path`, reporting progress via `progress`.
@@ -197,7 +201,11 @@ fn install_from_archive(
     destination: &Path,
 ) -> Result<(), DownloadError> {
     if platform.archive_extension() == "zip" {
-        install_from_zip(archive_path, platform.binary_name_in_archive(), destination)
+        install_from_zip(
+            archive_path,
+            &platform.binary_name_in_archive(),
+            destination,
+        )
     } else {
         install_from_gz(archive_path, destination)
     }
@@ -220,13 +228,56 @@ fn install_from_zip(
     let mut archive = ZipArchive::new(BufReader::new(input))
         .map_err(|e| DownloadError::Decompress(e.to_string()))?;
 
+    // The release names the file after the asset, so the name is looked for
+    // first. A release that names it another way still puts the executable
+    // alone in the archive, so that file is used.
+    let index = match archive_index_of(&mut archive, entry_name) {
+        Some(index) => index,
+        None => archive_index_of_first_file(&mut archive).ok_or_else(|| {
+            DownloadError::Decompress(format!(
+                "the archive has no file, {entry_name} is not in it"
+            ))
+        })?,
+    };
+
     let mut entry = archive
-        .by_name(entry_name)
-        .map_err(|e| DownloadError::Decompress(format!("entry {entry_name}: {e}")))?;
+        .by_index(index)
+        .map_err(|e| DownloadError::Decompress(e.to_string()))?;
 
     let mut output = File::create(destination)?;
     io::copy(&mut entry, &mut output)?;
     Ok(())
+}
+
+/// The index of the file with the given name in the archive.
+fn archive_index_of<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+) -> Option<usize> {
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).ok()?;
+        if entry.name() == name {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// The index of the first file of the archive.
+///
+/// The folders of the archive and the files of macOS are left out: they are
+/// not the executable.
+fn archive_index_of_first_file<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> Option<usize> {
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).ok()?;
+        if entry.is_dir() || entry.name().starts_with("__MACOSX/") {
+            continue;
+        }
+        return Some(index);
+    }
+    None
 }
 
 /// Sets executable permissions on Unix systems.
@@ -312,6 +363,55 @@ fn download_release(
 mod tests {
     use super::*;
 
+    /// A directory of the test, gone when the test is done.
+    fn temporary_directory(name: &str) -> std::path::PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("clashhub-zip-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    /// Writes an archive with one file in it.
+    fn write_zip(path: &Path, name: &str, content: &[u8]) {
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(content).unwrap();
+        writer.finish().unwrap();
+    }
+
+    /// The file of the archive is installed even when the release names it
+    /// another way than the program expects.
+    #[test]
+    fn a_file_with_another_name_is_installed_anyway() {
+        let directory = temporary_directory("other-name");
+        let archive = directory.join("mihomo.zip");
+        let destination = directory.join("mihomo.exe");
+        write_zip(&archive, "mihomo-windows-amd64-v3.exe", b"the core");
+
+        install_from_zip(&archive, "mihomo.exe", &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"the core");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    /// The file with the expected name is installed.
+    #[test]
+    fn the_file_with_the_expected_name_is_installed() {
+        let directory = temporary_directory("expected-name");
+        let archive = directory.join("mihomo.zip");
+        let destination = directory.join("mihomo.exe");
+        write_zip(&archive, "mihomo-windows-amd64-v3.exe", b"the core");
+
+        install_from_zip(&archive, "mihomo-windows-amd64-v3.exe", &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"the core");
+        let _ = fs::remove_dir_all(directory);
+    }
+
     #[test]
     fn parse_release_json() {
         let json = r#"{
@@ -364,6 +464,30 @@ mod tests {
         };
         let asset = find_asset(&release, &platform).unwrap();
         assert_eq!(asset.size, 200);
+    }
+
+    /// A release without the asset of the level of the processor still works:
+    /// the asset of a lower level is used.
+    #[test]
+    fn a_release_without_the_best_asset_uses_the_one_below_it() {
+        let release = Release {
+            tag_name: "v1.19.34".to_string(),
+            body: None,
+            prerelease: false,
+            draft: false,
+            assets: vec![Asset {
+                name: "mihomo-windows-amd64-v2-v1.19.34.zip".to_string(),
+                browser_download_url: "https://example.com/v2.zip".to_string(),
+                size: 100,
+            }],
+        };
+        let platform = MihomoPlatform {
+            os: "windows",
+            arch: "amd64",
+            level: Some("v3"),
+        };
+        let asset = find_asset(&release, &platform).unwrap();
+        assert_eq!(asset.name, "mihomo-windows-amd64-v2-v1.19.34.zip");
     }
 
     #[test]
