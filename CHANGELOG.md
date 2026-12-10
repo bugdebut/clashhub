@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 没拿到机器的作业会自动重跑了 ✓：新工作流在 CI / Build 完成后 ✓，只把「排队被取消、从没拿到机器」的作业重跑（`gh run rerun --job`）✓，真正跑过并失败的不动 ✓；最多 4 次尝试 ✓，超过一小时的运行不再重跑 ✓。
+
 - macOS 上也能开机自启动了 ✓：「开机自启动」开关在 macOS 上可点 ✓，写的是当前用户的登录项 `~/Library/LaunchAgents/com.clashhub.app.plist` ✓（登录时由 launchd 启动 ✓，只在有窗口服务器的会话里 ✓，不需要管理员权限 ✓）；程序被挪动后启动会把登录项改到新位置 ✓。Windows 的做法不动 ✓。
 
 - 外网 DNS 跟着 TUN 走，由内核服务定时检查 ✓：代理守卫不碰 DNS ✓（它守的是代理 ✓）；TUN 开着且「外网 DNS」非空时 ✓，服务每分钟逐个网络服务比对并改回 ✓。依据是 mihomo 文档：macOS 上 `dns-mode` 默认 `disabled` ✓，`dns-hijack` 劫持不到发往局域网的 DNS 请求 ✓。

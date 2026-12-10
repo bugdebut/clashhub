@@ -1,0 +1,51 @@
+name: Retry
+
+# The macOS machines of GitHub are not always to be had: a job can wait in the
+# queue for a quarter of an hour and be cancelled without ever getting one.
+# This runs such jobs again, and only those: a job that ran and failed is a
+# failure of the code, and is left alone.
+
+on:
+  workflow_run:
+    workflows: [CI, Build]
+    types: [completed]
+    branches: [main]
+
+# Running a job again is writing to the runs of the repository.
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Run again what never got a machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The first try is attempt 1; three more are allowed.
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    steps:
+      - name: Run the jobs that never got a machine again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          CREATED_AT: ${{ github.event.workflow_run.created_at }}
+        run: |
+          set -eu
+          # A second limit that does not depend on the attempt number: a run
+          # that is older than an hour is not run again.
+          now="$(date -u +%s)"
+          created="$(date -u -d "$CREATED_AT" +%s)"
+          if [ "$((now - created))" -gt 3600 ]; then
+            echo "the run is older than an hour; nothing to run again"
+            exit 0
+          fi
+          # `runner_id` is 0 for a job that never got a machine.
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate \
+            -q '.jobs[] | select(.conclusion == "cancelled" and .runner_id == 0) | .id')"
+          if [ -z "$jobs" ]; then
+            echo "every job that was cancelled had a machine; nothing to run again"
+            exit 0
+          fi
+          for job in $jobs; do
+            echo "running job $job again"
+            gh run rerun "$RUN_ID" --job "$job"
+          done
