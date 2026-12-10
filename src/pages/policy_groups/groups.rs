@@ -367,6 +367,11 @@ struct PolicyEditorState {
     source: MemberSource,
     /// The address of the icon of the group, if it has one.
     icon: Option<String>,
+    /// The proxy the group points at when the core starts.
+    ///
+    /// The dialog does not change it ✓, but it keeps it ✓, so saving the
+    /// group does not lose it ✓.
+    default_selected: Option<String>,
     /// The text the candidate list is filtered by.
     search: Entity<InputState>,
     /// The groups and the nodes the picker offers.
@@ -410,6 +415,7 @@ impl PolicyEditorState {
             enabled: true,
             position: 0,
             icon: self.icon.clone(),
+            default_selected: self.default_selected.clone(),
         }
     }
 
@@ -465,6 +471,7 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
     // built-in group itself ✓.
     let members = policy_groups::members_for_editing(&target);
     let icon = target.icon.clone();
+    let default_selected = target.default_selected.clone();
     // The two built-in groups cannot be renamed.
     let builtin = target.id == policy_groups::DEFAULT_GROUP_ID || target.id == FALLBACK_EXIT_ID;
 
@@ -492,6 +499,7 @@ fn open_group_dialog(window: &mut Window, cx: &mut gpui_kit::App, group: Option<
                 search: cx.new(|cx| InputState::new(window, cx).default_value("")),
                 candidates: candidates.clone(),
                 icon: icon.clone(),
+                default_selected: default_selected.clone(),
                 error: None,
                 checking: false,
             }

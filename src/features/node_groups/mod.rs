@@ -233,6 +233,13 @@ impl GroupKind {
         }
     }
 
+    /// The strategy the core calls it by, if it is one of ours.
+    pub fn from_config_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.config_name() == name)
+    }
+
     /// The name mihomo knows the strategy by.
     pub const fn config_name(self) -> &'static str {
         match self {

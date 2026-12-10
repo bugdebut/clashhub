@@ -349,12 +349,17 @@ pub fn build_runtime(
         .as_ref()
         .map(|group| group.members.clone())
         .unwrap_or_default();
+    let fallback_icon = fallback
+        .as_ref()
+        .and_then(|group| group.icon.as_deref())
+        .filter(|_| !default_holds_the_fallback);
     let fallback = build_fallback_exit(
         &fallback_members,
         &group_proxies,
         default_name
             .as_deref()
             .filter(|_| !default_holds_the_fallback),
+        fallback_icon,
         &mut warnings,
     );
     if let Some(value) = &fallback {
@@ -573,6 +578,7 @@ fn build_fallback_exit(
     picked: &[crate::features::policy_groups::PolicyMember],
     group_proxies: &std::collections::HashMap<String, String>,
     default_group: Option<&str>,
+    icon: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Option<Value> {
     use crate::features::node_groups::FALLBACK_EXIT_NAME;
@@ -620,6 +626,10 @@ fn build_fallback_exit(
     let mut mapping = Mapping::new();
     mapping.insert(Value::from("name"), Value::from(FALLBACK_EXIT_NAME));
     mapping.insert(Value::from("type"), Value::from("select"));
+    // The icon of the group ✓, so the core's own page shows it too ✓.
+    if let Some(icon) = icon.filter(|icon| !icon.is_empty()) {
+        mapping.insert(Value::from("icon"), Value::from(icon));
+    }
     mapping.insert(
         Value::from("proxies"),
         Value::Sequence(members.into_iter().map(Value::from).collect()),
@@ -721,6 +731,7 @@ fn build_policy_groups(
             &policy.params,
             proxies,
             policy.icon.as_deref(),
+            policy.default_selected.as_deref(),
         ));
     }
     built
@@ -889,6 +900,7 @@ fn proxy_group_value(
     params: &crate::features::node_groups::GroupParams,
     members: Vec<String>,
     icon: Option<&str>,
+    default_selected: Option<&str>,
 ) -> Value {
     use crate::features::node_groups::GroupKind;
     let mut mapping = Mapping::new();
@@ -896,6 +908,14 @@ fn proxy_group_value(
     mapping.insert(Value::from("type"), Value::from(kind.config_name()));
     if let Some(icon) = icon.filter(|icon| !icon.is_empty()) {
         mapping.insert(Value::from("icon"), Value::from(icon.to_string()));
+    }
+    // The proxy the group points at when the core starts ✓; without it the
+    // core picks the first proxy of the group ✓.
+    if let Some(selected) = default_selected.filter(|name| !name.is_empty()) {
+        mapping.insert(
+            Value::from("default-selected"),
+            Value::from(selected.to_string()),
+        );
     }
     mapping.insert(
         Value::from("proxies"),
@@ -1542,6 +1562,7 @@ mod tests {
         group.icon = Some("https://example.com/hongkong.png".to_string());
         let mut policy = crate::features::policy_groups::PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "流媒体".to_string(),
             kind: crate::features::node_groups::GroupKind::Select,
@@ -1581,6 +1602,51 @@ mod tests {
                 Some(&Value::from("https://example.com/streaming.png")),
             ]
         );
+    }
+
+    /// A policy group that says which proxy it points at when the core
+    /// starts writes it ✓; a group that does not say writes nothing ✓.
+    #[test]
+    fn a_policy_group_with_a_default_selection_writes_it_into_the_proxy_group() {
+        let mut policy = policy(
+            "国内网站",
+            vec![crate::features::policy_groups::PolicyMember::Node {
+                id: "sub/01".to_string(),
+            }],
+        );
+        policy.default_selected = Some("DIRECT".to_string());
+        let runtime = build_runtime(
+            &custom("mode: rule\n"),
+            &[profile("sub", "proxies:\n  - name: 01\n    type: vless\n")],
+            &[],
+            &[policy],
+            &[],
+            None,
+            &ProviderHealthCheck::default(),
+        )
+        .unwrap();
+        let groups = get(&runtime.value, &["proxy-groups"])
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        let domestic = groups
+            .iter()
+            .find(|group| group["name"].as_str() == Some("国内网站"))
+            .expect("the group is there")
+            .as_mapping()
+            .unwrap();
+        assert_eq!(
+            domestic.get("default-selected"),
+            Some(&Value::from("DIRECT"))
+        );
+        // The group that does not say writes nothing ✓.
+        let other = groups
+            .iter()
+            .find(|group| group["name"].as_str() == Some("漏网之鱼"))
+            .expect("the group is there")
+            .as_mapping()
+            .unwrap();
+        assert!(other.get("default-selected").is_none());
     }
 
     #[test]
@@ -1688,6 +1754,7 @@ mod tests {
     ) -> crate::features::policy_groups::PolicyGroup {
         crate::features::policy_groups::PolicyGroup {
             icon: None,
+            default_selected: None,
             id: format!("p-{name}"),
             name: name.to_string(),
             kind: crate::features::node_groups::GroupKind::Select,
@@ -2863,6 +2930,7 @@ mod tests {
         let (store, root) = store_with_a_node();
         let policy = crate::features::policy_groups::PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "新的策略".to_string(),
             kind: crate::features::node_groups::GroupKind::Select,
@@ -2939,6 +3007,7 @@ mod tests {
         let (store, root) = store_with_a_node();
         let policy = crate::features::policy_groups::PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "我的策略".to_string(),
             kind: crate::features::node_groups::GroupKind::Select,
@@ -3020,6 +3089,7 @@ mod tests {
         let (store, root) = store_with_a_node();
         let policy = crate::features::policy_groups::PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "我的策略".to_string(),
             kind: crate::features::node_groups::GroupKind::Select,

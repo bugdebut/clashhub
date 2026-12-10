@@ -50,6 +50,7 @@ fn group_to_row(group: &PolicyGroup) -> PolicyGroupRow {
         enabled: group.enabled,
         position: group.position,
         icon: group.icon.clone().unwrap_or_default(),
+        default_selected: group.default_selected.clone().unwrap_or_default(),
     }
 }
 
@@ -67,6 +68,7 @@ fn group_from_row(row: PolicyGroupRow, members: Vec<PolicyMember>) -> PolicyGrou
         enabled: row.enabled,
         position: row.position,
         icon: Some(row.icon).filter(|icon| !icon.is_empty()),
+        default_selected: Some(row.default_selected).filter(|name| !name.is_empty()),
     }
 }
 
@@ -101,6 +103,7 @@ mod tests {
     fn group(name: &str) -> PolicyGroup {
         PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: name.to_string(),
             kind: GroupKind::UrlTest,
@@ -151,6 +154,26 @@ mod tests {
         let plain = group("我的策略");
         assert_eq!(group_to_row(&plain).icon, "");
         assert_eq!(group_from_row(group_to_row(&plain), Vec::new()).icon, None);
+    }
+
+    /// The proxy a group points at when the core starts survives the round
+    /// trip ✓.
+    #[test]
+    fn the_default_selection_survives_the_round_trip() {
+        let mut original = group("我的策略");
+        original.default_selected = Some("DIRECT".to_string());
+        let row = group_to_row(&original);
+        assert_eq!(row.default_selected, "DIRECT");
+        let restored = group_from_row(row, Vec::new());
+        assert_eq!(restored.default_selected.as_deref(), Some("DIRECT"));
+
+        // A group that does not say stores nothing ✓.
+        let plain = group("我的策略");
+        assert_eq!(group_to_row(&plain).default_selected, "");
+        assert_eq!(
+            group_from_row(group_to_row(&plain), Vec::new()).default_selected,
+            None
+        );
     }
 
     #[test]

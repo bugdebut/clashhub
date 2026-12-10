@@ -255,6 +255,7 @@ proxy-groups:
     url: https://www.gstatic.com/generate_204
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/StreamingCN.png
     type: select
+    default-selected: DIRECT
     proxies:
       - 默认节点
       - CN中国大陆

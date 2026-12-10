@@ -4318,6 +4318,12 @@ impl App {
     }
 
     fn ensure_default_group(&mut self, store: &SubscriptionStore) {
+        // The icons of the two built-in groups are the program's own ✓: the
+        // default policy file has one for each of them ✓.
+        let default_icon =
+            crate::features::default_policy::builtin_icon(policy_groups::DEFAULT_GROUP_NAME);
+        let fallback_icon =
+            crate::features::default_policy::builtin_icon(node_groups::FALLBACK_EXIT_NAME);
         let exists = self
             .policy_groups
             .groups
@@ -4336,6 +4342,7 @@ impl App {
             let mut group =
                 policy_groups::PolicyGroup::new(policy_groups::DEFAULT_GROUP_NAME.to_string());
             group.id = policy_groups::DEFAULT_GROUP_ID.to_string();
+            group.icon = default_icon.clone();
             group.members = members;
             group.position = 0;
             if let Err(error) = policy_groups::store::save(store, &group) {
@@ -4377,12 +4384,28 @@ impl App {
             let mut group =
                 policy_groups::PolicyGroup::new(node_groups::FALLBACK_EXIT_NAME.to_string());
             group.id = node_groups::FALLBACK_EXIT_ID.to_string();
+            group.icon = fallback_icon.clone();
             group.members = members;
             if let Err(error) = policy_groups::store::save(store, &group) {
                 self.policy_groups.error = Some(error);
                 return;
             }
             self.policy_groups.fallback = Some(group);
+        }
+        // The built-in group 漏网之鱼 that is already there gets its icon ✓,
+        // when it has none ✓: the icon belongs to the program ✓.
+        if let Some(group) = self.policy_groups.fallback.clone() {
+            if group.icon.is_none() {
+                if let Some(icon) = fallback_icon.clone() {
+                    let mut group = group;
+                    group.icon = Some(icon);
+                    if let Err(error) = policy_groups::store::save(store, &group) {
+                        self.policy_groups.error = Some(error);
+                        return;
+                    }
+                    self.policy_groups.fallback = Some(group);
+                }
+            }
         }
         // Every other policy group holds the built-in group first ✓, and
         // nobody holds a member that is gone ✓.
@@ -4408,8 +4431,21 @@ impl App {
             } else {
                 policy_groups::with_default_member(members)
             };
+            let mut dirty = false;
             if members != group.members {
                 group.members = members;
+                dirty = true;
+            }
+            // The icon of the built-in group belongs to the program ✓: the
+            // file has one ✓, so a group that has none gets it ✓.
+            if policy_groups::is_default_group(group)
+                && group.icon.is_none()
+                && default_icon.is_some()
+            {
+                group.icon = default_icon.clone();
+                dirty = true;
+            }
+            if dirty {
                 changed.push(group.clone());
             }
         }

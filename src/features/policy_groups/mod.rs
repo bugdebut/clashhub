@@ -268,6 +268,13 @@ pub struct PolicyGroup {
     /// The address of the icon of the proxy group, if it has one.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The proxy the group points at when the core starts.
+    ///
+    /// The name is the one the core knows the proxy by: `DIRECT` or
+    /// `REJECT`. Without it the group does not say, and the core picks the
+    /// first proxy of the group.
+    #[serde(default)]
+    pub default_selected: Option<String>,
 }
 
 fn default_enabled() -> bool {
@@ -286,6 +293,7 @@ impl PolicyGroup {
     pub fn new(name: String) -> Self {
         Self {
             icon: None,
+            default_selected: None,
             id: generate_id(),
             name,
             kind: GroupKind::Select,
@@ -444,6 +452,7 @@ mod tests {
     fn group(name: &str, members: Vec<PolicyMember>) -> PolicyGroup {
         PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: name.to_string(),
             kind: GroupKind::Select,
@@ -565,6 +574,7 @@ mod tests {
         let mut groups = vec![
             PolicyGroup {
                 icon: None,
+                default_selected: None,
                 id: DEFAULT_GROUP_ID.to_string(),
                 name: DEFAULT_GROUP_NAME.to_string(),
                 kind: GroupKind::Select,
@@ -575,6 +585,7 @@ mod tests {
             },
             PolicyGroup {
                 icon: None,
+                default_selected: None,
                 id: "p2".to_string(),
                 name: "媒体".to_string(),
                 kind: GroupKind::Select,
@@ -585,6 +596,7 @@ mod tests {
             },
             PolicyGroup {
                 icon: None,
+                default_selected: None,
                 id: "p3".to_string(),
                 name: "AI".to_string(),
                 kind: GroupKind::Select,

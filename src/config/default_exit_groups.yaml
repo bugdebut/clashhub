@@ -8,101 +8,134 @@
 
 groups:
   - name: 香港
+    type: url-test
     pattern: '(?i)(🇭🇰|(?:^|[^A-Za-z])HK(?:G)?(?:[^A-Za-z]|$)|香港|深港)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/hk.svg
   - name: 台湾
+    type: url-test
     pattern: '(?i)(🇹🇼|(?:^|[^A-Za-z])TW(?:[^A-Za-z]|$)|TPE|台[湾灣]|新北|彰化)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/tw.svg
   - name: 日本
+    type: url-test
     pattern: '(?i)(🇯🇵|(?:^|[^A-Za-z])JP(?:N)?(?:[^A-Za-z]|$)|TYO|NRT|KIX|日本|东京|大阪)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/jp.svg
   - name: 新加坡
+    type: url-test
     pattern: '(?i)(🇸🇬|(?:^|[^A-Za-z])SG(?:P)?(?:[^A-Za-z]|$)|SIN|新加坡|狮城)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/sg.svg
   - name: 美国
+    type: url-test
     pattern: '(?i)(🇺🇸|(?:^|[^A-Za-z])US(?:A)?(?:[^A-Za-z]|$)|LAX|SJC|SEA|NYC|ORD|美国|洛杉矶|圣何塞|西雅图|纽约)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/01Country/US.png
   - name: 韩国
+    type: url-test
     pattern: '(?i)(🇰🇷|(?:^|[^A-Za-z])KR(?:[^A-Za-z]|$)|KOR|ICN|SEL|韩[国國]|首尔)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/kr.svg
   - name: 英国
+    type: url-test
     pattern: '(?i)(🇬🇧|(?:^|[^A-Za-z])(?:UK|GB(?:R)?)(?:[^A-Za-z]|$)|LHR|LON|英国|伦敦)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/gb.svg
   - name: 德国
+    type: url-test
     pattern: '(?i)(🇩🇪|(?:^|[^A-Za-z])DE(?:U)?(?:[^A-Za-z]|$)|FRA|德国|法兰克福)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/de.svg
   - name: 加拿大
+    type: url-test
     pattern: '(?i)(🇨🇦|(?:^|[^A-Za-z])CA(?:N)?(?:[^A-Za-z]|$)|YVR|YYZ|加拿大|温哥华|多伦多)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/ca.svg
   - name: 澳大利亚
+    type: url-test
     pattern: '(?i)(🇦🇺|(?:^|[^A-Za-z])AU(?:S)?(?:[^A-Za-z]|$)|SYD|MEL|澳大利[亚亞]|澳洲|悉尼|墨尔本)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/au.svg
   - name: 法国
+    type: url-test
     pattern: '(?i)(🇫🇷|(?:^|[^A-Za-z])FR(?:[^A-Za-z]|$)|CDG|PAR|法国|巴黎)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/fr.svg
   - name: 荷兰
+    type: url-test
     pattern: '(?i)(🇳🇱|(?:^|[^A-Za-z])NL(?:D)?(?:[^A-Za-z]|$)|AMS|荷兰|阿姆斯特丹)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/nl.svg
   - name: 俄罗斯
+    type: url-test
     pattern: '(?i)(🇷🇺|(?:^|[^A-Za-z])RU(?:S)?(?:[^A-Za-z]|$)|MOW|俄罗斯|莫斯科)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/ru.svg
   - name: 土耳其
+    type: url-test
     pattern: '(?i)(🇹🇷|(?:^|[^A-Za-z])TR(?:[^A-Za-z]|$)|TUR|IST|土耳其|伊斯坦布尔)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/tr.svg
   - name: 阿根廷
+    type: url-test
     pattern: '(?i)(🇦🇷|(?:^|[^A-Za-z])AR(?:G)?(?:[^A-Za-z]|$)|EZE|阿根廷)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/ar.svg
   - name: 印度
+    type: url-test
     pattern: '(?i)(🇮🇳|(?:^|[^A-Za-z])IN(?:D)?(?:[^A-Za-z]|$)|BOM|DEL|印度|孟买)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/in.svg
   - name: 马来西亚
+    type: url-test
     pattern: '(?i)(🇲🇾|(?:^|[^A-Za-z])MY(?:S)?(?:[^A-Za-z]|$)|KUL|马来西亚|大马|吉隆坡)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/my.svg
   - name: 泰国
+    type: url-test
     pattern: '(?i)(🇹🇭|(?:^|[^A-Za-z])TH(?:A)?(?:[^A-Za-z]|$)|BKK|泰国|曼谷)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/th.svg
   - name: 越南
+    type: url-test
     pattern: '(?i)(🇻🇳|(?:^|[^A-Za-z])VN(?:M)?(?:[^A-Za-z]|$)|SGN|HAN|越南|胡志明)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/vn.svg
   - name: 菲律宾
+    type: url-test
     pattern: '(?i)(🇵🇭|(?:^|[^A-Za-z])PH(?:L)?(?:[^A-Za-z]|$)|MNL|菲律宾|马尼拉)'
     icon: https://raw.githubusercontent.com/HatScripts/circle-flags/gh-pages/flags/ph.svg
   - name: 巴西
+    type: url-test
     pattern: '(?i)(🇧🇷|(?:^|[^A-Za-z])BR(?:A)?(?:[^A-Za-z]|$)|GRU|巴西|圣保罗)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/01Country/Brasil(2).png
   - name: 专线节点
+    type: select
     pattern: '(?i)(IPLC|IEPL|专线|内网|京德|沪日|沪美|深港|广港|莞港)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/lightning(1).png
   - name: 精品优化
+    type: select
     pattern: '(?i)(CN2|GIA|9929|CMIN2|AS4837|Cera|精品|优化)'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Star.png
   - name: 普通BGP
+    type: select
     pattern: '(?i)(BGP|中转|公网|直连)'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/BGP.png
   - name: 原生家宽
+    type: select
     pattern: '(?i)(原生|家宽|住宅|双ISP|ISP|Residential|Native|Static)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/home.png
   - name: 低倍率
+    type: select
     pattern: '(?i)(0\.[0-9]+|1\.0)\s*[xX倍率]'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Magic.png
   - name: 标准倍率
+    type: select
     pattern: '(?i)(?:^|[^0-9.])1(?:\.0+)?\s*[xX倍率]'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/SSID_1.png
   - name: 高倍率
+    type: select
     pattern: '(?i)([2-9](\.\d+)?|[1-9]\d+)\s*[xX倍率]'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/05icon/rocket(4).png
   - name: AI专用
+    type: select
     pattern: '(?i)^(?!.*(🇭🇰|HK|香港|🇷🇺|RU|俄罗斯|过期|到期|剩余|流量)).*(🇺🇸|US|美国|🇯🇵|JP|日本|🇸🇬|SG|新加坡|🇹🇼|TW|台湾|🇰🇷|KR|韩国|🇬🇧|UK|英国|🇩🇪|DE|德国|AI|ChatGPT|OpenAI|Claude|Gemini).*$'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/04ProxySoft/claude(1).png
   - name: 流媒体解锁
+    type: select
     pattern: '(?i)(Netflix|NF|Disney|D\+|YouTube|YTB|GPT|解锁|原生|流媒体|全解锁)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/04ProxySoft/netflix(red).png
   - name: EMBY专线
+    type: select
     pattern: '(?i)(Emby|服|专线|公益|0\.[0-5]\s*[xX倍率]|低倍率)'
     icon: https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/04ProxySoft/emby.png
   - name: 大流量下载
+    type: select
     pattern: '(?i)(下载|不限速|大带宽|0\.[0-5]\s*[xX倍率]|低倍率|Download|BT)'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Download.png
   - name: 游戏加速
+    type: select
     pattern: '(?i)(游戏|Game|Gaming|低延迟|IPLC|IEPL|UDP|港区|日区|韩区)'
     icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Game.png

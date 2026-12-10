@@ -220,6 +220,10 @@ pub struct PolicyGroupFile {
     /// The address of the icon of the proxy group, if it has one.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The proxy the group points at when the core starts; none when the
+    /// group does not say.
+    #[serde(default)]
+    pub default_selected: Option<String>,
 }
 
 fn default_enabled() -> bool {
@@ -398,6 +402,7 @@ impl PolicyConfig {
                     enabled: group.enabled,
                     position: group.position,
                     icon: group.icon.clone(),
+                    default_selected: group.default_selected.clone(),
                 }
             })
             .collect();
@@ -596,6 +601,7 @@ impl PolicyGroupFile {
             position: group.position,
             members,
             icon: group.icon.clone(),
+            default_selected: group.default_selected.clone(),
         }
     }
 }
@@ -669,6 +675,7 @@ mod tests {
     fn policy_group() -> PolicyGroup {
         PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "我的策略".to_string(),
             kind: GroupKind::Select,

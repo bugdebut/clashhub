@@ -1164,6 +1164,7 @@ mod tests {
     fn policy(id: &str, name: &str, members: Vec<PolicyMember>) -> PolicyGroup {
         PolicyGroup {
             icon: None,
+            default_selected: None,
             id: id.to_string(),
             name: name.to_string(),
             kind: crate::features::node_groups::GroupKind::Select,

@@ -62,12 +62,33 @@ pub fn groups() -> Result<Vec<PolicyGroup>, String> {
         group.kind = kind(text(mapping, "type").as_deref());
         group.params = params(mapping);
         group.icon = text(mapping, "icon");
+        // The proxy the group points at when the core starts ✓; the file does
+        // not say it for most groups ✓, and then the core picks the first one ✓.
+        group.default_selected = text(mapping, "default-selected");
         group.members = vec![PolicyMember::Group {
             id: DEFAULT_GROUP_ID.to_string(),
         }];
         groups.push(group);
     }
     Ok(groups)
+}
+
+/// The icon of a built-in group, from the file.
+///
+/// The two built-in groups are the program's own ✓, so they are not in the
+/// list the file seeds ✓; their icon is read from the file anyway ✓.
+pub fn builtin_icon(name: &str) -> Option<String> {
+    let document = document().ok()?;
+    let list = document.get("proxy-groups")?.as_sequence()?;
+    for value in list {
+        let Some(mapping) = value.as_mapping() else {
+            continue;
+        };
+        if text(mapping, "name").as_deref() == Some(name) {
+            return text(mapping, "icon");
+        }
+    }
+    None
 }
 
 /// The default rules, in the order the file lists them.
@@ -182,8 +203,8 @@ fn rule_sets(document: &Value) -> Result<std::collections::HashMap<String, RuleS
 /// The configuration is what the policy management can apply ✓: the policy
 /// groups ✓, the routing rules ✓ and the rule sets the rules point at ✓.
 ///
-/// The exit groups are not part of it ✓: the default policy has none ✓, and
-/// the exit groups of the machine ✓ are the user's own ✓.
+/// The exit groups are part of it ✓: the ones the program ships with ✓,
+/// so applying the built-in preset brings the whole default policy back ✓.
 pub fn preset(
     geo: crate::features::policy_presets::GeoSettings,
 ) -> Result<crate::features::policy_presets::PolicyConfig, String> {
@@ -213,13 +234,16 @@ pub fn preset(
                 })
                 .collect(),
             icon: group.icon.clone(),
+            default_selected: group.default_selected.clone(),
         })
         .collect();
     Ok(PolicyConfig {
         version: crate::features::policy_presets::FILE_VERSION,
         name: crate::features::policy_presets::store::BUILTIN_NAME.to_string(),
         geo,
-        exit_groups: Vec::new(),
+        // The exit groups the program ships with ✓: they are part of the
+        // default policy ✓, so applying the built-in preset brings them back ✓.
+        exit_groups: crate::features::node_groups::preset::groups()?,
         policy_groups,
         // The rule sets the rules point at ✓, in the section of their own ✓.
         rule_providers: crate::features::policy_presets::rule_providers_of(&rules),
@@ -267,12 +291,8 @@ fn text(mapping: &Mapping, key: &str) -> Option<String> {
 
 /// The strategy of a group.
 fn kind(name: Option<&str>) -> GroupKind {
-    match name {
-        Some("url-test") => GroupKind::UrlTest,
-        Some("fallback") => GroupKind::Fallback,
-        Some("load-balance") => GroupKind::LoadBalance,
-        _ => GroupKind::Select,
-    }
+    name.and_then(GroupKind::from_config_name)
+        .unwrap_or_default()
 }
 
 /// The parameters of a group.
@@ -408,8 +428,10 @@ mod tests {
             "https://ruleset.skk.moe/Clash/non_ip/stream_hk.txt"
         );
         assert_eq!(set.behavior, RuleSetBehavior::Classical);
-        // The exit groups are the user's own ✓.
-        assert!(config.exit_groups.is_empty());
+        // The exit groups the program ships with ✓ are part of it ✓, so
+        // applying the built-in preset brings the whole default policy back ✓.
+        assert_eq!(config.exit_groups.len(), 33);
+        assert!(config.exit_groups.iter().any(|group| group.name == "香港"));
     }
 
     #[test]
@@ -422,6 +444,67 @@ mod tests {
         // The two built-in groups are the application's own.
         assert!(!names.contains(&DEFAULT_GROUP_NAME));
         assert!(!names.contains(&FALLBACK_NAME));
+    }
+
+    /// The built-in groups are the program's own ✓, so their icon comes
+    /// from the file too ✓.
+    #[test]
+    fn the_built_in_groups_keep_the_icon_of_the_file() {
+        assert_eq!(
+            builtin_icon(DEFAULT_GROUP_NAME).as_deref(),
+            Some("https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Proxy.png")
+        );
+        assert_eq!(
+            builtin_icon(FALLBACK_NAME).as_deref(),
+            Some("https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Streaming!CN.png")
+        );
+        // A group that is not there has no icon ✓.
+        assert_eq!(builtin_icon("没有这个分组"), None);
+    }
+
+    /// Every default policy group is picked by hand ✓.
+    #[test]
+    fn every_default_policy_group_is_picked_by_hand() {
+        for group in groups().unwrap() {
+            assert_eq!(group.kind, GroupKind::Select, "{}", group.name);
+        }
+    }
+
+    /// Only 国内网站 points at 直连 when the core starts ✓; the other groups
+    /// do not say ✓, and then the core picks the first proxy of the group ✓.
+    #[test]
+    fn only_the_domestic_group_points_at_direct_by_default() {
+        let groups = groups().unwrap();
+        let domestic = groups
+            .iter()
+            .find(|group| group.name == "国内网站")
+            .expect("the group is there");
+        assert_eq!(domestic.default_selected.as_deref(), Some("DIRECT"));
+        for group in &groups {
+            if group.name == "国内网站" {
+                continue;
+            }
+            assert_eq!(group.default_selected, None, "{}", group.name);
+        }
+    }
+
+    /// The default selection is part of the built-in preset ✓, so applying it
+    /// gives the groups their default again ✓.
+    #[test]
+    fn the_built_in_preset_carries_the_default_selection() {
+        let config = preset(crate::features::policy_presets::GeoSettings::default()).unwrap();
+        let domestic = config
+            .policy_groups
+            .iter()
+            .find(|group| group.name == "国内网站")
+            .expect("the group is there");
+        assert_eq!(domestic.default_selected.as_deref(), Some("DIRECT"));
+        let other = config
+            .policy_groups
+            .iter()
+            .find(|group| group.name == "国外AI")
+            .expect("the group is there");
+        assert_eq!(other.default_selected, None);
     }
 
     #[test]

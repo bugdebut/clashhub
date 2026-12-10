@@ -11,7 +11,9 @@
 
 use serde_yaml::Value;
 
-use crate::features::node_groups::{Condition, ConditionField, ConditionOperator, NodeGroup};
+use crate::features::node_groups::{
+    Condition, ConditionField, ConditionOperator, GroupKind, NodeGroup,
+};
 
 /// The file the preset groups come from.
 pub const DEFAULT_EXIT_GROUPS_YAML: &str = include_str!("../../config/default_exit_groups.yaml");
@@ -51,6 +53,11 @@ fn groups_of(content: &str) -> Result<Vec<NodeGroup>, String> {
             value: pattern,
         }];
         group.icon = text(mapping, "icon");
+        // The strategy of the group: the country groups pick by themselves ✓,
+        // the others are picked by hand ✓.
+        if let Some(kind) = text(mapping, "type") {
+            group.kind = GroupKind::from_config_name(&kind).unwrap_or_default();
+        }
         groups.push(group);
     }
     Ok(groups)
@@ -147,6 +154,61 @@ mod tests {
             "the group of the machine is the one that stays"
         );
     }
+    /// The country groups pick by themselves ✓ (自动选择 ✓), the other
+    /// groups are picked by hand ✓ (手动选择 ✓).
+    #[test]
+    fn the_country_groups_pick_by_themselves_and_the_others_by_hand() {
+        let groups = groups().unwrap();
+        let kind = |name: &str| {
+            groups
+                .iter()
+                .find(|group| group.name == name)
+                .unwrap_or_else(|| panic!("there is a group for {name}"))
+                .kind
+        };
+        for country in [
+            "香港",
+            "台湾",
+            "日本",
+            "新加坡",
+            "美国",
+            "韩国",
+            "英国",
+            "德国",
+            "加拿大",
+            "澳大利亚",
+            "法国",
+            "荷兰",
+            "俄罗斯",
+            "土耳其",
+            "阿根廷",
+            "印度",
+            "马来西亚",
+            "泰国",
+            "越南",
+            "菲律宾",
+            "巴西",
+        ] {
+            assert_eq!(kind(country), GroupKind::UrlTest, "{country}");
+        }
+        for other in [
+            "专线节点",
+            "精品优化",
+            "普通BGP",
+            "原生家宽",
+            "低倍率",
+            "标准倍率",
+            "高倍率",
+            "AI专用",
+            "流媒体解锁",
+            "EMBY专线",
+            "大流量下载",
+            "游戏加速",
+        ] {
+            assert_eq!(kind(other), GroupKind::Select, "{other}");
+        }
+    }
+
     /// A preset group keeps the icon the file gives it ✓.
     #[test]
     fn a_preset_group_keeps_the_icon_the_file_gives_it() {

@@ -57,6 +57,9 @@ pub struct PolicyGroupRow {
     pub position: i64,
     /// The address of the icon of the proxy group; empty when it has none.
     pub icon: String,
+    /// The proxy the group points at when the core starts; empty when the
+    /// group does not say.
+    pub default_selected: String,
 }
 
 /// One member of a policy group, as stored in the database.
@@ -528,8 +531,8 @@ impl SubscriptionStore {
         let connection = self.connect()?;
         let mut statement = connection
             .prepare(
-                "SELECT id, name, kind, params, enabled, position, icon FROM policy_groups
-                 ORDER BY position, name",
+                "SELECT id, name, kind, params, enabled, position, icon, default_selected
+                 FROM policy_groups ORDER BY position, name",
             )
             .map_err(|error| error.to_string())?;
         let rows = statement
@@ -543,15 +546,17 @@ impl SubscriptionStore {
     pub fn save_policy_group(&self, group: &PolicyGroupRow) -> Result<(), String> {
         self.connect()?
             .execute(
-                "INSERT INTO policy_groups (id, name, kind, params, enabled, position, icon)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO policy_groups
+                     (id, name, kind, params, enabled, position, icon, default_selected)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     kind = excluded.kind,
                     params = excluded.params,
                     enabled = excluded.enabled,
                     position = excluded.position,
-                    icon = excluded.icon",
+                    icon = excluded.icon,
+                    default_selected = excluded.default_selected",
                 params![
                     group.id,
                     group.name,
@@ -560,6 +565,7 @@ impl SubscriptionStore {
                     group.enabled as i32,
                     group.position,
                     group.icon,
+                    group.default_selected,
                 ],
             )
             .map_err(|error| format!("保存策略组失败：{error}"))?;
@@ -1029,6 +1035,17 @@ impl SubscriptionStore {
                 )
                 .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
         }
+        if version < 15 {
+            // The proxy a policy group points at when the core starts. The
+            // groups that are already there do not say, and then the core
+            // picks the first proxy of the group.
+            connection
+                .execute_batch(
+                    "ALTER TABLE policy_groups ADD COLUMN default_selected TEXT NOT NULL DEFAULT '';
+                     PRAGMA user_version = 15;",
+                )
+                .map_err(|error| format!("升级订阅数据库失败：{error}"))?;
+        }
         Ok(())
     }
 
@@ -1110,6 +1127,7 @@ fn policy_group_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyGrou
         enabled: enabled != 0,
         position: row.get(5)?,
         icon: row.get(6)?,
+        default_selected: row.get(7)?,
     })
 }
 
@@ -1234,7 +1252,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1543,6 +1561,7 @@ mod tests {
         let (store, root) = temporary_store();
         let group = PolicyGroup {
             icon: None,
+            default_selected: None,
             id: "p1".to_string(),
             name: "我的策略".to_string(),
             kind: crate::features::node_groups::GroupKind::UrlTest,
