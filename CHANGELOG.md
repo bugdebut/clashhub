@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 「Mihomo 配置」页只显示本平台能用的设置项 ✓：别的平台的项不显示 ✓，隐藏的项仍然写进配置文件与运行时配置 ✓。
+
 - 「Mihomo 配置」页按 mihomo 的配置项补全了 ✓：新增全局端口与监听项 ✓、DNS ✓、TUN ✓、嗅探 ✓、TLS ✓，以及
   `tuic-server` ✓、`iptables` ✓、`experimental` ✓、`clash-for-android` ✓ 四个新段落 ✓；`hosts` ✓、`listeners` ✓、
   `tunnels` ✓ 这类结构自由的配置项仍然只能改配置文件 ✓。

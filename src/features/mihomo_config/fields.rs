@@ -24,6 +24,21 @@ impl Platform {
             Self::Android => "Android",
         }
     }
+
+    /// The platform the program runs on, when the kernel has options of its own for it.
+    ///
+    /// `None` is a platform none of the options belongs to, e.g. Windows.
+    pub const fn current() -> Option<Self> {
+        if cfg!(target_os = "linux") {
+            Some(Self::Linux)
+        } else if cfg!(target_os = "macos") {
+            Some(Self::MacOS)
+        } else if cfg!(target_os = "android") {
+            Some(Self::Android)
+        } else {
+            None
+        }
+    }
 }
 
 /// Where an option works.
@@ -43,6 +58,18 @@ impl PlatformScope {
         match self {
             Self::Only(platform) => Some(platform),
             _ => None,
+        }
+    }
+
+    /// Whether the kernel reads the option on `platform`.
+    ///
+    /// `None` is a platform none of the options belongs to, e.g. Windows: an option of one
+    /// platform is not read there, and an option that is ignored somewhere else still is.
+    pub fn applies_on(self, platform: Option<Platform>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Only(only) => platform == Some(only),
+            Self::Except(except) => platform != Some(except),
         }
     }
 }

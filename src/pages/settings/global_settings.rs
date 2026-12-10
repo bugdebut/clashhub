@@ -13,7 +13,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, StyledExt as _};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 
-use crate::features::mihomo_config::fields::PlatformScope;
+use crate::features::mihomo_config::fields::{Platform, PlatformScope};
 use crate::features::mihomo_config::{
     ConfigCategory, ConfigField, ConfigFieldKind, MihomoSettings,
 };
@@ -30,7 +30,10 @@ pub fn render(_window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
     let pages = ConfigCategory::ALL
         .into_iter()
         .map(|category| {
-            let groups = cx.global::<MihomoSettings>().groups_for(category);
+            // Only the options the kernel reads on this machine are shown ✓.
+            let groups = cx
+                .global::<MihomoSettings>()
+                .groups_for_platform(category, Platform::current());
             SettingPage::new(category.title())
                 .default_open(category == ConfigCategory::Global)
                 .groups(

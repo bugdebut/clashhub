@@ -188,6 +188,40 @@ impl MihomoSettings {
         general
     }
 
+    /// The groups of one category the kernel reads on `platform`.
+    ///
+    /// The options of the other platforms and the ones that do not work on `platform` are left
+    /// out, and a group that has no option left is not returned. Hiding is for the page only: the
+    /// values stay in the settings and in the runtime configuration.
+    pub fn groups_for_platform(
+        &self,
+        category: ConfigCategory,
+        platform: Option<Platform>,
+    ) -> Vec<ConfigGroup> {
+        self.groups_for(category)
+            .into_iter()
+            .filter(|group| group.scope.applies_on(platform))
+            .filter_map(|group| {
+                let ConfigGroup {
+                    category,
+                    title,
+                    scope,
+                    fields,
+                } = group;
+                let fields = fields
+                    .into_iter()
+                    .filter(|field| field.scope.applies_on(platform))
+                    .collect::<Vec<_>>();
+                (!fields.is_empty()).then(|| ConfigGroup {
+                    category,
+                    title,
+                    scope,
+                    fields,
+                })
+            })
+            .collect()
+    }
+
     pub fn bool_value(cx: &App, path: &str) -> bool {
         cx.global::<Self>()
             .value(path)
@@ -1113,6 +1147,87 @@ mod tests {
             .fields
             .iter()
             .any(|field| field.path == "routing-mark"));
+    }
+
+    /// The options the kernel does not read on a platform are not shown there ✓.
+    #[test]
+    fn the_options_of_another_platform_are_not_shown() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let paths = |category: ConfigCategory, platform: Option<Platform>| -> Vec<String> {
+            settings
+                .groups_for_platform(category, platform)
+                .into_iter()
+                .flat_map(|group| group.fields.into_iter().map(|field| field.path))
+                .collect()
+        };
+
+        // Linux: its own options are there ✓, the ones of the others are not ✓.
+        let linux = paths(ConfigCategory::Tun, Some(Platform::Linux));
+        assert!(linux.contains(&"tun.include-uid".to_string()));
+        assert!(!linux.contains(&"tun.recvmsgx".to_string()));
+        assert!(!linux.contains(&"tun.include-package".to_string()));
+
+        // macOS: the kernel ignores 严格路由 there ✓, so it is not shown ✓.
+        let macos = paths(ConfigCategory::Tun, Some(Platform::MacOS));
+        assert!(macos.contains(&"tun.recvmsgx".to_string()));
+        assert!(!macos.contains(&"tun.strict-route".to_string()));
+        assert!(!macos.contains(&"tun.gso".to_string()));
+
+        // Android: the kernel forces 禁用 Keep Alive there ✓.
+        let android = paths(ConfigCategory::Global, Some(Platform::Android));
+        assert!(!android.contains(&"disable-keep-alive".to_string()));
+
+        // Windows is not a platform of the kernel's own options ✓: none of them is shown ✓.
+        let windows = paths(ConfigCategory::Global, None);
+        assert!(!windows.contains(&"routing-mark".to_string()));
+        assert!(!windows.contains(&"external-controller-routing-mark".to_string()));
+        assert!(windows.contains(&"mixed-port".to_string()));
+        let windows_tun = paths(ConfigCategory::Tun, None);
+        assert!(!windows_tun.contains(&"tun.include-uid".to_string()));
+        assert!(!windows_tun.contains(&"tun.recvmsgx".to_string()));
+        assert!(windows_tun.contains(&"tun.enable".to_string()));
+
+        // No group is left without options ✓.
+        for category in ConfigCategory::ALL {
+            for platform in [
+                None,
+                Some(Platform::Linux),
+                Some(Platform::MacOS),
+                Some(Platform::Android),
+            ] {
+                assert!(
+                    settings
+                        .groups_for_platform(category, platform)
+                        .iter()
+                        .all(|group| !group.fields.is_empty()),
+                    "{category:?} on {platform:?}"
+                );
+            }
+        }
+    }
+
+    /// An option that is not shown is still written ✓: hiding is for the page only ✓.
+    #[test]
+    fn an_option_that_is_not_shown_is_still_written() {
+        let path = temporary_settings_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "routing-mark: 1234\n").unwrap();
+
+        let settings =
+            MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        // It is not on the page of a machine that does not read it ✓ ...
+        let shown = settings.groups_for_platform(ConfigCategory::Global, None);
+        assert!(shown
+            .iter()
+            .flat_map(|group| &group.fields)
+            .all(|field| field.path != "routing-mark"));
+        // ... and it is still there ✓, and still written into the runtime configuration ✓.
+        assert_eq!(settings.number_at("routing-mark"), 1234.0);
+        assert_eq!(
+            value_at(&settings.runtime_value(), "routing-mark").and_then(Value::as_i64),
+            Some(1234)
+        );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// An option the kernel removed is dropped when the configuration is read.
