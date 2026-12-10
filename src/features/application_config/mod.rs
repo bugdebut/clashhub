@@ -574,6 +574,21 @@ impl ApplicationSettings {
         Self::bool_value(cx, "system-proxy-guard")
     }
 
+    /// The DNS servers the guard keeps on every network service.
+    ///
+    /// An empty text says that the program leaves the DNS of the system alone.
+    /// The configuration can be edited by hand, so a setting that is not
+    /// there gets the default.
+    pub fn system_dns_servers(cx: &App) -> String {
+        cx.global::<Self>()
+            .text_value_or("system-dns-servers", DEFAULT_SYSTEM_DNS)
+    }
+
+    /// Sets the DNS servers the guard keeps on every network service.
+    pub fn set_system_dns_servers(cx: &mut App, value: String) {
+        Self::set_value(cx, "system-dns-servers", Value::from(value.trim()));
+    }
+
     /// Sets whether the program watches the system proxy and puts it back.
     pub fn set_system_proxy_guard(cx: &mut App, value: bool) {
         Self::set_value(cx, "system-proxy-guard", Value::from(value));
@@ -744,6 +759,21 @@ impl ApplicationSettings {
     }
 }
 
+/// The DNS servers the program wants on every network service.
+///
+/// The service runs as root and has no application state, so it reads the file
+/// the program writes. A setting that is not in the file is the one that comes
+/// with the program.
+pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
+    let text = std::fs::read_to_string(data_dir.join("application.yaml")).unwrap_or_default();
+    let written: Value = serde_yaml::from_str(&text).unwrap_or(Value::Null);
+    let servers = value_at(&written, "application.system-dns-servers")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_SYSTEM_DNS.to_string());
+    crate::features::system_proxy::dns_list(&servers)
+}
+
 pub fn init(cx: &mut App) {
     let settings = match core_manager::app_data_dir() {
         Ok(directory) => ApplicationSettings::from_yaml_and_path(
@@ -899,6 +929,10 @@ pub fn normalize_log_max_size_mb(value: f64) -> u64 {
 /// Brings the number of files into the range the program accepts.
 /// The smallest interval the guard waits between two checks.
 const SYSTEM_PROXY_GUARD_MINIMUM: f64 = 5.;
+
+/// The DNS servers the guard keeps on every network service when the setting
+/// says nothing else.
+pub const DEFAULT_SYSTEM_DNS: &str = "8.8.8.8, 1.1.1.1";
 
 /// Brings the interval of the guard into the range the program uses.
 pub fn normalize_system_proxy_guard_interval(value: f64) -> u64 {

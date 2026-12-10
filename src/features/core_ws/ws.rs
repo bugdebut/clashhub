@@ -24,8 +24,10 @@ use super::sha1::{self, handshake_accept};
 /// How long a read waits before the caller is asked whether it should stop.
 ///
 /// The core sends nothing while it is quiet, so the read has to come back on
-/// its own now and then; otherwise the thread could not be stopped.
-const READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// its own now and then; otherwise the thread could not be stopped. Three
+/// seconds only make stopping slower, and every stream wakes the program once
+/// less per second.
+const READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the handshake may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);

@@ -362,8 +362,6 @@ pub struct App {
     /// cancelled, so a second subscription must not take the place of the
     /// first.
     _subscription_tasks: Vec<Task<()>>,
-    /// The task that watches the system proxy.
-    _system_proxy_task: Option<Task<()>>,
     /// The task of the round of the automatic update that is running.
     ///
     /// It has a slot of its own, so a manual update of one subscription does
@@ -380,6 +378,9 @@ pub struct App {
     /// The task that keeps the state of the service up to date.
     _core_service_watch_task: Option<Task<()>>,
     _latency_task: Option<Task<()>>,
+    /// The task that puts the state of a latency test back when it takes too
+    /// long, so the button does not keep saying that a test is running.
+    _latency_watchdog: Option<Task<()>>,
     _node_speed_task: Option<Task<()>>,
     _node_list_task: Option<Task<()>>,
     /// The task that reads the nodes of the core again after it started.
@@ -545,7 +546,6 @@ impl App {
             _version_task: None,
             _core_state_task: None,
             _subscription_tasks: Vec::new(),
-            _system_proxy_task: None,
             _subscription_round_task: None,
             _runtime_task: None,
             _app_update_task: None,
@@ -554,6 +554,7 @@ impl App {
             _core_service_status_task: None,
             _core_service_watch_task: None,
             _latency_task: None,
+            _latency_watchdog: None,
             _node_speed_task: None,
             _node_list_task: None,
             _node_refresh_task: None,
@@ -1296,101 +1297,6 @@ impl App {
         cx.default_global::<core_stats::ConnectionsReader>().task = Some(task);
     }
 
-    /// How often the traffic and the memory of the core may repaint the
-    /// window.
-    const STATS_REPAINT: Duration = Duration::from_millis(1000);
-
-    /// Starts reading the traffic and the memory of the core.
-    ///
-    /// The reader of the window before is stopped, so the core is only asked
-    /// once, however many windows the program has had.
-    pub fn start_core_stats(&mut self, cx: &mut Context<Self>) {
-        let Ok(config_path) = core_manager::runtime_config_path() else {
-            let reader = cx.default_global::<core_stats::StatsReader>();
-            reader.state.running = false;
-            reader.state.error = Some("找不到内核的运行配置".to_string());
-            return;
-        };
-        let receiver = cx
-            .default_global::<core_stats::StatsReader>()
-            .start(config_path);
-        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                // The two streams send a sample a second each. The window is
-                // repainted at most once a second, so the status bar follows
-                // them without drawing twice for every second.
-                let mut last_paint: Option<std::time::Instant> = None;
-                loop {
-                    let mut idle = true;
-                    let mut changed = false;
-                    while let Ok(event) = receiver.try_recv() {
-                        idle = false;
-                        let gone = this
-                            .update(&mut cx, |_app, cx| {
-                                let reader = cx.default_global::<core_stats::StatsReader>();
-                                match event {
-                                    core_stats::StatsEvent::Connected => {
-                                        if !reader.state.running || reader.state.error.is_some() {
-                                            reader.state.running = true;
-                                            reader.state.error = None;
-                                            changed = true;
-                                        }
-                                    }
-                                    core_stats::StatsEvent::Traffic(sample) => {
-                                        reader.state.push_traffic(sample);
-                                        changed = true;
-                                    }
-                                    core_stats::StatsEvent::Memory(sample) => {
-                                        reader.state.push_memory(sample);
-                                        changed = true;
-                                    }
-                                    core_stats::StatsEvent::Error(reason) => {
-                                        // The reader says the same thing
-                                        // every two seconds while the core
-                                        // is not there: that is not news.
-                                        if reader.state.running
-                                            || reader.state.error.as_deref()
-                                                != Some(reason.as_str())
-                                        {
-                                            reader.state.running = false;
-                                            reader.state.error = Some(reason);
-                                            changed = true;
-                                        }
-                                    }
-                                }
-                            })
-                            .is_err();
-                        // The application is gone: there is nothing left to read.
-                        if gone {
-                            break;
-                        }
-                    }
-                    // One repaint for the whole batch, and at most one a
-                    // second. The status bar shows the traffic and the
-                    // memory, so every page is refreshed.
-                    let now = std::time::Instant::now();
-                    let due = last_paint
-                        .is_none_or(|last| now.duration_since(last) >= Self::STATS_REPAINT);
-                    if changed && due {
-                        last_paint = Some(now);
-                        this.update(&mut cx, |_app, cx| {
-                            cx.refresh_windows();
-                        })
-                        .ok();
-                    }
-                    let wait = if idle {
-                        Duration::from_millis(500)
-                    } else {
-                        Duration::from_millis(50)
-                    };
-                    cx.background_executor().timer(wait).await;
-                }
-            }
-        });
-        cx.default_global::<core_stats::StatsReader>().task = Some(task);
-    }
-
     /// Pauses the collection of the log of the core, or lets it go on.
     ///
     /// The connection to the core stays open while the collection is paused,
@@ -1750,19 +1656,6 @@ impl App {
         self._subscription_tasks.push(task);
     }
 
-    /// Puts the system proxy on the system, the way the settings say.
-    ///
-    /// The system may say no ✓ (the network service is not there ✓, the
-    /// program may not be allowed to change it ✓), so the reason is written
-    /// to the log ✓.
-    pub fn apply_system_proxy(&mut self, cx: &mut Context<Self>) {
-        let running = self.core_run.running_pid().is_some();
-        if let Err(error) = system_proxy::apply_from_settings(cx, running) {
-            crate::features::logging::error("system-proxy", &format!("设置系统代理失败：{error}"));
-        }
-        cx.notify();
-    }
-
     /// Reads the runtime configuration the user wrote and gives it to the
     /// core.
     ///
@@ -1888,47 +1781,6 @@ impl App {
                 &format!("找不到 PAC 文件：{error}"),
             ),
         }
-    }
-
-    /// Watches the system proxy and puts it back when something else changes
-    /// it.
-    ///
-    /// The interval is the one of the settings ✓, so the user decides how
-    /// often the system is asked ✓.
-    pub fn start_system_proxy_guard(&mut self, cx: &mut Context<Self>) {
-        let task = cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                loop {
-                    let interval = this
-                        .read_with(&cx, |_, cx| {
-                            ApplicationSettings::system_proxy_guard_interval(cx)
-                        })
-                        .unwrap_or(30);
-                    cx.background_executor()
-                        .timer(Duration::from_secs(interval.max(5)))
-                        .await;
-                    let _ = this.update(&mut cx, |app, cx| {
-                        // The guard is only on when the user wants it.
-                        if !ApplicationSettings::system_proxy_guard(cx) {
-                            return;
-                        }
-                        let running = app.core_run.running_pid().is_some();
-                        // The proxy is only put back when something else
-                        // changed it, so the system is not asked every time.
-                        match system_proxy::matches_settings(cx, running) {
-                            Ok(true) => {}
-                            Ok(false) => app.apply_system_proxy(cx),
-                            Err(error) => crate::features::logging::error(
-                                "system-proxy",
-                                &format!("读系统的代理设置失败：{error}"),
-                            ),
-                        }
-                    });
-                }
-            }
-        });
-        self._system_proxy_task = Some(task);
     }
 
     /// Watches for the rounds of the automatic update that are due.
@@ -2741,19 +2593,12 @@ impl App {
         };
         let groups = self.node_groups.groups.clone();
         let nodes = self.node_entries();
-        if let Err(error) = node_groups::store::sync_members(store, &groups, &nodes) {
-            self.node_groups.error = Some(error);
+        // The names of the nodes of every group come back with the matching, so
+        // they are not worked out twice.
+        match node_groups::store::sync_members(store, &groups, &nodes) {
+            Ok(members) => self.node_groups.members = members,
+            Err(error) => self.node_groups.error = Some(error),
         }
-        // The page shows the node names of every group.
-        let mut members = std::collections::HashMap::new();
-        for group in &groups {
-            let names: Vec<String> = node_groups::matching_nodes(group, &nodes)
-                .into_iter()
-                .map(|node| node.runtime_name.clone())
-                .collect();
-            members.insert(group.id.clone(), names);
-        }
-        self.node_groups.members = members;
         cx.notify();
     }
 
@@ -3539,6 +3384,26 @@ impl App {
             }
         });
         self._latency_task = Some(task);
+        // The test is not allowed to keep the button waiting for good: when the
+        // task that reads the answer is gone, or the core never answers, the
+        // state is put back once the request itself can no longer be running.
+        let deadline = Duration::from_millis(timeout_ms * 4 + 30_000) + Duration::from_secs(15);
+        let watchdog = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor().timer(deadline).await;
+                let _ = this.update(&mut cx, |app, cx| {
+                    if app.node_groups.testing.is_none() {
+                        return;
+                    }
+                    app.subscriptions.latency_running = false;
+                    app.node_groups.testing = None;
+                    app.node_groups.error = Some("测速没有结束，已恢复按钮".to_string());
+                    cx.notify();
+                });
+            }
+        });
+        self._latency_watchdog = Some(watchdog);
     }
 
     /// Moves an exit group to another place in the order.
@@ -5880,15 +5745,11 @@ fn read_policy_page(
     let node_groups = node_groups::store::load(store);
     let mut members = HashMap::new();
     if let Ok(groups) = &node_groups {
-        if let Err(error) = node_groups::store::sync_members(store, groups, nodes) {
-            errors.push(error);
-        }
-        for group in groups {
-            let names: Vec<String> = node_groups::matching_nodes(group, nodes)
-                .into_iter()
-                .map(|node| node.runtime_name.clone())
-                .collect();
-            members.insert(group.id.clone(), names);
+        // The names of the nodes of every group come back with the matching,
+        // so they are not worked out twice.
+        match node_groups::store::sync_members(store, groups, nodes) {
+            Ok(matched) => members = matched,
+            Err(error) => errors.push(error),
         }
     }
     let mut presets = presets_dir.map_or_else(Vec::new, policy_presets::store::list);
@@ -5928,6 +5789,39 @@ pub fn stop_window_readers(cx: &mut gpui_kit::App) {
     connections.state = core_stats::ConnectionsState::default();
 }
 
+/// Whether anything shows the traffic of the core right now, and whether
+/// anything shows its memory.
+///
+/// The main window shows both in its status bar, the panel shows both on the
+/// desktop, and the floating window and the icon of the menu bar show the speed
+/// alone. While none of them is there nothing has to be read.
+pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
+    let main = crate::tray::main_window_is_open(cx);
+    let panel = crate::panel::is_open(cx);
+    let speed = crate::floating_window::is_open(cx) || ApplicationSettings::menu_bar_speed(cx);
+    (main || panel || speed, main || panel)
+}
+
+/// Keeps the reader of the traffic and of the memory in step with what shows
+/// them.
+pub fn sync_core_stats(cx: &mut gpui_kit::App) {
+    let (wanted, memory) = stats_are_wanted(cx);
+    core_stats::sync(cx, wanted, memory);
+}
+
+/// Forgets what only the main window shows.
+///
+/// The pictures of the icons and of the flags, the icon set and the results of
+/// the two checks are held for the pages of the main window: while it is closed
+/// nothing shows them, so they are given back. What the panel and the floating
+/// window read stays.
+pub fn forget_window_caches(cx: &mut gpui_kit::App) {
+    crate::features::icons::forget(cx);
+    crate::features::flags::forget(cx);
+    crate::features::exit_check::forget(cx);
+    crate::features::unlock_check::forget(cx);
+}
+
 fn core_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let executable = core_manager::mihomo_path().map_err(|error| error.to_string())?;
     let pid_path = core_manager::pid_path().map_err(|error| error.to_string())?;
@@ -5964,9 +5858,6 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
     app.refresh_cleanip(cx);
-    // The overview also shows the traffic and the memory of the core, and it
-    // is the page the program opens with, so the reader starts here.
-    app.start_core_stats(cx);
     // Whether the service that runs the core as an administrator is there:
     // read once now ✓, so the page does not say 「没装上」 for the first
     // seconds ✓, and kept up to date afterwards ✓.
@@ -5974,8 +5865,6 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.start_core_service_watch(cx);
     // The subscriptions that are due are updated on their own.
     app.start_subscription_auto_update(cx);
-    // The system proxy is watched, so it keeps pointing at the core.
-    app.start_system_proxy_guard(cx);
     if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {
         app.start_core(cx);
     }
@@ -6242,6 +6131,93 @@ mod window_readers_tests {
                 connections.task.is_none(),
                 "the task that read them is gone"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod window_caches_tests {
+    use gpui_kit::TestAppContext;
+
+    use super::forget_window_caches;
+    use crate::features::exit_check::{ExitCheckState, Probe, Status};
+    use crate::features::icons::IconSet;
+    use crate::features::unlock_check::{
+        Category, How, Status as UnlockStatus, UnlockCheckState, Verdict,
+    };
+
+    /// Closing the window forgets what only the window shows, and keeps what
+    /// the panel and the floating window read.
+    #[gpui_kit::test]
+    fn closing_the_window_forgets_what_only_the_window_shows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            // What the pages drew.
+            crate::features::flags::flag("HK", cx);
+            let picture = std::env::temp_dir().join(format!(
+                "clashhub-window-caches-{}.svg",
+                std::process::id()
+            ));
+            std::fs::write(
+                &picture,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\"/></svg>",
+            )
+            .expect("the picture is written");
+            crate::features::icons::drawn_svg("window-caches", &picture, 16., cx);
+            cx.set_global(IconSet::bundled());
+            let _ = std::fs::remove_file(&picture);
+
+            // What the two checks answered.
+            let exit = cx.default_global::<ExitCheckState>();
+            exit.running = true;
+            exit.pending = vec!["a".to_string()];
+            exit.report.put(Probe {
+                name: "a".to_string(),
+                category: "c".to_string(),
+                status: Status::Ok,
+                ip: Some("203.0.113.7".to_string()),
+                loc: None,
+                colo: None,
+                reason: None,
+                handshake: None,
+            });
+            let unlock = cx.default_global::<UnlockCheckState>();
+            unlock.running = true;
+            unlock.pending = vec!["netflix".to_string()];
+            unlock.verdicts.push(Verdict {
+                id: "netflix".to_string(),
+                name: "Netflix".to_string(),
+                category: Category::Video,
+                status: UnlockStatus::Ok,
+                cc: Some("HK".to_string()),
+                how: How::Api,
+                handshake: None,
+                reason: None,
+            });
+
+            forget_window_caches(cx);
+
+            assert_eq!(
+                crate::features::flags::drawn_count(cx),
+                0,
+                "the flags are forgotten"
+            );
+            assert_eq!(
+                crate::features::icons::drawn_count(cx),
+                0,
+                "the pictures of the icons are forgotten"
+            );
+            assert!(
+                cx.global::<IconSet>().icons.is_empty(),
+                "the icon set is forgotten"
+            );
+            let exit = cx.default_global::<ExitCheckState>();
+            assert!(exit.report.probes.is_empty(), "the answers are forgotten");
+            assert!(exit.running, "a check that is running keeps going");
+            assert_eq!(exit.pending, vec!["a".to_string()]);
+            let unlock = cx.default_global::<UnlockCheckState>();
+            assert!(unlock.verdicts.is_empty(), "the verdicts are forgotten");
+            assert!(unlock.running, "a check that is running keeps going");
         });
     }
 }

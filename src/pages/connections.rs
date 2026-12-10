@@ -209,7 +209,7 @@ impl ConnectionsDelegate {
             "destination" => connection.destination.clone(),
             "host" => connection.host.clone(),
             "kind" => connection.kind.clone(),
-            "chains" => connection.chains.join(" → "),
+            "chains" => chain_text(connection),
             "rule" => rule_text(connection),
             "traffic" => format!(
                 "↑ {} ↓ {}",
@@ -229,9 +229,25 @@ impl ConnectionsDelegate {
             || self.shell.matches(&connection.destination)
             || self.shell.matches(&connection.host)
             || self.shell.matches(&connection.kind)
-            || self.shell.matches(&connection.chains.join(" → "))
+            || self.shell.matches(&chain_text(connection))
             || self.shell.matches(&rule_text(connection))
     }
+}
+
+/// The chain of a connection, the way the traffic went through it.
+///
+/// The core lists the chain from the exit outwards: the first name is the exit
+/// the traffic left by, the last one the policy group the rule matched. The
+/// table reads it the other way round, so the arrow says which way the traffic
+/// went.
+fn chain_text(connection: &Connection) -> String {
+    connection
+        .chains
+        .iter()
+        .rev()
+        .map(String::as_str)
+        .collect::<Vec<&str>>()
+        .join(" → ")
 }
 
 /// The columns of the table of the connections.
@@ -418,7 +434,7 @@ fn compare(rows: &[Connection], key: &str, left: usize, right: usize) -> Orderin
         "destination" => left.destination.cmp(&right.destination),
         "host" => left.host.cmp(&right.host),
         "kind" => left.kind.cmp(&right.kind),
-        "chains" => left.chains.join(" ").cmp(&right.chains.join(" ")),
+        "chains" => chain_text(left).cmp(&chain_text(right)),
         "rule" => left.rule.cmp(&right.rule),
         "traffic" => left
             .upload
@@ -525,6 +541,19 @@ mod tests {
         delegate.shell_mut().set_keyword("10.0.0.1");
         delegate.rebuild_rows();
         assert_eq!(delegate.visible, vec![2]);
+    }
+
+    /// The chain is written the way the traffic went: the core lists it from
+    /// the exit outwards.
+    #[test]
+    fn the_chain_is_written_the_way_the_traffic_went() {
+        let mut row = connection("2026-11-10T09:00:00Z", "10.0.0.1", 10);
+        row.chains = vec![
+            "HK 01".to_string(),
+            "香港".to_string(),
+            "我的策略".to_string(),
+        ];
+        assert_eq!(super::chain_text(&row), "我的策略 → 香港 → HK 01");
     }
 
     #[test]

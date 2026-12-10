@@ -21,7 +21,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{Global, Task};
+use gpui_kit::{App, AsyncApp, Global, Task};
 
 use crate::features::core_ws::ws;
 
@@ -112,6 +112,39 @@ impl StatsState {
         if self.memory.len() > MAX_SAMPLES {
             let extra = self.memory.len() - MAX_SAMPLES;
             self.memory.drain(..extra);
+        }
+    }
+
+    /// Puts what the reader sent in place, and says whether anything changed.
+    ///
+    /// An error the reader repeats every two seconds while the core is not
+    /// there is not news, so it does not count as a change.
+    pub fn apply(&mut self, event: StatsEvent) -> bool {
+        match event {
+            StatsEvent::Connected => {
+                if self.running && self.error.is_none() {
+                    return false;
+                }
+                self.running = true;
+                self.error = None;
+                true
+            }
+            StatsEvent::Traffic(sample) => {
+                self.push_traffic(sample);
+                true
+            }
+            StatsEvent::Memory(sample) => {
+                self.push_memory(sample);
+                true
+            }
+            StatsEvent::Error(reason) => {
+                if !self.running && self.error.as_deref() == Some(reason.as_str()) {
+                    return false;
+                }
+                self.running = false;
+                self.error = Some(reason);
+                true
+            }
         }
     }
 }
@@ -268,22 +301,33 @@ pub struct StatsReader {
     pub task: Option<Task<()>>,
     /// Asks the threads that read the streams to stop.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Whether the memory of the core is being read as well as its traffic.
+    pub memory: bool,
 }
 
 impl Global for StatsReader {}
 
 impl StatsReader {
-    /// Starts reading the traffic and the memory of the core.
+    /// Starts reading the traffic of the core, and its memory when `memory`
+    /// says so.
+    ///
+    /// The memory is only read while something shows it: the menu bar and the
+    /// floating window show the speed alone, so one stream is enough for them.
     ///
     /// The returned receiver carries what the core sends.
-    pub fn start(&mut self, config_path: PathBuf) -> Receiver<StatsEvent> {
+    pub fn start(&mut self, config_path: PathBuf, memory: bool) -> Receiver<StatsEvent> {
         self.stop_reader();
 
         let (sender, receiver) = channel::<StatsEvent>();
         let stop = Arc::new(AtomicBool::new(false));
 
         // One thread per stream: each blocks on its own socket.
-        for path in [TRAFFIC_PATH, MEMORY_PATH] {
+        let paths: &[&str] = if memory {
+            &[TRAFFIC_PATH, MEMORY_PATH]
+        } else {
+            &[TRAFFIC_PATH]
+        };
+        for path in paths.iter().copied() {
             let sender = sender.clone();
             let stop = Arc::clone(&stop);
             let config_path = config_path.clone();
@@ -359,6 +403,7 @@ impl StatsReader {
         }
 
         self.stop = Some(stop);
+        self.memory = memory;
         receiver
     }
 
@@ -367,6 +412,124 @@ impl StatsReader {
         if let Some(stop) = self.stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+/// How often the windows may be repainted for the samples of the core.
+///
+/// The two streams send a sample a second each; the windows are repainted at
+/// most once a second, so they follow the samples without drawing twice for
+/// every second.
+const REPAINT: Duration = Duration::from_millis(1000);
+
+/// Carries what the reader sends into the state of the program.
+///
+/// The task belongs to the application and not to a window: the icon of the
+/// menu bar, the panel and the floating window show the speed while the main
+/// window is closed, so the samples have to keep coming when there is no window
+/// at all. It only ends when the program does.
+///
+/// The samples come over a channel of `futures`, so nothing wakes the
+/// program between two samples.
+pub fn carry(
+    mut samples: futures::channel::mpsc::UnboundedReceiver<StatsEvent>,
+    cx: &mut App,
+) -> Task<()> {
+    use futures::StreamExt as _;
+
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let cx = cx.clone();
+        let mut last_paint: Option<std::time::Instant> = None;
+        while let Some(event) = samples.next().await {
+            let mut changed = false;
+            cx.update(|cx| {
+                let reader = cx.default_global::<StatsReader>();
+                changed = reader.state.apply(event);
+            });
+            if !changed {
+                continue;
+            }
+            let now = std::time::Instant::now();
+            let due = last_paint.is_none_or(|last| now.duration_since(last) >= REPAINT);
+            if due {
+                last_paint = Some(now);
+                cx.update(|cx| {
+                    // The panel and the floating window show the traffic and
+                    // the memory as well, so every window is refreshed.
+                    cx.refresh_windows();
+                    // The icon of the menu bar is drawn here, so it needs no
+                    // timer of its own to wake the program for it.
+                    crate::tray::paint_the_speed(cx);
+                });
+            }
+        }
+    })
+}
+
+/// Starts reading the traffic and the memory of the core, for the whole
+/// program.
+///
+/// The reader of the program before is stopped, so the core is only asked
+/// once. Reading is asked for when something shows the traffic or the memory:
+/// the main window, the panel, the floating window or the speed on the icon of
+/// the menu bar. While none of them is there nothing is read, so nothing
+/// wakes the program up.
+pub fn start(cx: &mut App, memory: bool) {
+    if cx.default_global::<StatsReader>().stop.is_some() {
+        // The streams are already being read.
+        return;
+    }
+    let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
+        let reader = cx.default_global::<StatsReader>();
+        reader.state.running = false;
+        reader.state.error = Some("找不到内核的运行配置".to_string());
+        return;
+    };
+    let receiver = cx
+        .default_global::<StatsReader>()
+        .start(config_path, memory);
+    // A thread waits for the next sample and hands it over, so nothing wakes
+    // the program between two samples.
+    let (sender, samples) = futures::channel::mpsc::unbounded::<StatsEvent>();
+    std::thread::spawn(move || {
+        while let Ok(event) = receiver.recv() {
+            if sender.unbounded_send(event).is_err() {
+                return;
+            }
+        }
+    });
+    let task = carry(samples, cx);
+    cx.default_global::<StatsReader>().task = Some(task);
+}
+
+/// Stops reading the traffic and the memory of the core.
+///
+/// The threads are told to stop and what was read is dropped: nothing shows
+/// it any more, and whoever shows it again starts from nothing.
+pub fn stop(cx: &mut App) {
+    let reader = cx.default_global::<StatsReader>();
+    reader.task = None;
+    reader.stop_reader();
+    reader.memory = false;
+    reader.state = StatsState::default();
+}
+
+/// Keeps the reader in step with what shows the traffic and the memory.
+///
+/// `memory` says whether something shows the memory of the core as well; the
+/// streams are read again when that changes.
+pub fn sync(cx: &mut App, wanted: bool, memory: bool) {
+    let (reading, reading_memory) = {
+        let reader = cx.default_global::<StatsReader>();
+        (reader.stop.is_some(), reader.memory)
+    };
+    if wanted && !reading {
+        start(cx, memory);
+    } else if wanted && reading && reading_memory != memory {
+        stop(cx);
+        start(cx, memory);
+    } else if !wanted && reading {
+        stop(cx);
     }
 }
 
@@ -427,6 +590,92 @@ mod tests {
         assert_eq!(state.download_total, 100);
         assert_eq!(state.upload_total, 50);
         assert_eq!(state.memory, 4096);
+    }
+
+    /// What the reader sends goes into the state, and the same error twice is
+    /// not news.
+    #[test]
+    fn what_the_reader_sends_goes_into_the_state() {
+        let mut state = StatsState::default();
+        assert!(state.apply(super::StatsEvent::Traffic(Traffic {
+            up: 3,
+            down: 4,
+            ..Default::default()
+        })));
+        assert_eq!(
+            state.traffic.last().map(|sample| (sample.up, sample.down)),
+            Some((3, 4))
+        );
+
+        assert!(state.apply(super::StatsEvent::Error("内核没开".to_string())));
+        assert!(!state.running);
+        assert_eq!(state.error.as_deref(), Some("内核没开"));
+        // The reader says the same thing every two seconds while the core is
+        // not there.
+        assert!(!state.apply(super::StatsEvent::Error("内核没开".to_string())));
+
+        assert!(state.apply(super::StatsEvent::Connected));
+        assert!(state.running);
+        assert!(state.error.is_none());
+        assert!(!state.apply(super::StatsEvent::Connected));
+    }
+
+    /// The samples keep coming when there is no window at all: the speed on
+    /// the icon of the menu bar and in the floating window is read from the
+    /// state of the program.
+    #[gpui_kit::test]
+    fn the_samples_are_carried_without_a_window(cx: &mut gpui_kit::TestAppContext) {
+        let (sender, samples) = futures::channel::mpsc::unbounded::<super::StatsEvent>();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            // The icon of the menu bar is painted when a sample arrives, and it
+            // reads the settings of the program.
+            crate::features::application_config::init(cx);
+            // The task is kept, or it stops.
+            let task = super::carry(samples, cx);
+            cx.default_global::<super::StatsReader>().task = Some(task);
+            sender
+                .unbounded_send(super::StatsEvent::Traffic(Traffic {
+                    up: 5,
+                    down: 6,
+                    ..Default::default()
+                }))
+                .expect("the sample is sent");
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = &cx.default_global::<super::StatsReader>().state;
+            assert_eq!(
+                state.traffic.last().map(|sample| (sample.up, sample.down)),
+                Some((5, 6)),
+                "the sample did not arrive without a window"
+            );
+        });
+    }
+
+    /// Nothing is read while nothing shows the traffic and the memory, and
+    /// what was read is dropped.
+    #[gpui_kit::test]
+    fn nothing_is_read_when_nothing_shows_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let reader = cx.default_global::<super::StatsReader>();
+            reader.state.push_traffic(Traffic {
+                up: 1,
+                down: 2,
+                ..Default::default()
+            });
+            reader.stop = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )));
+
+            super::sync(cx, false, false);
+
+            let reader = cx.default_global::<super::StatsReader>();
+            assert!(reader.stop.is_none(), "the threads are told to stop");
+            assert!(reader.task.is_none(), "the task that carried them is gone");
+            assert!(reader.state.traffic.is_empty(), "what was read is dropped");
+        });
     }
 
     #[test]

@@ -57,6 +57,11 @@ struct PanelTarget {
 
 impl Global for PanelTarget {}
 
+/// Whether the panel is open.
+pub fn is_open(cx: &mut App) -> bool {
+    cx.default_global::<PanelTarget>().window.is_some()
+}
+
 /// Opens the panel, or closes it when it is already open.
 pub fn toggle(cx: &mut App) {
     let handle = cx.default_global::<PanelTarget>().window.take();
@@ -66,6 +71,7 @@ pub fn toggle(cx: &mut App) {
             .update(cx, |_, window, _| window.remove_window())
             .is_ok()
         {
+            crate::app::sync_core_stats(cx);
             return;
         }
     }
@@ -113,6 +119,7 @@ fn open(cx: &mut App) {
         Ok((handle, _)) => cx.update(|cx| {
             cx.default_global::<PanelTarget>().window = Some(handle);
             cx.default_global::<PanelTarget>().opening = false;
+            crate::app::sync_core_stats(cx);
         }),
         Err(error) => cx.update(|cx| {
             cx.default_global::<PanelTarget>().opening = false;
@@ -224,6 +231,7 @@ impl Render for PanelView {
                     // program any more.
                     cx.default_global::<PanelTarget>().window = None;
                     window.remove_window();
+                    crate::app::sync_core_stats(cx);
                 }
                 view.was_active = active;
             }));

@@ -220,8 +220,9 @@ pub fn free_tun_device() -> String {
 
 /// Asks the service to do something ✓.
 ///
-/// The service only knows three commands ✓: `start` ✓, `stop` ✓ and `restart`
-/// ✓. It answers with 好 ✓ (it worked ✓) or 错 ✓ (it did not ✓) ✓.
+/// The service only knows a few commands ✓: `start` ✓, `stop` ✓, `restart` ✓
+/// and `proxy <json>` ✓ (the system proxy, macOS ✓). It answers with 好 ✓ (it
+/// worked ✓) or 错 ✓ (it did not ✓) ✓.
 pub fn send(data_dir: &Path, command: &str) -> Result<(), String> {
     #[cfg(unix)]
     {

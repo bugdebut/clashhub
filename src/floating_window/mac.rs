@@ -43,7 +43,11 @@ impl Drag {
         // The coordinates of the system count from the bottom of the screen,
         // the ones of the program from the top.
         let height = self.window.frame().size.height;
-        Some((origin.x, screen_height() - (origin.y + height)))
+        // The coordinates of the system are f64; the program counts in f32.
+        Some((
+            origin.x as f32,
+            (screen_height() - (origin.y + height)) as f32,
+        ))
     }
 }
 
@@ -54,13 +58,13 @@ fn find_window() -> Option<Retained<NSWindow>> {
     windows
         .iter()
         .find(|window| window.title().to_string() == crate::floating_window::WINDOW_TITLE)
-        .cloned()
 }
 
 /// How tall the screen of the system is, in points.
 fn screen_height() -> f64 {
-    NSScreen::mainScreen()
-        .map(|screen| screen.frame().height)
+    MainThreadMarker::new()
+        .and_then(NSScreen::mainScreen)
+        .map(|screen| screen.frame().size.height)
         .unwrap_or(0.0)
 }
 

@@ -56,6 +56,14 @@ const SIDE_GAP: f32 = 16.0;
 /// The window of the system is found by this title, so it has to be one that
 /// nothing else uses.
 pub const WINDOW_TITLE: &str = "ClashHub floating status";
+
+/// The font of the speed in the floating window.
+///
+/// The speed is written very small, so a font that is made for small letters
+/// on a screen is used: Verdana has a large x-height and open shapes, and
+/// stays readable where the font of the theme blurs. A system without it
+/// falls back to its own font.
+const RATE_FONT: &str = "Verdana";
 /// How often the window asks where the pointer is while it is dragged.
 const DRAG_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -102,6 +110,7 @@ pub fn close(cx: &mut App) {
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    crate::app::sync_core_stats(cx);
 }
 
 /// Opens the floating window.
@@ -153,6 +162,7 @@ pub fn open(cx: &mut App) {
             remove_shadow();
             // The score of the address is asked for when the window opens ✓.
             refresh_report(cx);
+            crate::app::sync_core_stats(cx);
         }),
         Err(error) => cx.update(|cx| {
             cx.default_global::<FloatingTarget>().opening = false;
@@ -387,6 +397,7 @@ fn rate_view(
         .items_center()
         .gap(px(4.))
         .text_xs()
+        .font_family(RATE_FONT)
         .text_color(Hsla {
             a: opacity,
             ..color

@@ -5,11 +5,10 @@
 //! privileges ✓ (Windows). It listens on a Unix socket or on a named pipe ✓
 //! and does what it is told ✓: start the core ✓, stop it ✓, restart it ✓.
 //!
-//! It only knows these three commands ✓, so it cannot be talked into doing
-//! anything else ✓.
+//! It only knows a few commands ✓ (`start` ✓, `stop` ✓, `restart` ✓ and the
+//! system proxy ✓), and it only listens to the user it belongs to ✓, so it
+//! cannot be talked into doing anything else ✓.
 
-#[cfg(unix)]
-use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
@@ -65,8 +64,62 @@ pub(super) fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// How often the service looks at the DNS of the system.
+#[cfg(target_os = "macos")]
+const DNS_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the core runs with the TUN on, as the runtime configuration says.
+#[cfg(target_os = "macos")]
+fn tun_is_on(data_dir: &Path) -> bool {
+    let text = std::fs::read_to_string(data_dir.join("runtime.yaml")).unwrap_or_default();
+    let config: serde_yaml::Value = serde_yaml::from_str(&text).unwrap_or(serde_yaml::Value::Null);
+    super::needs_root(&config)
+}
+
+/// Keeps the DNS of the system what the program wants it to be, while the TUN
+/// is on.
+///
+/// On macOS mihomo does not set the DNS of the system itself (`dns-mode` is
+/// `disabled` there) and it cannot take over the requests that go to the local
+/// network ✓, so for the TUN to see the DNS at all the system has to ask a
+/// server outside it ✓. The service keeps those servers on every network
+/// service: it has the rights to change them ✓ and it is always there ✓, so
+/// what something else changed is put back within a minute ✓.
+///
+/// The guard of the program watches the proxy ✓, which is another thing.
+#[cfg(target_os = "macos")]
+fn watch_dns(data_dir: &Path) {
+    let data_dir = data_dir.to_path_buf();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(DNS_CHECK_INTERVAL);
+        if !tun_is_on(&data_dir) {
+            continue;
+        }
+        let servers = crate::features::application_config::dns_servers_in_settings(&data_dir);
+        if servers.is_empty() {
+            continue;
+        }
+        let request = crate::features::system_proxy::DnsRequest { servers };
+        if let Err(error) = request.is_safe() {
+            report(&error);
+            continue;
+        }
+        match crate::features::system_proxy::dns_matches(&request.servers) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(error) = crate::features::system_proxy::apply_dns_direct(&request) {
+                    report(&error);
+                }
+            }
+            Err(error) => report(&error),
+        }
+    });
+}
+
 /// Runs the service until it is stopped ✓.
 pub fn run(data_dir: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    watch_dns(data_dir);
     #[cfg(unix)]
     {
         run_over_socket(data_dir)
@@ -91,8 +144,9 @@ fn run_over_socket(data_dir: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)
         .map_err(|error| format!("内核服务开不了套接字 {}：{error}", socket.display()))?;
-    // The user has to be able to talk to the service ✓, so the socket is open
-    // to everyone ✓ (it only takes three commands ✓).
+    // The user has to be able to reach the socket ✓, so it is open to
+    // everyone ✓; who may really talk to the service is told apart by the
+    // user the connection comes from ✓ (see `may_talk`).
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
@@ -103,9 +157,40 @@ fn run_over_socket(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the one who connects may talk to the service.
+///
+/// The service runs as root ✓, so not everyone may: only the user the data
+/// directory belongs to (the one who is logged in ✓) and root itself ✓.
+#[cfg(unix)]
+fn may_talk(stream: &std::os::unix::net::UnixStream, data_dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::io::AsRawFd as _;
+
+    let Ok(owner) = std::fs::metadata(data_dir).map(|data| data.uid()) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid) = (0u32, 0u32);
+        // SAFETY: the call only writes the two ids of the peer of the socket.
+        let asked = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
+        asked && (uid == 0 || uid == owner)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (stream, owner);
+        true
+    }
+}
+
 /// Reads the command of one connection, does it and writes the answer back ✓.
 #[cfg(unix)]
-fn serve_one<S: Read + Write>(mut stream: S, data_dir: &Path) {
+fn serve_one(mut stream: std::os::unix::net::UnixStream, data_dir: &Path) {
+    if !may_talk(&stream, data_dir) {
+        // Somebody else on this computer: the service does nothing for them.
+        let _ = writeln!(stream, "错");
+        return;
+    }
     let mut command = String::new();
     if BufReader::new(&mut stream).read_line(&mut command).is_err() {
         return;
@@ -313,6 +398,12 @@ fn answer_for(command: &str, data_dir: &Path) -> String {
         "start" => start_core(data_dir),
         "stop" => stop_core(data_dir),
         "restart" => stop_core(data_dir).and_then(|_| start_core(data_dir)),
+        #[cfg(target_os = "macos")]
+        other => match other.strip_prefix("proxy ") {
+            Some(json) => apply_proxy(json, data_dir),
+            None => Err(format!("不知道的命令：{other}")),
+        },
+        #[cfg(not(target_os = "macos"))]
         other => Err(format!("不知道的命令：{other}")),
     };
     match result {
@@ -323,6 +414,19 @@ fn answer_for(command: &str, data_dir: &Path) -> String {
             "错".to_string()
         }
     }
+}
+
+/// Puts the system proxy on the system, the way the program asks ✓.
+///
+/// The service runs as root ✓, so the system does not ask for a password ✓.
+/// The request is checked first ✓: it may only point the proxy at this
+/// computer ✓, and the PAC file has to be the one of the program ✓.
+#[cfg(target_os = "macos")]
+fn apply_proxy(json: &str, data_dir: &Path) -> Result<(), String> {
+    let request: crate::features::system_proxy::ProxyRequest =
+        serde_json::from_str(json).map_err(|error| format!("读不懂代理请求：{error}"))?;
+    request.is_safe(data_dir)?;
+    crate::features::system_proxy::apply_direct(&request)
 }
 
 /// Says why something failed ✓.

@@ -737,8 +737,12 @@ fn key_of(text: &str) -> String {
 /// Counts the connections on the links they went through.
 ///
 /// A connection names the rule that matched it and the chain of proxies it went
-/// through: the first proxy of the chain is the policy group, the second one the
-/// exit that group picked.
+/// through. The core lists the chain from the exit outwards: the first name is
+/// the exit the traffic left by, the last one the policy group the rule
+/// matched, and the names in between are the groups that led there. Read from
+/// the outside in, every step of the chain goes from a group to the one below
+/// it; the steps the diagram draws as a link from a policy group to an exit
+/// carry the connection.
 fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[Connection]) {
     use std::collections::HashMap;
     // The link of every rule, by the kind and the content of the rule.
@@ -763,8 +767,11 @@ fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[
             links[at].value += 1.;
             links[at].connections += 1;
         }
-        if let (Some(policy), Some(exit)) = (connection.chains.first(), connection.chains.get(1)) {
-            if let Some(&at) = by_exit.get(&(policy.clone(), exit.clone())) {
+        // The chain read from the outside in: every step goes from a group to
+        // the one below it.
+        for step in connection.chains.windows(2).rev() {
+            let (inner, outer) = (&step[0], &step[1]);
+            if let Some(&at) = by_exit.get(&(outer.clone(), inner.clone())) {
                 links[at].value += 1.;
                 links[at].connections += 1;
             }
@@ -821,8 +828,11 @@ fn summary_rows(connections: &[Connection]) -> Vec<SummaryRow> {
     use std::collections::HashMap;
     let mut counts: HashMap<(String, String, String), usize> = HashMap::new();
     for connection in connections {
-        let policy = connection.chains.first().cloned().unwrap_or_default();
-        let exit = connection.chains.get(1).cloned().unwrap_or_default();
+        // The core lists the chain from the exit outwards: the first name is
+        // the exit the traffic left by, the last one the policy group the rule
+        // matched.
+        let exit = connection.chains.first().cloned().unwrap_or_default();
+        let policy = connection.chains.last().cloned().unwrap_or_default();
         let rule = if connection.rule_payload.is_empty() {
             connection.rule.clone()
         } else {
@@ -1559,10 +1569,11 @@ mod tests {
         let rules = vec![rule("r1", RuleKind::DomainSuffix, "google.com", "p1")];
         let exits = exits();
         let nodes = nodes();
+        // The core lists the chain from the exit outwards.
         let connections = vec![connection(
             "DOMAIN-SUFFIX",
             "google.com",
-            &["我的策略", "香港"],
+            &["HK 01", "香港", "我的策略"],
         )];
         let mut flow_input = input(&policies, &rules, &exits, &nodes);
         flow_input.connections = &connections;
@@ -1585,6 +1596,51 @@ mod tests {
         assert_eq!(exit_link.connections, 1);
     }
 
+    /// A connection that went through the built-in group on its way is
+    /// counted on the link of that group to the exit, and not on a link that
+    /// is not in the diagram.
+    #[test]
+    fn a_connection_through_the_built_in_group_is_counted_on_its_link() {
+        let policies = vec![
+            policy(
+                crate::features::policy_groups::DEFAULT_GROUP_ID,
+                "默认节点",
+                vec![PolicyMember::Group {
+                    id: "g1".to_string(),
+                }],
+            ),
+            policy(
+                "p1",
+                "我的策略",
+                vec![PolicyMember::Group {
+                    id: crate::features::policy_groups::DEFAULT_GROUP_ID.to_string(),
+                }],
+            ),
+        ];
+        let rules = vec![rule("r1", RuleKind::DomainSuffix, "google.com", "p1")];
+        let exits = exits();
+        let nodes = nodes();
+        // The core lists the chain from the exit outwards; the rule matched
+        // 「我的策略」, which sent it to the built-in group.
+        let connections = vec![connection(
+            "DOMAIN-SUFFIX",
+            "google.com",
+            &["HK 01", "香港", "默认节点", "我的策略"],
+        )];
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.connections = &connections;
+        let flow = build_flow_from(&flow_input);
+        let link = flow
+            .links
+            .iter()
+            .find(|link| {
+                flow.nodes[link.source].label == "默认节点"
+                    && flow.nodes[link.target].label == "香港"
+            })
+            .expect("the built-in group is linked to the exit");
+        assert_eq!(link.connections, 1, "the connection went that way");
+    }
+
     /// Only the links that carry a connection stay, and the nodes they touch.
     #[test]
     fn only_the_links_with_connections_stay() {
@@ -1601,7 +1657,7 @@ mod tests {
         let connections = vec![connection(
             "DOMAIN-SUFFIX",
             "google.com",
-            &["我的策略", "香港"],
+            &["HK 01", "香港", "我的策略"],
         )];
         let mut flow_input = input(&policies, &rules, &exits, &nodes);
         flow_input.connections = &connections;
@@ -1619,9 +1675,17 @@ mod tests {
     #[test]
     fn the_rows_below_the_diagram_count_the_connections_of_every_way() {
         let connections = vec![
-            connection("DOMAIN-SUFFIX", "google.com", &["我的策略", "香港"]),
-            connection("DOMAIN-SUFFIX", "google.com", &["我的策略", "香港"]),
-            connection("GEOIP", "CN", &["我的策略", "香港"]),
+            connection(
+                "DOMAIN-SUFFIX",
+                "google.com",
+                &["HK 01", "香港", "我的策略"],
+            ),
+            connection(
+                "DOMAIN-SUFFIX",
+                "google.com",
+                &["HK 01", "香港", "我的策略"],
+            ),
+            connection("GEOIP", "CN", &["HK 01", "香港", "我的策略"]),
         ];
         let rows = summary_rows(&connections);
         assert_eq!(rows.len(), 2);
@@ -1629,8 +1693,9 @@ mod tests {
             .iter()
             .find(|row| row.rule == "DOMAIN-SUFFIX,google.com")
             .expect("the rule of google.com");
+        // The policy group is the last name of the chain, the exit the first.
         assert_eq!(google.policy, "我的策略");
-        assert_eq!(google.exit, "香港");
+        assert_eq!(google.exit, "HK 01");
         assert_eq!(google.count, 2);
         assert_eq!(
             rows.iter().map(|row| row.count).sum::<usize>(),

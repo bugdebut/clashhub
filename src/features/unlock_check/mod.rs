@@ -265,6 +265,18 @@ impl UnlockCheckState {
         self.verdicts
             .retain(|verdict| !ids.iter().any(|id| id == &verdict.id));
     }
+
+    /// Forgets the verdicts of the last check.
+    ///
+    /// A check that is running keeps going: what it answers comes back.
+    pub fn forget_results(&mut self) {
+        self.verdicts = Vec::new();
+    }
+}
+
+/// Forgets the verdicts of the last check, so what they hold is given back.
+pub fn forget(cx: &mut gpui_kit::App) {
+    cx.default_global::<UnlockCheckState>().forget_results();
 }
 
 impl Global for UnlockCheckState {}
@@ -1139,6 +1151,33 @@ mod tests {
             only,
             fallback: None,
         }
+    }
+
+    /// The verdicts of the last check are forgotten, and a check that is
+    /// running keeps going.
+    #[test]
+    fn the_verdicts_of_the_last_check_are_forgotten() {
+        let mut state = super::UnlockCheckState {
+            running: true,
+            pending: vec!["netflix".to_string()],
+            ..Default::default()
+        };
+        state.verdicts.push(super::Verdict {
+            id: "netflix".to_string(),
+            name: "Netflix".to_string(),
+            category: super::Category::Video,
+            status: super::Status::Ok,
+            cc: Some("HK".to_string()),
+            how: super::How::Api,
+            handshake: None,
+            reason: None,
+        });
+
+        state.forget_results();
+
+        assert!(state.verdicts.is_empty(), "the verdicts are gone");
+        assert!(state.running, "a check that is running keeps going");
+        assert_eq!(state.pending, vec!["netflix".to_string()]);
     }
 
     #[test]

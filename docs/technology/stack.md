@@ -18,7 +18,8 @@
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
 | GPUI Kit | 已采用 | `0.13.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
 | GPUI Fast（界面引擎） | 已采用（2026-12-08，ADR 0041） | `gpui-kit` 的 `gpui-fast` 特性（gpui-fast 0.1.22、gpui-fast-platform 0.1.22）；正常依赖与开发依赖都关掉默认特性并显式启用，锁文件里各只有一份 | 界面运行时：渲染、布局、事件与调度 | 由 `gpui-kit` 重导出，程序代码只用 `gpui_kit::*`，不直接引用 `gpui_fast` | https://github.com/longbridge/gpui-fast |
-| mimalloc | 已采用（2026-12-08，ADR 0041） | `0.1`（实际 0.1.52）；默认特性 | 全局分配器：程序每帧大量分配和释放小对象 | 仅 `src/main.rs` 的 `#[global_allocator]`；业务模块不感知 | https://docs.rs/mimalloc/ |
+| futures | 已采用（2026-12-10） | `0.3`（实际 0.3.34；已在锁文件里，随框架带入，没有新增 crate） | 无阻塞通道：托盘事件、系统代理变更通知把后台线程的信号交给程序，程序不用轮询 | `src/tray.rs`、`src/features/system_proxy/` | https://docs.rs/futures/ |
+| mimalloc | 已采用（2026-12-08，ADR 0041） | `0.1`（实际 0.1.52）；默认特性 | 全局分配器：程序每帧大量分配和释放小对象 | `src/main.rs` 的 `#[global_allocator]`；`src/memory.rs` 在主窗口关闭时调 `mi_collect(true)` 把空闲页还给系统；业务模块不感知 | https://docs.rs/mimalloc/ |
 | GPUI Kit `profiler` 特性 | 已采用 | 随 GPUI Kit 0.13.0；打开 `gpui?/profiler`（带来传递依赖 `hdrhistogram`） | 卡死监视器（`App::start_hang_monitor`）与帧的阶段计时，用来查「窗口不响应」（ADR 0040） | `src/main.rs`、`src/timed.rs`；只做诊断，不参与功能 | https://docs.rs/gpui-kit/ |
 | GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.13.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
@@ -199,7 +200,7 @@
 - **状态：** 已采用（2026-12-08，见 `docs/decisions/0041-gpui-fast-engine-and-mimalloc.md`）。
 - **用途：** 全局分配器。程序画每一帧都要分配和释放大量小对象，mimalloc 把释放的内存留在自己的页里，工作集更稳定。
 - **版本策略：** `mimalloc = "0.1"`（实际 0.1.52）；默认特性，不开 `secure`、`override`。
-- **使用范围：** 仅 `src/main.rs` 的 `#[global_allocator]`；内核服务助手（`--core-service`）同一个可执行文件，也用它。
+- **使用范围：** `src/main.rs` 的 `#[global_allocator]`；`src/memory.rs` 在主窗口关闭时调用 `mi_collect(true)`，把空闲的页还给系统（不在 `libmimalloc-sys` 的默认接口里，所以自己声明这个外部函数；不开它的 `extended` 特性，免得再带一个 `cty`）；内核服务助手（`--core-service`）同一个可执行文件，也用它。
 - **禁止范围：** 业务模块不直接引用；不换用别的分配器。
 - **选择理由：** 用户点名；接口是标准的 `GlobalAlloc`，接入一行。
 - **实测代价（2026-12-08）：** 同一条件下比系统分配器多约 46 MB 提交内存、约 9 MB 工作集，空闲 CPU 没有变好；`MIMALLOC_ARENA_EAGER_COMMIT=0`、`MIMALLOC_PURGE_DELAY=0` 没有改善。用户决定保留。

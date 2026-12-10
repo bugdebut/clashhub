@@ -48,19 +48,27 @@ const SECOND_BASELINE: f32 = 29.0;
 
 /// The fonts the letters are drawn with, in the order they are tried.
 ///
-/// Every system has a font of its own; the first one that can be read is
-/// used. A computer without any of them shows no speed in its menu bar.
+/// The speed is written very small in the menu bar (the picture is drawn at
+/// twice the size, so the letters are about eight points), so the fonts that
+/// are made for small letters on a screen come first: Verdana and Tahoma have
+/// a large x-height and open shapes, and stay readable where Arial blurs.
+/// Every system has fonts of its own; the first one that can be read is used.
+/// A computer without any of them shows no speed in its menu bar.
 #[cfg(target_os = "macos")]
 const FONTS: &[&str] = &[
+    "/System/Library/Fonts/Supplemental/Verdana.ttf",
+    "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+    "/System/Library/Fonts/HelveticaNeue.ttc",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
     "/Library/Fonts/Arial.ttf",
 ];
 #[cfg(target_os = "windows")]
 const FONTS: &[&str] = &[
-    "C:\\Windows\\Fonts\\arial.ttf",
-    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "C:\\Windows\\Fonts\\verdana.ttf",
     "C:\\Windows\\Fonts\\tahoma.ttf",
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
 ];
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const FONTS: &[&str] = &[];
@@ -148,9 +156,24 @@ fn with_letter(value: f64, letter: &str) -> String {
     }
 }
 
+/// The icon of the application, decoded once.
+///
+/// The picture is drawn every time the speed changes, and decoding the same
+/// file every time is work that is not needed.
+fn icon() -> Option<&'static RgbaImage> {
+    static DECODED: OnceLock<Option<RgbaImage>> = OnceLock::new();
+    DECODED
+        .get_or_init(|| {
+            image::load_from_memory(ICON)
+                .ok()
+                .map(|icon| icon.to_rgba8())
+        })
+        .as_ref()
+}
+
 /// Puts the icon of the application on the picture.
 fn draw_the_icon(picture: &mut RgbaImage) {
-    let Ok(icon) = image::load_from_memory(ICON).map(|icon| icon.to_rgba8()) else {
+    let Some(icon) = icon() else {
         return;
     };
     for (x, y, pixel) in icon.enumerate_pixels() {

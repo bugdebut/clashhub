@@ -12,7 +12,7 @@
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogEntrance;
@@ -52,6 +52,38 @@ const FIELD_SIZE: f32 = 18.0;
 
 /// The pictures that are on their way, so they are fetched only once.
 static FETCHING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// How long a picture that could not be fetched is left alone.
+///
+/// Without it a picture that cannot be fetched would be asked for again with
+/// every frame: the download ends, the window is drawn again, and the picture
+/// is asked for again — without end.
+const RETRY_AFTER: Duration = Duration::from_secs(600);
+
+/// The pictures that could not be fetched, and when they were tried.
+static FAILED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// Whether the picture may be asked for.
+fn may_try(url: &str) -> bool {
+    let failed = FAILED.lock().unwrap_or_else(|error| error.into_inner());
+    failed
+        .iter()
+        .find(|(address, _)| address == url)
+        .is_none_or(|(_, tried)| tried.elapsed() >= RETRY_AFTER)
+}
+
+/// Leaves the picture alone for a while.
+fn mark_failed(url: &str) {
+    let mut failed = FAILED.lock().unwrap_or_else(|error| error.into_inner());
+    failed.retain(|(address, _)| address != url);
+    failed.push((url.to_string(), Instant::now()));
+}
+
+/// Forgets that the picture could not be fetched.
+fn forget_failure(url: &str) {
+    let mut failed = FAILED.lock().unwrap_or_else(|error| error.into_inner());
+    failed.retain(|(address, _)| address != url);
+}
 
 /// The state of the icon picker.
 struct IconPickerState {
@@ -489,8 +521,12 @@ pub fn picture(
         if let Some(drawn) = drawn {
             return drawn;
         }
+        // The file is there and cannot be drawn. Asking for it again would
+        // come back at once, and the window would be drawn again, and again.
+        mark_failed(url);
+    } else if may_try(url) {
+        fetch_picture(url.to_string(), cx, on_ready);
     }
-    fetch_picture(url.to_string(), cx, on_ready);
     let muted = cx.theme().muted_foreground;
     let radius = cx.theme().radius;
     div()
@@ -529,9 +565,16 @@ fn fetch_picture(url: String, cx: &mut App, on_ready: impl Fn(&mut App) + 'stati
             cx.update(|cx| {
                 let mut fetching = FETCHING.lock().unwrap_or_else(|error| error.into_inner());
                 fetching.retain(|pending| pending != &url);
-                on_ready(cx);
+                // Only a picture that arrived is worth a new frame: nothing
+                // changed when the download failed, and the address is left
+                // alone for a while.
+                if matches!(result, Some(Ok(()))) {
+                    forget_failure(&url);
+                    on_ready(cx);
+                } else {
+                    mark_failed(&url);
+                }
             });
-            let _ = result;
         }
     });
     task.detach();
@@ -667,4 +710,19 @@ pub fn icon_field(
         })
         .child(image)
         .child(div().text_sm().child(label))
+}
+
+#[cfg(test)]
+mod tests {
+    /// A picture that could not be fetched is left alone for a while, so a
+    /// window that shows it is not drawn again and again.
+    #[test]
+    fn a_picture_that_could_not_be_fetched_is_left_alone() {
+        let url = "https://example.invalid/an-icon-that-fails.png";
+        assert!(super::may_try(url), "nothing was tried yet");
+        super::mark_failed(url);
+        assert!(!super::may_try(url), "it was tried just now");
+        super::forget_failure(url);
+        assert!(super::may_try(url), "the failure is forgotten");
+    }
 }

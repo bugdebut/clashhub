@@ -584,7 +584,21 @@ pub struct ExitCheckState {
     pub through_core: bool,
 }
 
+impl ExitCheckState {
+    /// Forgets the answers of the last check.
+    ///
+    /// A check that is running keeps going: what it answers comes back.
+    pub fn forget_results(&mut self) {
+        self.report = Report::default();
+    }
+}
+
 impl Global for ExitCheckState {}
+
+/// Forgets the answers of the last check, so what they hold is given back.
+pub fn forget(cx: &mut gpui_kit::App) {
+    cx.default_global::<ExitCheckState>().forget_results();
+}
 
 /// Asks the given sites which address they see.
 ///
@@ -834,6 +848,33 @@ mod tests {
         assert_eq!(report.fail_count(), 1);
         assert_eq!(report.exits(), vec!["203.0.113.7".to_string()]);
         assert!(!report.is_split());
+    }
+
+    /// The answers of the last check are forgotten, and a check that is
+    /// running keeps going.
+    #[test]
+    fn the_answers_of_the_last_check_are_forgotten() {
+        let mut state = super::ExitCheckState {
+            running: true,
+            pending: vec!["a".to_string()],
+            ..Default::default()
+        };
+        state.report.put(super::Probe {
+            name: "a".to_string(),
+            category: "c".to_string(),
+            status: Status::Ok,
+            ip: Some("203.0.113.7".to_string()),
+            loc: None,
+            colo: None,
+            reason: None,
+            handshake: None,
+        });
+
+        state.forget_results();
+
+        assert!(state.report.probes.is_empty(), "the answers are gone");
+        assert!(state.running, "a check that is running keeps going");
+        assert_eq!(state.pending, vec!["a".to_string()]);
     }
 
     #[test]

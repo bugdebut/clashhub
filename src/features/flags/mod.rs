@@ -25,6 +25,27 @@ pub struct FlagCache {
 
 impl Global for FlagCache {}
 
+impl FlagCache {
+    /// Forgets the flags that were drawn.
+    pub fn clear(&mut self) {
+        self.flags.clear();
+    }
+}
+
+/// Forgets the flags that were drawn, so the pictures are given back.
+///
+/// The flags are only drawn in the pages of the main window; while it is
+/// closed nothing shows them. A flag that is asked for again is drawn anew.
+pub fn forget(cx: &mut App) {
+    cx.default_global::<FlagCache>().clear();
+}
+
+/// How many flags are drawn; only the tests look at it.
+#[cfg(test)]
+pub fn drawn_count(cx: &mut App) -> usize {
+    cx.default_global::<FlagCache>().flags.len()
+}
+
 /// The picture of the flag of a country.
 ///
 /// The country is named by its two-letter code (`HK` ✓). A country without a
@@ -82,5 +103,23 @@ mod tests {
     fn a_country_without_a_flag_has_none() {
         assert!(svg_of("ZZ").is_none());
         assert!(svg_of("").is_none());
+    }
+
+    /// The flags that were drawn are forgotten, so the pictures are given back.
+    #[gpui_kit::test]
+    fn the_flags_that_were_drawn_are_forgotten(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::flag("HK", cx);
+            assert_eq!(
+                super::drawn_count(cx),
+                1,
+                "the flag is kept once it is drawn"
+            );
+
+            super::forget(cx);
+
+            assert_eq!(super::drawn_count(cx), 0, "the flag is forgotten");
+        });
     }
 }

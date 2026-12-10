@@ -181,6 +181,17 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                         set_system_proxy_guard_interval,
                                     )),
                                 field()
+                                    .label("外网 DNS")
+                                    .description("TUN 模式开启时，把每个网络服务的 DNS 保持为这些地址，用逗号分开；留空则不动 DNS。macOS 上内核劫持不到发往局域网的 DNS 请求，所以要让系统问外网 DNS。")
+                                    .child(text_field(
+                                        window,
+                                        cx,
+                                        "system-dns-servers",
+                                        "外网 DNS",
+                                        ApplicationSettings::system_dns_servers,
+                                        set_system_dns_servers,
+                                    )),
+                                field()
                                     .label("默认绕过")
                                     .description("这些地址不走代理，用逗号分开。")
                                     .child(text_field(
@@ -708,21 +719,23 @@ fn switch_field(
 /// What the switch of the auto-launch says.
 ///
 /// The login item belongs to the user, so writing it needs no rights of an
-/// administrator; only Windows has such an item today.
+/// administrator; Windows and macOS have such an item.
 fn auto_launch_description() -> &'static str {
     if cfg!(target_os = "windows") {
         "打开之后，用户登录时程序自己启动；写的是登录项，不需要管理员权限。"
+    } else if cfg!(target_os = "macos") {
+        "打开之后，用户登录时程序自己启动；写的是当前用户的登录项（~/Library/LaunchAgents），不需要管理员权限。"
     } else {
-        "还没有做：只有 Windows 上能写登录项。"
+        "还没有做：只有 Windows 和 macOS 上能写登录项。"
     }
 }
 
 /// The switch of the auto-launch.
 ///
-/// On Windows the program writes a login item, so the switch works; on the
-/// other systems there is nothing to write, so it is greyed out.
+/// On Windows and macOS the program writes a login item, so the switch works;
+/// on the other systems there is nothing to write, so it is greyed out.
 fn auto_launch_field(cx: &mut App) -> Switch {
-    if cfg!(target_os = "windows") {
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
         switch_field(
             "auto-launch",
             "开机自启动",
@@ -889,6 +902,8 @@ fn menu_bar_speed_field(cx: &mut App) -> Switch {
 /// speed (or the plain icon) without waiting for a second.
 fn set_menu_bar_speed(cx: &mut App, value: bool) {
     ApplicationSettings::set_menu_bar_speed(cx, value);
+    // The speed is read for as long as it is shown.
+    crate::app::sync_core_stats(cx);
     if value {
         crate::tray::paint_the_speed(cx);
     } else {
@@ -981,6 +996,15 @@ fn set_system_proxy_pac(cx: &mut App, value: bool) {
 /// Turns the guard on or off.
 fn set_system_proxy_guard(cx: &mut App, value: bool) {
     ApplicationSettings::set_system_proxy_guard(cx, value);
+    // The guard looks at the system right away, so the user sees the effect
+    // without waiting for the system to say that something changed.
+    crate::features::system_proxy::check_now(cx);
+}
+
+/// Sets the DNS servers the program keeps on every network service while the
+/// TUN is on.
+fn set_system_dns_servers(cx: &mut App, value: String) {
+    ApplicationSettings::set_system_dns_servers(cx, value);
 }
 
 /// Sets how often the guard looks at the system.

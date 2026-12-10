@@ -54,6 +54,11 @@ struct TrayTarget {
     /// Watches the size of the main window. A subscription that is dropped
     /// stops watching, so it lives as long as the window does.
     bounds_observer: Option<gpui_kit::Subscription>,
+    /// The speed that was drawn on the icon of the menu bar the last time.
+    ///
+    /// The icon is drawn again only when the numbers change: while nothing
+    /// moves the icon stays as it is and the program does no work at all.
+    painted: Option<(u64, u64)>,
 }
 
 impl Global for TrayTarget {}
@@ -126,6 +131,11 @@ fn watch_window_closed(cx: &mut App) {
         // Nothing shows the log of the core and its connections while the
         // window is closed: the readers stop and what they hold is dropped.
         crate::app::stop_window_readers(cx);
+        crate::app::sync_core_stats(cx);
+        // What only the window shows is forgotten as well, and the memory all
+        // of it held is given back to the system a moment later.
+        crate::app::forget_window_caches(cx);
+        crate::memory::give_back_later();
     })
     .detach();
 }
@@ -339,24 +349,32 @@ pub fn install(cx: &mut App) -> bool {
     true
 }
 
-/// Watches the speed of the core and paints it on the icon of the menu bar.
+/// Looks every few seconds whether the traffic has to be read, and paints the
+/// speed on the icon of the menu bar.
 ///
-/// The icon of the menu bar is a picture with the speed on it, so it has to
-/// be drawn again whenever the speed changes. The traffic of the core is
-/// sampled once a second, so the picture is drawn once a second too.
-#[cfg(target_os = "macos")]
+/// The icon is drawn when a sample of the traffic arrives, so this does not
+/// have to wake the program for it. What is left for this is what that path
+/// does not cover: the switch that was just turned on, and a window that was
+/// closed in a way the program did not see.
 fn watch_the_speed(cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| loop {
-        cx.background_executor().timer(Duration::from_secs(1)).await;
-        cx.update(|cx: &mut App| paint_the_speed(cx));
+        cx.background_executor().timer(Duration::from_secs(5)).await;
+        cx.update(|cx: &mut App| {
+            crate::app::sync_core_stats(cx);
+            paint_the_speed(cx);
+        });
     })
     .detach();
 }
 
-/// The speed is only written on the icon of the menu bar, so there is nothing
-/// to watch on the other systems.
-#[cfg(not(target_os = "macos"))]
-fn watch_the_speed(_cx: &mut App) {}
+/// Whether the icon of the menu bar has to be drawn again.
+///
+/// `painted` is what was drawn the last time; the icon is only drawn again
+/// when one of the two numbers changed.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn needs_painting(painted: Option<(u64, u64)>, up: u64, down: u64) -> bool {
+    painted != Some((up, down))
+}
 
 /// Draws the speed on the icon of the menu bar.
 ///
@@ -371,6 +389,10 @@ pub fn paint_the_speed(cx: &mut App) {
             return;
         }
         let (up, down) = traffic(cx);
+        // The picture is drawn again only when the numbers changed.
+        if !needs_painting(cx.default_global::<TrayTarget>().painted, up, down) {
+            return;
+        }
         let Some(picture) = crate::menu_bar_speed::render(up, down) else {
             return;
         };
@@ -382,6 +404,7 @@ pub fn paint_the_speed(cx: &mut App) {
             return;
         };
         let _ = tray.set_icon_templated(Some(icon));
+        cx.default_global::<TrayTarget>().painted = Some((up, down));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = cx;
@@ -402,6 +425,8 @@ pub fn restore_the_icon(cx: &mut App) {
     let _ = tray.set_icon_templated(Some(icon));
     #[cfg(not(target_os = "macos"))]
     let _ = tray.set_icon(Some(icon));
+    // The plain icon is there now, so the next speed is drawn again.
+    cx.default_global::<TrayTarget>().painted = None;
 }
 
 /// The traffic of the core at this moment, in bytes per second.
@@ -432,55 +457,80 @@ fn build_menu() -> tray_icon::menu::Menu {
 
 /// Watches the events of the tray icon and of its menu.
 ///
-/// The events arrive on their own threads, so they are read here and handed to
-/// the application.
+/// The events arrive on threads of their own: one waits for the menu and one
+/// for the icon, each blocked on its own queue. Nothing wakes the program
+/// while nothing happens; an event is handed to the application as it comes.
 fn watch_events(cx: &mut App) {
-    cx.spawn(move |cx: &mut AsyncApp| {
-        let cx = cx.clone();
-        async move {
-            loop {
-                let mut acted = false;
-                // The menu of the icon.
-                while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                    acted = true;
-                    let id = event.id().as_ref().to_string();
-                    cx.update(|cx: &mut App| match id.as_str() {
-                        SHOW_WINDOW => open_main_window(cx),
-                        SHOW_PANEL => crate::panel::toggle(cx),
-                        SHOW_FLOATING => crate::floating_window::toggle(cx),
-                        QUIT => {
-                            save_window_size(cx);
-                            cx.quit();
-                        }
-                        _ => {}
-                    });
-                }
-                // The icon itself.
-                while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                    acted = true;
-                    if let tray_icon::TrayIconEvent::Click {
-                        button,
-                        button_state,
-                        ..
-                    } = event
-                    {
-                        if opens_the_panel(button, button_state) {
-                            // Clicking the icon opens the panel with the
-                            // report of the address, the traffic and the
-                            // memory.
-                            cx.update(|cx: &mut App| crate::panel::toggle(cx));
-                        }
-                    }
-                }
-                if !acted {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(200))
-                        .await;
+    use futures::channel::mpsc::unbounded;
+    use futures::StreamExt as _;
+
+    let (sender, mut receiver) = unbounded::<Event>();
+    let menu = sender.clone();
+    std::thread::spawn(move || loop {
+        match tray_icon::menu::MenuEvent::receiver().recv() {
+            Ok(event) => {
+                if menu.unbounded_send(Event::Menu(event)).is_err() {
+                    return;
                 }
             }
+            Err(_) => return,
+        }
+    });
+    std::thread::spawn(move || loop {
+        match tray_icon::TrayIconEvent::receiver().recv() {
+            Ok(event) => {
+                if sender.unbounded_send(Event::Icon(event)).is_err() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Some(event) = receiver.next().await {
+            cx.update(|cx: &mut App| act_on(event, cx));
         }
     })
     .detach();
+}
+
+/// What the icon of the menu bar sent.
+enum Event {
+    /// An item of the menu was picked.
+    Menu(tray_icon::menu::MenuEvent),
+    /// The icon itself was clicked.
+    Icon(tray_icon::TrayIconEvent),
+}
+
+/// Does what the event says.
+fn act_on(event: Event, cx: &mut App) {
+    match event {
+        Event::Menu(event) => {
+            let id = event.id().as_ref().to_string();
+            match id.as_str() {
+                SHOW_WINDOW => open_main_window(cx),
+                SHOW_PANEL => crate::panel::toggle(cx),
+                SHOW_FLOATING => crate::floating_window::toggle(cx),
+                QUIT => {
+                    save_window_size(cx);
+                    cx.quit();
+                }
+                _ => {}
+            }
+        }
+        Event::Icon(tray_icon::TrayIconEvent::Click {
+            button,
+            button_state,
+            ..
+        }) => {
+            if opens_the_panel(button, button_state) {
+                // Clicking the icon opens the panel with the report of the
+                // address, the traffic and the memory.
+                crate::panel::toggle(cx);
+            }
+        }
+        Event::Icon(_) => {}
+    }
 }
 
 /// Whether the click on the icon should be acted on.
@@ -524,6 +574,11 @@ fn app_entity(cx: &mut App) -> Option<Entity<crate::app::App>> {
     root.view().clone().downcast::<crate::app::App>().ok()
 }
 
+/// Whether the main window is open.
+pub fn main_window_is_open(cx: &mut App) -> bool {
+    cx.default_global::<TrayTarget>().window.is_some()
+}
+
 /// Opens the main window, or brings it to the front.
 pub fn open_main_window(cx: &mut App) {
     open_main_window_and(cx, false);
@@ -564,6 +619,9 @@ fn open_main_window_and(cx: &mut App, mark_report: bool) {
     // appears.
     show_in_dock(cx);
     cx.default_global::<TrayTarget>().opening = true;
+    // The icon set was forgotten when the window was closed, so it is read
+    // again for the pages.
+    crate::features::icons::init(cx);
     let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
         let app = cx.new(crate::app::build);
         app.update(cx, |_, cx| {
@@ -577,6 +635,7 @@ fn open_main_window_and(cx: &mut App, mark_report: bool) {
         Ok((handle, app)) => cx.update(|cx| {
             cx.default_global::<TrayTarget>().window = Some(handle);
             cx.default_global::<TrayTarget>().opening = false;
+            crate::app::sync_core_stats(cx);
             if mark_report {
                 app.update(cx, |app, cx| app.show_report(cx));
             }
@@ -591,7 +650,15 @@ fn open_main_window_and(cx: &mut App, mark_report: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_size, is_a_click, is_main_window, opens_the_panel};
+    use super::{initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel};
+
+    #[test]
+    fn the_icon_is_drawn_again_only_when_the_speed_changed() {
+        assert!(needs_painting(None, 0, 0), "the first time it is drawn");
+        assert!(!needs_painting(Some((0, 0)), 0, 0), "nothing changed");
+        assert!(needs_painting(Some((0, 0)), 1, 0), "the way up changed");
+        assert!(needs_painting(Some((1, 0)), 0, 0), "the way down changed");
+    }
     use gpui_kit::{px, size};
     use tray_icon::{MouseButton, MouseButtonState};
 

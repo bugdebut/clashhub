@@ -193,7 +193,7 @@ mod tests {
             "upload": 12,
             "download": 34,
             "start": "2026-11-10T09:30:00Z",
-            "chains": ["Proxy", "DIRECT"],
+            "chains": ["DIRECT", "Proxy"],
             "rule": "DOMAIN-SUFFIX",
             "rulePayload": "example.com"
         }]
@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(connection.destination, "93.184.216.34:443");
         assert_eq!(connection.host, "example.com");
         assert_eq!(connection.process, "curl");
-        assert_eq!(connection.chains, vec!["Proxy", "DIRECT"]);
+        assert_eq!(connection.chains, vec!["DIRECT", "Proxy"]);
         assert_eq!(connection.rule, "DOMAIN-SUFFIX");
         assert_eq!(connection.rule_payload, "example.com");
         assert_eq!(connection.upload, 12);

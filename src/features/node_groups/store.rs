@@ -4,10 +4,12 @@
 //! subscriptions and the nodes they refer to. The nodes of a group are kept in
 //! the `node_group_members` table, so the relation survives a restart.
 
+use std::collections::HashMap;
+
 use crate::features::subscription_manager::nodes::NodeEntry;
 use crate::features::subscription_manager::store::SubscriptionStore;
 
-use super::{matches_group, NodeFacts, NodeGroup};
+use super::{matching_nodes, NodeGroup};
 
 /// Reads the groups from the database.
 pub fn load(store: &SubscriptionStore) -> Result<Vec<NodeGroup>, String> {
@@ -33,39 +35,30 @@ pub fn delete(store: &SubscriptionStore, id: &str) -> Result<(), String> {
 /// The groups are defined by conditions, so their nodes follow the nodes that
 /// are stored and the conditions that the user wrote. The relation is written
 /// to the database so it can be queried without repeating the matching.
+///
+/// The names of the nodes of every group are handed back, so the caller does
+/// not have to match a second time: matching every group against every node
+/// is the slow part of opening the page.
 pub fn sync_members(
     store: &SubscriptionStore,
     groups: &[NodeGroup],
     nodes: &[NodeEntry],
-) -> Result<(), String> {
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut members = HashMap::new();
     for group in groups {
-        let mut matched = Vec::new();
-        // The nodes the user picked by hand are the members of the group ✓; the
-        // conditions only pick the nodes when there are none ✓.
-        for node in nodes {
-            if !group.nodes.is_empty() {
-                if group.nodes.iter().any(|name| name == &node.runtime_name) {
-                    matched.push(node.id.clone());
-                }
-                continue;
-            }
-            let facts = NodeFacts {
-                name: node.runtime_name.as_str(),
-                kind: node.kind.as_str(),
-                subscription: node.subscription.as_str(),
-            };
-            if matches_group(group, &facts) {
-                matched.push(node.id.clone());
-            }
-        }
+        // One matching for both: the ids go into the database, the names go to
+        // the page.
+        let found = matching_nodes(group, nodes);
+        let matched: Vec<String> = found.iter().map(|node| node.id.clone()).collect();
+        let names: Vec<String> = found.iter().map(|node| node.runtime_name.clone()).collect();
         // The relation is only written when it changed: opening the page
         // writes nothing while the groups still hold the same nodes.
-        if same_members(&store.group_member_ids(&group.id)?, &matched) {
-            continue;
+        if !same_members(&store.group_member_ids(&group.id)?, &matched) {
+            store.sync_group_members(&group.id, &matched)?;
         }
-        store.sync_group_members(&group.id, &matched)?;
+        members.insert(group.id.clone(), names);
     }
-    Ok(())
+    Ok(members)
 }
 
 /// Whether the members a group has in the database are the ones it should

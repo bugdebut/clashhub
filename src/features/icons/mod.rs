@@ -418,6 +418,23 @@ struct DrawnSvgs {
 
 impl Global for DrawnSvgs {}
 
+/// Forgets the pictures of the icons that were drawn, and the icon set.
+///
+/// Both are only used by the icon picker, which is a dialog of the main window;
+/// while it is closed nothing shows them. The set is left empty instead of
+/// being taken away, so a picker that is still open reads an empty set rather
+/// than failing; `init` puts the set back when the window opens again.
+pub fn forget(cx: &mut App) {
+    cx.default_global::<DrawnSvgs>().drawn.clear();
+    cx.set_global(IconSet::default());
+}
+
+/// How many pictures of icons are drawn; only the tests look at it.
+#[cfg(test)]
+pub fn drawn_count(cx: &mut App) -> usize {
+    cx.default_global::<DrawnSvgs>().drawn.len()
+}
+
 /// The picture of an SVG icon that is in the cache, drawn at the given size.
 ///
 /// The picture is drawn twice the size it is shown in, so it is sharp on a

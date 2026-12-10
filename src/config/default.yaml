@@ -1,7 +1,7 @@
 application:
   theme: macos-classic # 配色方案：GPUI Kit 自带的配色方案的名字
   theme-mode: system # 明暗模式：system 跟随系统;light 浅色;dark 深色
-  auto-launch: false # 开机自启动switch（当前仅保存配置，系统登录项接入尚未实现）
+  auto-launch: false # 开机自启动switch（Windows 写注册表的登录项，macOS 写 ~/Library/LaunchAgents 里的登录项；其他系统只保存配置）
   silent-launch: false # 静默启动switch（当前仅保存配置，启动时隐藏窗口尚未实现）
   subscription-auto-update: false # 是否定期更新远程订阅switch
   subscription-update-interval: 24 # 定期更新间隔（小时），最小 1

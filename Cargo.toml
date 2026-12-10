@@ -1,6 +1,6 @@
 [package]
 name = "clashhub"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A GPUI Kit desktop client for managing mihomo, subscriptions, and application settings."
 
@@ -28,6 +28,10 @@ gpui-kit = { version = "0.13.0", default-features = false, features = [
 mimalloc = "0.1"
 # The standard facade for logging: the program writes its log through it.
 log = "0.4"
+# The events of the tray icon wake the program without polling: a channel of
+# `futures` carries them from the threads that wait for them. The crate is
+# already in the tree through the framework, so no new crate is pulled in.
+futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 # The TLS handshake is measured on its own, so the delay of a route can be
 # shown the way other clients show it (ADR 0032). Both crates are already in

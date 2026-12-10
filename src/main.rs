@@ -6,6 +6,7 @@ mod features;
 mod floating_window;
 // The speed on the icon of the menu bar is only drawn on macOS, so on the
 // other systems the drawing is not used; it is still written and tested there.
+mod memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu_bar_speed;
 mod pages;
@@ -81,6 +82,14 @@ fn main() {
         features::network_interfaces::init(cx);
         features::mihomo_config::init(cx);
         features::icons::init(cx);
+        // The system proxy is watched by the program and not by a window, so
+        // it keeps pointing at the core while the main window is closed.
+        features::system_proxy::start_guard(cx);
+        // The traffic and the memory of the core belong to the program and not
+        // to a window: the icon of the menu bar, the panel and the floating
+        // window show them while the main window is closed. They are read
+        // while something shows them, and not otherwise.
+        app::sync_core_stats(cx);
         // The log of the program and of the core.
         features::logging::init(cx);
         // What blocks the thread that draws the window goes into the log.
@@ -142,7 +151,10 @@ fn watch_the_main_thread(cx: &mut App) {
     let config = HangMonitorConfig {
         threshold: Duration::from_millis(200),
         frame_budget: Duration::from_millis(200),
-        interval: Duration::from_millis(500),
+        // How often the monitor looks: two seconds is enough to see a
+        // stretch of work that blocks the window, and it wakes the program
+        // four times less often than half a second did.
+        interval: Duration::from_secs(2),
     };
     let started = cx.start_hang_monitor(config, |poll: HangMonitorPoll| {
         for incident in poll.incidents {

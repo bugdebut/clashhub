@@ -105,10 +105,16 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                 .child(
                     Button::new("exit-group-speed")
                         .small()
-                        .label("测试延迟")
                         // The button says so while the group is being tested.
-                        .loading(app.node_groups.testing.as_deref() == picked.as_deref())
-                        .disabled(picked.is_none())
+                        // A turning spinner is not used here: it would have the
+                        // whole tab drawn again with every frame, and this tab
+                        // takes a while to draw.
+                        .label(if app.node_groups.testing.as_deref() == picked.as_deref() {
+                            "测试中…"
+                        } else {
+                            "测试延迟"
+                        })
+                        .disabled(picked.is_none() || app.node_groups.testing.is_some())
                         .on_click({
                             let picked = picked.clone();
                             move |_, window: &mut Window, cx: &mut gpui_kit::App| {
