@@ -60,6 +60,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.release.outputs.tag }}" dist/ClashHub-*-windows-x86_64.zip --clobber
 
+  windows-arm64:
+    name: Windows ARM64
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    # The release is made first ✓, so this job can put its file into it ✓.
+    needs: [release]
+
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v5
+
+      # The channel is written down in `rust-toolchain.toml`; the action reads
+      # that file, so the runner and the machine of the developer use the same
+      # Rust. The target of ARM64 is added here, because only this job needs
+      # it.
+      - name: Install the toolchain of the project
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: aarch64-pc-windows-msvc
+
+      - name: Keep the build of the dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      # PowerShell 7 reads the script as UTF-8. Windows PowerShell 5.1 reads it
+      # as ANSI and cannot parse the Chinese messages in it.
+      - name: Build the executable and the zip
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Arm64
+
+      - name: Keep the zip
+        uses: actions/upload-artifact@v6
+        with:
+          name: ClashHub-windows-arm64
+          path: dist/ClashHub-*-windows-arm64.zip
+          if-no-files-found: error
+
+      # The file of the same name is replaced ✓, so every push to `main`
+      # leaves the release of the version with the newest build ✓.
+      - name: Put the zip into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.release.outputs.tag }}" dist/ClashHub-*-windows-arm64.zip --clobber
+
   macos:
     name: macOS
     runs-on: macos-latest
@@ -138,5 +184,5 @@ jobs:
             gh release create "$tag" \
               --target "${{ github.sha }}" \
               --title "ClashHub ${tag#v}" \
-              --notes "由 GitHub Actions 自动构建：Windows x86_64 的 zip 和 macOS 的应用包（zip）。"
+              --notes "由 GitHub Actions 自动构建：Windows x86_64 与 ARM64 的 zip、macOS 的应用包（zip）。"
           fi

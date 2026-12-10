@@ -46,10 +46,13 @@ The script writes `dist/ClashHub.app` with the CatHead icon (`src/icon/macos/Cat
 Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1          # x86_64
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Arm64   # ARM64
 ```
 
-The script writes `dist/ClashHub-<version>-windows-x86_64.zip` with the executable in it. The executable never opens a console window (the program is built with `windows_subsystem = "windows"`), and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+The script writes `dist/ClashHub-<version>-windows-x86_64.zip` with the executable in it, or `dist/ClashHub-<version>-windows-arm64.zip` with `-Arm64`. The executable never opens a console window (the program is built with `windows_subsystem = "windows"`), and `build.rs` embeds `src/icon/windows/CatHead-color.ico` into it as the icon of the executable and the taskbar.
+
+The ARM64 build needs the standard library of that target (`rustup target add aarch64-pc-windows-msvc`); on an ARM64 machine it is already there. The script says what is missing instead of installing it.
 
 Linux:
 

@@ -285,6 +285,25 @@
 - **风险与约束：** 构建时间约为原来的三倍；`opt-level = "s"` 偏体积，界面渲染可能略慢（未实测）。
 - **回退：** 删掉 `[profile.release]` 一段即可。
 
+### 构建目标
+
+- **状态：** 已采用（见 `docs/decisions/0042-windows-arm64-build.md`）。
+- **目标：** macOS arm64（`aarch64-apple-darwin`）、Windows x64
+  （`x86_64-pc-windows-msvc`）、Windows arm64（`aarch64-pc-windows-msvc`）。
+- **产物：** `dist/ClashHub-<版本>-macos-arm64.zip`、
+  `dist/ClashHub-<版本>-windows-x86_64.zip`、
+  `dist/ClashHub-<版本>-windows-arm64.zip`。
+- **入口：** `scripts/build-windows.ps1`（`-Arm64` 选架构 ✓）、
+  `scripts/build-macos-app.sh`；CI 在 `.github/workflows/build.yml` 的
+  `windows` ✓、`windows-arm64` ✓、`macos` ✓ 三个 job 里。
+- **工具链：** `rust-toolchain.toml` 不写目标 ✓；ARM64 的目标由那个 job 自己装
+  （`rustup target add aarch64-pc-windows-msvc` ✓），打包脚本缺目标时只说清楚、
+  不自动装 ✓。
+- **风险与约束：** ARM64 的构建要 MSVC 的 ARM64 生成工具与 SDK 的 ARM64 库 ✓；
+  GPUI Fast 的 D3D11 后端用 SDK 里的 `fxc.exe` 编着色器 ✓，在 x64 上交叉编译时
+  可能要用 `GPUI_FXC_PATH` 指到 x64 的 `fxc.exe` ✓（未实测 ✓）。
+- **回退：** 删掉 CI 的 ARM64 job 与脚本里的 `-Arm64` 分支 ✓。
+
 ## 技术登记模板
 
 新增一项技术时，按需复制下面的结构并填写完整：
