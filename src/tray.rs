@@ -32,6 +32,9 @@ const SHOW_WINDOW: &str = "show-window";
 /// The id of the menu item that opens the panel.
 const SHOW_PANEL: &str = "show-panel";
 
+/// The id of the menu item that shows or hides the floating window.
+const SHOW_FLOATING: &str = "show-floating";
+
 /// The id of the menu item that quits the application.
 const QUIT: &str = "quit";
 
@@ -332,7 +335,83 @@ pub fn install(cx: &mut App) -> bool {
     cx.default_global::<TrayTarget>().tray = Some(tray);
     watch_events(cx);
     watch_window_closed(cx);
+    watch_the_speed(cx);
     true
+}
+
+/// Watches the speed of the core and paints it on the icon of the menu bar.
+///
+/// The icon of the menu bar is a picture with the speed on it, so it has to
+/// be drawn again whenever the speed changes. The traffic of the core is
+/// sampled once a second, so the picture is drawn once a second too.
+#[cfg(target_os = "macos")]
+fn watch_the_speed(cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| loop {
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        cx.update(|cx: &mut App| paint_the_speed(cx));
+    })
+    .detach();
+}
+
+/// The speed is only written on the icon of the menu bar, so there is nothing
+/// to watch on the other systems.
+#[cfg(not(target_os = "macos"))]
+fn watch_the_speed(_cx: &mut App) {}
+
+/// Draws the speed on the icon of the menu bar.
+///
+/// The icon of the menu bar is a picture with the speed on it, so it has to
+/// be drawn again whenever the speed changes. Nothing is drawn when the
+/// setting is off, or when the system has no font to draw the letters with:
+/// the plain icon of the application stays in the menu bar then.
+pub fn paint_the_speed(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        if !ApplicationSettings::menu_bar_speed(cx) {
+            return;
+        }
+        let (up, down) = traffic(cx);
+        let Some(picture) = crate::menu_bar_speed::render(up, down) else {
+            return;
+        };
+        let (width, height) = (picture.width(), picture.height());
+        let Ok(icon) = tray_icon::Icon::from_rgba(picture.into_raw(), width, height) else {
+            return;
+        };
+        let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
+            return;
+        };
+        let _ = tray.set_icon_templated(Some(icon));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+/// Puts the plain icon of the application back on the tray.
+///
+/// The icon of the menu bar carries the speed while the setting is on; when
+/// it is turned off, the plain icon comes back.
+pub fn restore_the_icon(cx: &mut App) {
+    let Some(icon) = tray_icon() else {
+        return;
+    };
+    let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_icon_templated(Some(icon));
+    #[cfg(not(target_os = "macos"))]
+    let _ = tray.set_icon(Some(icon));
+}
+
+/// The traffic of the core at this moment, in bytes per second.
+#[cfg(target_os = "macos")]
+fn traffic(cx: &mut App) -> (u64, u64) {
+    let reader = cx.default_global::<crate::features::core_stats::StatsReader>();
+    match reader.state.traffic.last() {
+        Some(traffic) => (traffic.up, traffic.down),
+        None => (0, 0),
+    }
 }
 
 /// The menu of the tray icon.
@@ -342,9 +421,11 @@ fn build_menu() -> tray_icon::menu::Menu {
     let menu = Menu::new();
     let show = MenuItem::with_id(SHOW_WINDOW, "显示主窗口", true, None);
     let panel = MenuItem::with_id(SHOW_PANEL, "显示面板", true, None);
+    let floating = MenuItem::with_id(SHOW_FLOATING, "状态浮窗", true, None);
     let quit = MenuItem::with_id(QUIT, "退出", true, None);
     let _ = menu.append(&show);
     let _ = menu.append(&panel);
+    let _ = menu.append(&floating);
     let _ = menu.append(&quit);
     menu
 }
@@ -366,6 +447,7 @@ fn watch_events(cx: &mut App) {
                     cx.update(|cx: &mut App| match id.as_str() {
                         SHOW_WINDOW => open_main_window(cx),
                         SHOW_PANEL => crate::panel::toggle(cx),
+                        SHOW_FLOATING => crate::floating_window::toggle(cx),
                         QUIT => {
                             save_window_size(cx);
                             cx.quit();

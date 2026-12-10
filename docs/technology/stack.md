@@ -274,6 +274,26 @@
 - **风险与约束：** Windows 没有 SIGTERM，停止内核是直接终止；路径比较要忽略大小写。
 - **回退策略：** 换回 `tasklist`/`taskkill` 并去掉依赖；macOS/Unix 不受影响。
 
+### ttf-parser 与 tiny-skia（菜单栏的字）
+
+- **状态：** 已采用（见 `docs/decisions/0043-menu-bar-speed-picture.md`）。
+- **用途：** macOS 菜单栏图标上的上下行速度 ✓：`ttf-parser` 读出系统字体的字形
+  轮廓 ✓，`tiny-skia` 把轮廓填成像素 ✓，程序再把像素与图标合成一张模板图 ✓。
+- **版本策略：** `ttf-parser = "0.25"` ✓、`tiny-skia = "0.12"` ✓；两者都已在
+  lockfile 里 ✓（经框架的文字排版 ✓），不新增 crate ✓。
+- **使用范围：** 仅 `src/menu_bar_speed.rs` ✓。
+- **禁止范围：** 不得用它做界面上的文字排版 ✓（界面用 GPUI Kit 的文字 ✓）。
+- **选择理由：** 菜单栏的状态项只有一行标题 ✓，两行字只能画进图里 ✓；用纯 Rust 画，
+  这段代码在每个系统上都能编 ✓、都能验 ✓，而 AppKit 的画法只能在 macOS 上验 ✓。
+- **替代方案：** AppKit 的 `NSAttributedString` ✓（macOS 上字形最原生 ✓，但只有
+  macOS 上能编能验 ✓）；手写点阵字 ✓（不依赖字体文件 ✓，但字形难看 ✓）——都没选 ✓。
+- **官方文档：** <https://docs.rs/ttf-parser> ✓、<https://docs.rs/tiny-skia> ✓。
+- **依赖入口：** `Cargo.toml` 的 `[dependencies]` ✓。
+- **验证命令：** `cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓、
+  `cargo clippy --all-targets --all-features -- -D warnings` ✓。
+- **风险与约束：** 字的形状取决于系统的字体文件 ✓；系统没有字体时菜单栏没有速度 ✓。
+- **回退策略：** 去掉这两个依赖与 `src/menu_bar_speed.rs` ✓，菜单栏回到只有图标 ✓。
+
 ### release 编译配置
 
 - **状态：** 已采用（见 `docs/plans/release-profile-size.md`）。

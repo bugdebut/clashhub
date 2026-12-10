@@ -3,6 +3,11 @@
 
 mod app;
 mod features;
+mod floating_window;
+// The speed on the icon of the menu bar is only drawn on macOS, so on the
+// other systems the drawing is not used; it is still written and tested there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod menu_bar_speed;
 mod pages;
 mod panel;
 mod timed;
@@ -108,6 +113,11 @@ fn main() {
         // now ✓, so it is written again when the program starts ✓.
         if let Err(error) = features::system_proxy::refresh_pac(cx) {
             features::logging::warn("app", &format!("写 PAC 文件失败：{error}"));
+        }
+        // The floating window is a window of its own ✓: it is opened when the
+        // setting says so ✓.
+        if crate::features::application_config::ApplicationSettings::floating_window(cx) {
+            crate::floating_window::open(cx);
         }
         // The window is opened when the program starts ✓, unless it is set to
         // start silently ✓: then the icon in the menu bar ✓ is the only way

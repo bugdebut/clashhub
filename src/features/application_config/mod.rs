@@ -412,6 +412,77 @@ impl ApplicationSettings {
         cx.global_mut::<Self>().persistence_error = result.err();
     }
 
+    /// Whether the floating window is shown.
+    pub fn floating_window(cx: &App) -> bool {
+        Self::bool_value(cx, "floating-window")
+    }
+
+    /// Turns the floating window on or off.
+    pub fn set_floating_window(cx: &mut App, value: bool) {
+        Self::set_value(cx, "floating-window", Value::from(value));
+    }
+
+    /// The transparency of the floating window, in percent.
+    ///
+    /// The setting is between 40 and 100; a configuration that was edited by
+    /// hand may say anything, so it is clamped here.
+    pub fn floating_window_opacity(cx: &App) -> u64 {
+        let value = Self::number_value(cx, "floating-window-opacity");
+        value.round().clamp(40., 100.) as u64
+    }
+
+    /// Sets the transparency of the floating window, in percent.
+    pub fn set_floating_window_opacity(cx: &mut App, value: u64) {
+        Self::set_value(
+            cx,
+            "floating-window-opacity",
+            Value::from(value.clamp(40, 100)),
+        );
+    }
+
+    /// Whether the speed is written on the icon of the menu bar (macOS).
+    pub fn menu_bar_speed(cx: &App) -> bool {
+        Self::bool_value(cx, "menu-bar-speed")
+    }
+
+    /// Turns the speed on the icon of the menu bar on or off.
+    pub fn set_menu_bar_speed(cx: &mut App, value: bool) {
+        Self::set_value(cx, "menu-bar-speed", Value::from(value));
+    }
+
+    /// The place of the floating window the user left behind.
+    pub fn floating_window_position(cx: &App) -> Option<(f32, f32)> {
+        cx.global::<Self>().floating_window_position_of()
+    }
+
+    /// Saves the place of the floating window, in points.
+    pub fn set_floating_window_position(cx: &mut App, x: f32, y: f32) {
+        let result = {
+            let settings = cx.global_mut::<Self>();
+            set_value_at(
+                &mut settings.values,
+                "floating-window-x",
+                Value::from(x.round() as i64),
+                "unknown application setting",
+            );
+            set_value_at(
+                &mut settings.values,
+                "floating-window-y",
+                Value::from(y.round() as i64),
+                "unknown application setting",
+            );
+            settings.save_overrides()
+        };
+        cx.global_mut::<Self>().persistence_error = result.err();
+    }
+
+    /// The remembered place of the floating window: both sides have to be there.
+    fn floating_window_position_of(&self) -> Option<(f32, f32)> {
+        let x = value_at(&self.values, "floating-window-x")?.as_f64()?;
+        let y = value_at(&self.values, "floating-window-y")?.as_f64()?;
+        (x != 0. || y != 0.).then_some((x as f32, y as f32))
+    }
+
     /// The remembered size of the main window: both sides have to be there.
     fn window_size_of(&self) -> Option<(f32, f32)> {
         let width = value_at(&self.values, "window-width")?.as_f64()?;

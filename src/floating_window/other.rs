@@ -1,0 +1,22 @@
+//! The floating window on the systems that have no code for it yet.
+//!
+//! The window can be opened and closed everywhere ✓, but it cannot be
+//! dragged around here ✓.
+
+/// The drag of the window.
+pub struct Drag;
+
+impl Drag {
+    /// Starts the drag: there is no window to move here.
+    pub fn start(_scale: f32) -> Option<Drag> {
+        None
+    }
+
+    /// Moves the window after the pointer: there is nothing to move.
+    pub fn step(&self) -> Option<(f32, f32)> {
+        None
+    }
+}
+
+/// Puts the window above the other programs: there is nothing to do here.
+pub fn raise() {}

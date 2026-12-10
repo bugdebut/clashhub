@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- 桌面上的状态浮窗做好了 ✓：「程序配置」页多了「状态浮窗」开关与「浮窗透明度」✓（40–100 ✓，默认 85 ✓）；浮窗上写着 IP 评分与上下行速度 ✓，可以拖着走 ✓，拖完的位置会记住 ✓，双击打开主窗口 ✓。
+
+- macOS 菜单栏图标上写上下行速度 ✓：上下两行 ✓（菜单栏横向位置紧张 ✓），用系统的字体画成一张模板图 ✓，跟着菜单栏的明暗反色 ✓；「程序配置」页有「菜单栏测速」开关 ✓，别的系统上这个开关是灰的 ✓（Windows 托盘没有位置 ✓，速度由状态浮窗显示 ✓）。
+
 - 订阅下载的默认 User-Agent 换成了 `clash.verge/v2.5.2` ✓：之前用的 `clash.mate` ✓，有的订阅站点不认它 ✓，下载就失败了 ✓。
 
 - Windows 的 ARM64 版本能打包了 ✓：`scripts/build-windows.ps1` 加了 `-Arm64` ✓，产出 `ClashHub-<版本>-windows-arm64.zip` ✓；CI 多了一个 `windows-11-arm` 的 job ✓，产物与 x64 一样进 release ✓；`rust-toolchain.toml` 不动 ✓，只有那个 job 自己装目标 ✓。

@@ -190,6 +190,42 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                             ])
                     })),
             )
+            .group(
+                SettingGroup::new().title("显示").item(SettingItem::render(
+                    move |_, window, cx| {
+                        Form::new()
+                            .label_layout(Axis::Horizontal)
+                            .label_width(px(112.0))
+                            .children([
+                                field()
+                                    .label("状态浮窗")
+                                    .description("桌面上那个小窗：IP 评分与上下行速度。可以拖动，拖完记住位置，双击打开主窗口。")
+                                    .child(switch_field(
+                                        "floating-window",
+                                        "状态浮窗",
+                                        ApplicationSettings::floating_window,
+                                        set_floating_window,
+                                        cx,
+                                    )),
+                                field()
+                                    .label("浮窗透明度")
+                                    .description("单位：%；范围 40–100，默认 85。")
+                                    .child(number_field(
+                                        window,
+                                        cx,
+                                        "floating-window-opacity",
+                                        "浮窗透明度（%）",
+                                        ApplicationSettings::floating_window_opacity,
+                                        set_floating_window_opacity,
+                                    )),
+                                field()
+                                    .label("菜单栏测速")
+                                    .description("macOS：菜单栏图标上写上下行速度（上下两行）。Windows 的托盘没有位置，速度由状态浮窗显示。")
+                                    .child(menu_bar_speed_field(cx)),
+                            ])
+                    },
+                ))
+            )
             .group(SettingGroup::new().title("日志").item(SettingItem::render(
                 move |_, window, cx| {
                     Form::new()
@@ -717,6 +753,57 @@ fn set_auto_launch(cx: &mut App, value: bool) {
         return;
     }
     ApplicationSettings::set_auto_launch(cx, value);
+}
+
+/// Turns the floating window on or off, and opens or closes it right away.
+fn set_floating_window(cx: &mut App, value: bool) {
+    ApplicationSettings::set_floating_window(cx, value);
+    if value {
+        crate::floating_window::open(cx);
+    } else {
+        crate::floating_window::close(cx);
+    }
+}
+
+/// Sets the transparency of the floating window, in percent.
+fn set_floating_window_opacity(cx: &mut App, value: u64) {
+    ApplicationSettings::set_floating_window_opacity(cx, value);
+}
+
+/// The switch of the speed on the icon of the menu bar.
+///
+/// Only macOS has a menu bar with room for the speed: the tray of Windows
+/// has no place for it, so the switch is greyed out there.
+fn menu_bar_speed_field(cx: &mut App) -> Switch {
+    if cfg!(target_os = "macos") {
+        switch_field(
+            "menu-bar-speed",
+            "菜单栏显示速度",
+            ApplicationSettings::menu_bar_speed,
+            set_menu_bar_speed,
+            cx,
+        )
+    } else {
+        disabled_switch_field(
+            "menu-bar-speed",
+            "菜单栏显示速度",
+            ApplicationSettings::menu_bar_speed,
+            cx,
+        )
+    }
+}
+
+/// Turns the speed on the icon of the menu bar on or off.
+///
+/// The icon of the menu bar is drawn again right away, so the user sees the
+/// speed (or the plain icon) without waiting for a second.
+fn set_menu_bar_speed(cx: &mut App, value: bool) {
+    ApplicationSettings::set_menu_bar_speed(cx, value);
+    if value {
+        crate::tray::paint_the_speed(cx);
+    } else {
+        crate::tray::restore_the_icon(cx);
+    }
 }
 
 /// A switch that cannot be moved.

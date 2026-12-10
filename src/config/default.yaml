@@ -30,6 +30,11 @@ application:
   system-proxy-bypass: "localhost,127.0.0.1,*.local,*.lan" # 默认绕过：这些地址不走代理（只写主机名；PAC 与 Windows 的绕过表都不认网段）✓
   window-width: 0 # 主窗口的宽度（0 表示没有记住，按屏幕算）✓
   window-height: 0 # 主窗口的高度（0 表示没有记住，按屏幕算）✓
+  floating-window: false # 桌面上的状态浮窗（IP 评分与上下行速度）✓
+  menu-bar-speed: false # macOS：菜单栏图标上写上下行速度（上下两行）✓
+  floating-window-opacity: 85 # 浮窗的透明度（%），40–100 ✓
+  floating-window-x: 0 # 浮窗的位置（横坐标，点）；0 表示没有记住 ✓
+  floating-window-y: 0 # 浮窗的位置（纵坐标，点）；0 表示没有记住 ✓
 
 # 全局配置：https://wiki.metacubex.one/config/general/
 mixed-port: 7894 # 内核的本机代理端口（HTTP 和 SOCKS 都在这个端口上）；出口检测用它来问各个站点看到的是哪个出口地址
