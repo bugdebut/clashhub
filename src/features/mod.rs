@@ -2,6 +2,7 @@
 
 pub mod app_update;
 pub mod application_config;
+pub mod auto_launch;
 pub mod cleanip;
 pub mod color_schemes;
 pub mod config_support;

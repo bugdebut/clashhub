@@ -62,6 +62,43 @@ impl ProxyAddress {
     pub fn as_string(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+
+    /// The same host, another port.
+    pub fn with_port(&self, port: u16) -> Self {
+        Self {
+            host: self.host.clone(),
+            port,
+        }
+    }
+}
+
+/// The port the system proxy points at.
+///
+/// The core listens on `mixed-port`, so the proxy points there. The port of the
+/// setting is only used when the core has no such port.
+pub fn core_port(mixed_port: f64, fallback: u16) -> u16 {
+    if mixed_port > 0.0 && mixed_port <= f64::from(u16::MAX) {
+        mixed_port as u16
+    } else {
+        fallback
+    }
+}
+
+/// The address the system proxy points at: the host of the setting and the port
+/// of the core.
+fn address_from_settings(cx: &gpui_kit::App) -> Result<ProxyAddress, String> {
+    let mixed_port = cx
+        .global::<crate::features::mihomo_config::MihomoSettings>()
+        .number_at("mixed-port");
+    address_for(&ApplicationSettings::system_proxy_address(cx), mixed_port)
+}
+
+/// The address of the proxy for a setting and the port of the core.
+///
+/// The host is the one of the setting, the port is the one of the core.
+pub fn address_for(setting: &str, mixed_port: f64) -> Result<ProxyAddress, String> {
+    let address = ProxyAddress::parse(setting)?;
+    Ok(address.with_port(core_port(mixed_port, address.port)))
 }
 
 /// The PAC file the system reads when it is in the PAC mode.
@@ -307,7 +344,7 @@ mod macos {
         // The PAC file is written before the system is pointed at it, so the
         // system never reads a file that is not there yet.
         let pac = if pac_mode {
-            Some(super::write_pac(address, bypass)?)
+            Some(super::pac_path()?)
         } else {
             None
         };
@@ -424,7 +461,7 @@ mod linux {
         bypass: &[String],
     ) -> Result<(), String> {
         if pac_mode {
-            let path = super::write_pac(address, bypass)?;
+            let path = super::pac_path()?;
             let url = format!("file://{}", path.display());
             run(&["set", "org.gnome.system.proxy", "mode", "auto"])?;
             run(&["set", "org.gnome.system.proxy", "autoproxy-url", &url])?;
@@ -568,7 +605,7 @@ mod windows {
             // when it is off: a PAC file that stays would keep sending the
             // traffic of the system to the core.
             if enabled {
-                let path = super::write_pac(address, bypass)?;
+                let path = super::pac_path()?;
                 set("AutoConfigURL", "REG_SZ", &pac_file_url(&path))?;
             } else {
                 remove("AutoConfigURL")?;
@@ -597,7 +634,7 @@ mod windows {
 /// changed it ✓.
 pub fn matches_settings(cx: &gpui_kit::App, running: bool) -> Result<bool, String> {
     let enabled = ApplicationSettings::system_proxy(cx) && running;
-    let address = ProxyAddress::parse(&ApplicationSettings::system_proxy_address(cx))?;
+    let address = address_from_settings(cx)?;
     let pac_mode = ApplicationSettings::system_proxy_pac(cx);
     #[cfg(target_os = "macos")]
     return macos::matches(enabled, &address, pac_mode);
@@ -618,6 +655,35 @@ pub fn bypass_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Writes the PAC file again, so it holds the address of the core that is
+/// in the settings now.
+///
+/// The file is written whether the PAC mode is on or off, so the file the
+/// user opens is never an old one. The system is not touched here.
+pub fn refresh_pac(cx: &gpui_kit::App) -> Result<(), String> {
+    let address = address_from_settings(cx)?;
+    let bypass = bypass_list(&ApplicationSettings::system_proxy_bypass(cx));
+    write_pac(&address, &bypass)?;
+    Ok(())
+}
+
+/// Puts the system proxy on the system again, the way the settings say.
+///
+/// The core may listen on another port now, so the address the proxy points
+/// at is put on the system again: the PAC file is written again and the fixed
+/// address is set again. The proxy is only on when the core runs, because it
+/// points at the core.
+pub fn refresh(cx: &gpui_kit::App) -> Result<(), String> {
+    // The file always says what the settings say.
+    refresh_pac(cx)?;
+    // The system proxy points at the core, so it is only put on when the core
+    // is there: otherwise it would point nowhere.
+    if crate::features::core_manager::core_is_running() {
+        apply_from_settings(cx, true)?;
+    }
+    Ok(())
+}
+
 /// Puts the system proxy on the system, the way the settings say.
 ///
 /// The settings are the ones of the program: whether the proxy is on, which
@@ -628,8 +694,12 @@ pub fn bypass_list(text: &str) -> Vec<String> {
 /// nowhere ✓.
 pub fn apply_from_settings(cx: &gpui_kit::App, running: bool) -> Result<(), String> {
     let enabled = ApplicationSettings::system_proxy(cx) && running;
-    let address = ProxyAddress::parse(&ApplicationSettings::system_proxy_address(cx))?;
+    let address = address_from_settings(cx)?;
     let bypass = bypass_list(&ApplicationSettings::system_proxy_bypass(cx));
+    // The file is written every time, so it always says what the settings
+    // say - also when the system proxy is off, so the file the user opens is
+    // not an old one.
+    refresh_pac(cx)?;
     apply(
         enabled,
         ApplicationSettings::system_proxy_pac(cx),
@@ -808,6 +878,32 @@ mod tests {
             None,
             &settings(false, None, Some("file:///other.pac"))
         ));
+    }
+
+    /// The port of the proxy is the port of the core.
+    #[test]
+    fn the_port_of_the_proxy_follows_the_port_of_the_core() {
+        assert_eq!(super::core_port(7894.0, 7890), 7894);
+        // The core has no mixed port: the port of the setting is used.
+        assert_eq!(super::core_port(0.0, 7890), 7890);
+        assert_eq!(super::core_port(-1.0, 7890), 7890);
+        assert_eq!(super::core_port(70000.0, 7890), 7890);
+    }
+
+    /// The host of the setting is kept, the port is the one of the core.
+    #[test]
+    fn the_address_keeps_the_host_and_takes_the_port_of_the_core() {
+        let setting = ProxyAddress::parse("127.0.0.1:7890").unwrap();
+        assert_eq!(setting.with_port(7894).as_string(), "127.0.0.1:7894");
+    }
+
+    /// The PAC file sends the traffic to the port of the core.
+    #[test]
+    fn the_pac_file_sends_the_traffic_to_the_port_of_the_core() {
+        let address = super::address_for("127.0.0.1:7894", 7890.0).unwrap();
+        assert_eq!(address.as_string(), "127.0.0.1:7890");
+        let content = pac_content(&address, &["localhost".to_string()]);
+        assert!(content.contains("PROXY 127.0.0.1:7890"), "{content}");
     }
 
     #[test]

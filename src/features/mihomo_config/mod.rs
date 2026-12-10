@@ -584,6 +584,14 @@ fn regenerate_runtime(cx: &mut App) {
                         &format!("内核没有收下新的配置：{error}"),
                     );
                 }
+                // The core may listen on another port now ✓, so the
+                // system proxy is put on the system again ✓.
+                if let Err(error) = crate::features::system_proxy::refresh(cx) {
+                    crate::features::logging::error(
+                        "system-proxy",
+                        &format!("设置系统代理失败：{error}"),
+                    );
+                }
                 cx.refresh_windows();
             });
         }

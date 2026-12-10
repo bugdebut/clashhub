@@ -96,6 +96,19 @@ fn main() {
         if tray::install(cx) {
             cx.set_quit_mode(QuitMode::Explicit);
         }
+        // The login item of the program is kept in step with the setting ✓:
+        // the program may have been moved since the last time it wrote it ✓.
+        let auto_launch = features::application_config::ApplicationSettings::auto_launch(cx);
+        std::thread::spawn(move || {
+            if let Err(error) = features::auto_launch::apply(auto_launch) {
+                features::logging::warn("app", &format!("设置开机自启动失败：{error}"));
+            }
+        });
+        // The PAC file says the address of the core that is in the settings
+        // now ✓, so it is written again when the program starts ✓.
+        if let Err(error) = features::system_proxy::refresh_pac(cx) {
+            features::logging::warn("app", &format!("写 PAC 文件失败：{error}"));
+        }
         // The window is opened when the program starts ✓, unless it is set to
         // start silently ✓: then the icon in the menu bar ✓ is the only way
         // into the program ✓.

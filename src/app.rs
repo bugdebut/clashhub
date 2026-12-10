@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::{
     features::app_update,
-    features::application_config::ApplicationSettings,
+    features::application_config::{ApplicationSettings, CoreAction},
     features::core_check,
     features::core_logs,
     features::core_manager::{
@@ -1420,6 +1420,15 @@ impl App {
     /// When the file is written ✓, the core is told to read it again ✓, so
     /// the change takes effect ✓.
     fn regenerate_runtime(&mut self, cx: &mut Context<Self>) {
+        self.regenerate_runtime_with(cx, CoreAction::Reload);
+    }
+
+    /// Writes the runtime configuration ✓ and does what the action says to the
+    /// core ✓.
+    ///
+    /// A restart waits for the file ✓, so the new process reads the new
+    /// configuration ✓.
+    fn regenerate_runtime_with(&mut self, cx: &mut Context<Self>, action: CoreAction) {
         let Some(store) = self.subscription_store.clone() else {
             return;
         };
@@ -1432,19 +1441,23 @@ impl App {
             }
         };
         let health_check = provider_health_check(cx);
-        let (tx, rx) = channel::<(Result<Vec<String>, String>, Option<String>)>();
+        let (tx, rx) = channel::<(Result<Vec<String>, String>, Option<String>, CoreAction)>();
         std::thread::spawn(move || {
             let result = regenerate(&custom, &store, &path, &health_check);
             // The core does not watch the file ✓, so it is told ✓ — that
             // takes a moment ✓, so it happens here ✓ and not on the thread
-            // of the interface ✓.
-            let reload = mihomo_controller::reload_runtime_config().err();
-            let _ = tx.send((result, reload));
+            // of the interface ✓. A restart reads the file itself ✓, so it
+            // is not told twice ✓.
+            let reload = match action {
+                CoreAction::Reload => mihomo_controller::reload_runtime_config().err(),
+                _ => None,
+            };
+            let _ = tx.send((result, reload, action));
         });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let (result, reload) = loop {
+                let (result, reload, action) = loop {
                     match rx.try_recv() {
                         Ok(result) => break result,
                         Err(TryRecvError::Empty) => {
@@ -1468,6 +1481,21 @@ impl App {
                         crate::features::logging::warn(
                             "core",
                             &format!("内核没有收下新的配置：{error}"),
+                        );
+                    }
+                    // The core is restarted after the file is written ✓, so it
+                    // reads the new configuration ✓.
+                    if action == CoreAction::Restart {
+                        app.restart_core(cx);
+                    }
+                    // The core reads the configuration again ✓, so the port of
+                    // the proxy may be another one ✓: the PAC file is written
+                    // again ✓, and the system proxy is put on the system again
+                    // when the core is running ✓.
+                    if let Err(error) = system_proxy::refresh(cx) {
+                        crate::features::logging::error(
+                            "system-proxy",
+                            &format!("设置系统代理失败：{error}"),
                         );
                     }
                     cx.notify();
@@ -1679,11 +1707,9 @@ impl App {
                                 // the members that point at the ones that are
                                 // gone are left out ✓.
                                 app.tidy_policy_groups();
-                                app.regenerate_runtime(cx);
-                                // The nodes of the subscription changed ✓, so
-                                // the core is restarted ✓ when the setting says
-                                // so ✓.
-                                app.restart_core_after_subscription(cx);
+                                // The nodes of the subscription changed ✓,
+                                // so the core does what the settings say ✓.
+                                app.regenerate_runtime_after_subscription(cx);
                                 cx.notify();
                             })
                             .ok();
@@ -2093,10 +2119,9 @@ impl App {
                 // runtime configuration is written once.
                 this.update(&mut cx, |app, cx| {
                     app.refresh_subscriptions();
-                    app.regenerate_runtime(cx);
-                    // The nodes changed ✓, so the core is restarted ✓ when
-                    // the setting says so ✓.
-                    app.restart_core_after_subscription(cx);
+                    // The nodes changed ✓, so the core does what the settings
+                    // say ✓.
+                    app.regenerate_runtime_after_subscription(cx);
                     crate::features::logging::info(
                         "subscription",
                         &format!("定期更新完成，{} 个订阅失败", failed),
@@ -2336,6 +2361,16 @@ impl App {
                                     }
                                     _ => {}
                                 }
+                                // The core runs with the configuration that
+                                // has the port of the settings, so the PAC file is
+                                // written again: it holds the port the core
+                                // listens on.
+                                if let Err(error) = system_proxy::refresh(cx) {
+                                    crate::features::logging::error(
+                                        "system-proxy",
+                                        &format!("设置系统代理失败：{error}"),
+                                    );
+                                }
                                 app._core_process_task = None;
                                 app.start_core_watch(cx);
                                 // The core runs with a new configuration, so
@@ -2458,16 +2493,22 @@ impl App {
         self.stop_core(cx);
     }
 
-    /// Restarts the core after a subscription update ✓.
+    /// Writes the runtime configuration after a subscription update ✓ and does
+    /// what the setting says to the core ✓.
     ///
     /// The nodes of the subscription changed ✓, so the core has to read the
-    /// configuration again ✓. The setting says whether it should ✓.
-    fn restart_core_after_subscription(&mut self, cx: &mut Context<Self>) {
-        if !ApplicationSettings::subscription_restart_core(cx) {
-            return;
+    /// configuration again ✓. The settings say how ✓: it reads it again
+    /// without stopping ✓, or it is restarted ✓, or it is left alone ✓.
+    fn regenerate_runtime_after_subscription(&mut self, cx: &mut Context<Self>) {
+        let action = ApplicationSettings::core_after_update(cx);
+        match action {
+            CoreAction::Reload => {
+                crate::features::logging::info("core", "订阅更新了，内核重读配置")
+            }
+            CoreAction::Restart => crate::features::logging::info("core", "订阅更新了，内核重启"),
+            CoreAction::None => crate::features::logging::info("core", "订阅更新了，内核不动"),
         }
-        crate::features::logging::info("core", "订阅更新了，重启内核");
-        self.restart_core(cx);
+        self.regenerate_runtime_with(cx, action);
     }
 
     /// Reads the CleanIP report of the address the machine goes out by.

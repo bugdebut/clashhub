@@ -5,7 +5,8 @@ application:
   silent-launch: false # 静默启动switch（当前仅保存配置，启动时隐藏窗口尚未实现）
   subscription-auto-update: false # 是否定期更新远程订阅switch
   subscription-update-interval: 24 # 定期更新间隔（小时），最小 1
-  subscription-restart-core: false # 订阅更新后是否重启内核switch（当前仅保存配置，内核进程管理尚未实现）
+  subscription-restart-core: false # 订阅更新后是否重启内核switch（与「更新后重载内核」不能同时打开）✓
+  subscription-reload-core: true # 订阅更新后是否让内核重读配置（不断开连接）✓（与「更新后重启内核」不能同时打开）
   core-auto-start: false # 应用启动时自动启动内核switch
   speed-test-url: https://www.gstatic.com/generate_204 # 节点测速使用的测试 URL（http/https）
   speed-test-timeout: 5000 # 节点测速超时（ms），1000–32767（内核按 int16 解析，超过 32767 会被拒绝）
@@ -22,11 +23,11 @@ application:
   log-rotation-max-size: 5 # 单个日志文件的大小上限（MB），1–1024
   log-rotation-max-files: 10 # 最多保留的日志文件数量（含当前文件），1–100
   system-proxy: false # 是否把系统代理指向内核 ✓
-  system-proxy-address: "127.0.0.1:7894" # 系统代理指向的地址和端口（内核的 mixed-port）✓
+  system-proxy-address: "127.0.0.1:7894" # 系统代理指向的主机；端口跟着内核的 mixed-port 走 ✓
   system-proxy-pac: false # 系统代理用 PAC 文件（PAC 模式）✓
   system-proxy-guard: false # 系统代理守卫：系统的代理设置被别的程序改动时改回来 ✓
   system-proxy-guard-interval: 30 # 代理守卫检查的间隔（秒）✓
-  system-proxy-bypass: "localhost,127.0.0.1,*.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" # 默认绕过：这些地址不走代理 ✓
+  system-proxy-bypass: "localhost,127.0.0.1,*.local,*.lan" # 默认绕过：这些地址不走代理（只写主机名；PAC 与 Windows 的绕过表都不认网段）✓
   window-width: 0 # 主窗口的宽度（0 表示没有记住，按屏幕算）✓
   window-height: 0 # 主窗口的高度（0 表示没有记住，按屏幕算）✓
 

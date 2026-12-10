@@ -48,13 +48,8 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                     .child(theme_mode_field(cx)),
                                 field()
                                     .label("开机自启动")
-                                    .description("还没有做：开机自启要往系统的登录项里写东西，得管理员权限，所以这一版还不行。")
-                                    .child(disabled_switch_field(
-                                        "auto-launch",
-                                        "开机自启动",
-                                        ApplicationSettings::auto_launch,
-                                        cx,
-                                    )),
+                                    .description(auto_launch_description())
+                                    .child(auto_launch_field(cx)),
                                 field()
                                     .label("静默启动")
                                     .description("打开之后，程序启动时不开窗口，菜单栏图标是唯一的入口。")
@@ -95,8 +90,18 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                 .description("单位：小时；最小值为 1。")
                                 .child(subscription_interval_field(window, cx)),
                             field()
+                                .label("更新后重载内核")
+                                .description("打开之后，订阅更新完了内核会重读配置，不断开连接；和「更新后重启内核」不能同时打开。")
+                                .child(switch_field(
+                                    "subscription-reload-core",
+                                    "更新后重载内核",
+                                    ApplicationSettings::subscription_reload_core,
+                                    ApplicationSettings::set_subscription_reload_core,
+                                    cx,
+                                )),
+                            field()
                                 .label("更新后重启内核")
-                                .description("打开之后，订阅更新完了内核会自己重启，好让新节点生效。")
+                                .description("打开之后，订阅更新完了内核会自己重启，好让新节点生效；和「更新后重载内核」不能同时打开。")
                                 .child(switch_field(
                                     "subscription-restart-core",
                                     "更新后重启内核",
@@ -127,7 +132,7 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                     )),
                                 field()
                                     .label("代理地址")
-                                    .description("系统代理指向的地址和端口，主机:端口。")
+                                    .description("系统代理指向的地址，主机:端口；端口跟着内核的 mixed-port 走，内核没有这个端口时才用这里写的端口。")
                                     .child(text_field(
                                         window,
                                         cx,
@@ -665,6 +670,53 @@ fn switch_field(
         .accessibility_label(title)
         .checked(value(cx))
         .on_click(move |checked, _, cx| set_value(cx, *checked))
+}
+
+/// What the switch of the auto-launch says.
+///
+/// The login item belongs to the user, so writing it needs no rights of an
+/// administrator; only Windows has such an item today.
+fn auto_launch_description() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "打开之后，用户登录时程序自己启动；写的是登录项，不需要管理员权限。"
+    } else {
+        "还没有做：只有 Windows 上能写登录项。"
+    }
+}
+
+/// The switch of the auto-launch.
+///
+/// On Windows the program writes a login item, so the switch works; on the
+/// other systems there is nothing to write, so it is greyed out.
+fn auto_launch_field(cx: &mut App) -> Switch {
+    if cfg!(target_os = "windows") {
+        switch_field(
+            "auto-launch",
+            "开机自启动",
+            ApplicationSettings::auto_launch,
+            set_auto_launch,
+            cx,
+        )
+    } else {
+        disabled_switch_field(
+            "auto-launch",
+            "开机自启动",
+            ApplicationSettings::auto_launch,
+            cx,
+        )
+    }
+}
+
+/// Turns the login item of the program on or off.
+///
+/// The login item is written first: when the system says no, the setting stays
+/// as it was and the reason goes into the log.
+fn set_auto_launch(cx: &mut App, value: bool) {
+    if let Err(error) = crate::features::auto_launch::set_enabled(value) {
+        crate::features::logging::error("app", &format!("设置开机自启动失败：{error}"));
+        return;
+    }
+    ApplicationSettings::set_auto_launch(cx, value);
 }
 
 /// A switch that cannot be moved.

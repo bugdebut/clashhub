@@ -206,21 +206,30 @@ fn the_about_page_shows_the_version_and_the_button(cx: &mut TestAppContext) {
     });
 }
 
-/// The switch that is not there yet says so ✓.
+/// The switch of the start at boot says where it works ✓.
 ///
-/// The switch for the start at boot ✓ is greyed out ✓, because writing a
-/// login item needs the rights of an administrator ✓.
+/// On Windows the program writes a login item ✓, so the switch works there ✓;
+/// the other systems have no such item ✓, so the switch is greyed out ✓.
 #[gpui_kit::test]
-fn the_switch_for_the_start_at_boot_is_out(cx: &mut TestAppContext) {
+fn the_switch_for_the_start_at_boot_is_out_only_where_it_cannot_work(cx: &mut TestAppContext) {
     cx.update(init);
     let (window, _app) = open(cx, Page::Settings);
     draw(cx, window, |window, _cx| {
         let switch = window.find_by_label("开机自启动");
-        assert_eq!(switch.disabled(), Some(true));
+        if cfg!(target_os = "windows") {
+            assert_ne!(switch.disabled(), Some(true), "the switch works on Windows");
+        } else {
+            assert_eq!(switch.disabled(), Some(true));
+        }
     });
 }
 
 /// A switch that is out does not react to a click ✓.
+///
+/// The switch of the start at boot is out on the systems that have no login
+/// item ✓. On Windows it works ✓, so it is not clicked here ✓: that would
+/// write the login item of the machine the tests run on ✓.
+#[cfg(not(target_os = "windows"))]
 #[gpui_kit::test]
 fn the_switch_that_is_out_does_not_react(cx: &mut TestAppContext) {
     cx.update(init);

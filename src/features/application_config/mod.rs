@@ -23,6 +23,30 @@ pub struct ApplicationSettings {
 
 impl Global for ApplicationSettings {}
 
+/// What happens to the core after a subscription update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreAction {
+    /// The core reads its configuration again: it keeps running and the
+    /// connections stay.
+    Reload,
+    /// The core is restarted: the new process reads the configuration.
+    Restart,
+    /// The core is left alone: the user says when it reads the configuration.
+    None,
+}
+
+/// What the two settings say happens to the core after a subscription update.
+///
+/// The two ways of applying the new nodes cannot both be on. A file that says
+/// both - a hand-written one - gets the gentler one: the connections stay.
+pub fn core_action(reload: bool, restart: bool) -> CoreAction {
+    match (reload, restart) {
+        (true, _) => CoreAction::Reload,
+        (false, true) => CoreAction::Restart,
+        (false, false) => CoreAction::None,
+    }
+}
+
 impl ApplicationSettings {
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let document: Value = serde_yaml::from_str(yaml).map_err(|error| error.to_string())?;
@@ -68,6 +92,19 @@ impl ApplicationSettings {
 
     pub fn subscription_restart_core(cx: &App) -> bool {
         Self::bool_value(cx, "subscription-restart-core")
+    }
+
+    /// Whether the core reads its configuration again after a subscription update.
+    pub fn subscription_reload_core(cx: &App) -> bool {
+        Self::bool_value(cx, "subscription-reload-core")
+    }
+
+    /// What happens to the core after a subscription update.
+    pub fn core_after_update(cx: &App) -> CoreAction {
+        core_action(
+            Self::subscription_reload_core(cx),
+            Self::subscription_restart_core(cx),
+        )
     }
 
     /// The repository the releases of the program are published in ✓.
@@ -302,9 +339,7 @@ impl ApplicationSettings {
         Theme::change(mode, None, cx);
     }
 
-    /// The switch of the auto-launch is greyed out ✓ (the login item is not
-    /// in the program yet ✓), so nothing writes this value ✓.
-    #[allow(dead_code)]
+    /// Whether the program starts itself when the user logs in.
     pub fn set_auto_launch(cx: &mut App, value: bool) {
         Self::set_value(cx, "auto-launch", Value::from(value));
     }
@@ -325,8 +360,26 @@ impl ApplicationSettings {
         );
     }
 
+    /// Turns the restart of the core after a subscription update on or off.
+    ///
+    /// The restart and the reload are two answers to the same question, so only
+    /// one of them can be on: turning the restart on turns the reload off.
     pub fn set_subscription_restart_core(cx: &mut App, value: bool) {
         Self::set_value(cx, "subscription-restart-core", Value::from(value));
+        if value {
+            Self::set_value(cx, "subscription-reload-core", Value::from(false));
+        }
+    }
+
+    /// Turns the reload of the configuration after a subscription update on or off.
+    ///
+    /// The reload and the restart are two answers to the same question, so only
+    /// one of them can be on: turning the reload on turns the restart off.
+    pub fn set_subscription_reload_core(cx: &mut App, value: bool) {
+        Self::set_value(cx, "subscription-reload-core", Value::from(value));
+        if value {
+            Self::set_value(cx, "subscription-restart-core", Value::from(false));
+        }
     }
 
     pub fn set_core_auto_start(cx: &mut App, value: bool) {
@@ -1137,6 +1190,34 @@ mod tests {
             clamp_speed_test_timeout(f64::NAN),
             DEFAULT_SPEED_TEST_TIMEOUT
         );
+    }
+
+    /// The two ways of applying the new nodes cannot both be on.
+    #[test]
+    fn the_reload_and_the_restart_of_the_core_cannot_both_be_on() {
+        assert_eq!(core_action(true, false), CoreAction::Reload);
+        assert_eq!(core_action(false, true), CoreAction::Restart);
+        assert_eq!(core_action(false, false), CoreAction::None);
+        // A file that says both gets the gentler one: the connections stay.
+        assert_eq!(core_action(true, true), CoreAction::Reload);
+    }
+
+    /// The default bypass list has no address ranges: the PAC file and the
+    /// bypass list of Windows only know host names.
+    #[test]
+    fn the_default_bypass_list_has_no_address_ranges() {
+        let document: Value = serde_yaml::from_str(DEFAULT_CONFIG_YAML).unwrap();
+        let bypass = document
+            .get("application")
+            .and_then(|application| application.get("system-proxy-bypass"))
+            .and_then(|value| value.as_str())
+            .expect("the default bypass list");
+        for entry in crate::features::system_proxy::bypass_list(bypass) {
+            assert!(
+                !entry.contains('/'),
+                "the bypass list knows host names only: {entry}"
+            );
+        }
     }
 
     #[test]
