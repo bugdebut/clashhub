@@ -74,3 +74,14 @@ pub fn raise() {
     };
     window.setLevel(NSFloatingWindowLevel);
 }
+
+/// Takes the shadow away from the window.
+///
+/// The system draws a shadow under the windows ✓; the floating window is a
+/// note on the desktop, so it has none ✓.
+pub fn remove_shadow() {
+    let Some(window) = find_window() else {
+        return;
+    };
+    window.setHasShadow(false);
+}

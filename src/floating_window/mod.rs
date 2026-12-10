@@ -30,16 +30,21 @@ mod other;
 mod windows;
 
 #[cfg(target_os = "macos")]
-use self::mac::{raise, Drag};
+use self::mac::{raise, remove_shadow, Drag};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use self::other::{raise, Drag};
+use self::other::{raise, remove_shadow, Drag};
 #[cfg(target_os = "windows")]
-use self::windows::{raise, Drag};
+use self::windows::{raise, remove_shadow, Drag};
 
 /// The width of the floating window.
-const WIDTH: f32 = 180.0;
+///
+/// The speeds are one above the other, so the window does not have to be
+/// wide enough for both of them side by side ✓.
+const WIDTH: f32 = 128.0;
 /// The height of the floating window.
-const HEIGHT: f32 = 38.0;
+///
+/// Two lines of text and the space around them ✓.
+const HEIGHT: f32 = 46.0;
 /// The space around the content.
 const PADDING: f32 = 8.0;
 /// The gap between the parts of the content.
@@ -127,19 +132,25 @@ pub fn open(cx: &mut App) {
         ..WindowOptions::default()
     };
     cx.default_global::<FloatingTarget>().opening = true;
-    let opening = gpui_kit::open_window(options, cx, |_, cx| {
+    // The window is opened without the root of the component kit ✓: that
+    // root paints the background of the theme over the whole window ✓, and
+    // then the transparency of the floating window would not be seen ✓.
+    let opening = cx.open_window(options, |_window, cx| {
         let view: Entity<FloatingView> = cx.new(|_| FloatingView);
         view
     });
     // The window opens on a later turn of the loop: the handle arrives with
     // the task `open_window` hands back.
     cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
-        Ok((handle, _)) => cx.update(|cx| {
-            cx.default_global::<FloatingTarget>().window = Some(handle);
+        Ok(handle) => cx.update(|cx| {
+            cx.default_global::<FloatingTarget>().window = Some(handle.into());
             cx.default_global::<FloatingTarget>().opening = false;
             // On macOS the window of the system has to be lifted above the
             // other programs by hand.
             raise();
+            // The floating window is a note on the desktop: no shadow, and
+            // nothing behind it but the desktop itself ✓.
+            remove_shadow();
             // The score of the address is asked for when the window opens ✓.
             refresh_report(cx);
         }),
@@ -257,6 +268,9 @@ impl Render for FloatingView {
             .gap(px(GAP))
             .px(px(PADDING))
             .py(px(6.))
+            // The root of the component kit is not used here ✓, so the
+            // window sets the font of the theme on its own ✓.
+            .font_family(cx.theme().font_family.clone())
             // The transparency of the window is the transparency of its
             // background; the text fades with it.
             .bg(Hsla {
@@ -275,9 +289,30 @@ impl Render for FloatingView {
                 start_drag(window, cx);
             })
             .on_mouse_up(MouseButton::Left, |_, _, cx| stop_drag(cx))
-            .child(score_view(&report, cx))
-            .child(rate_view("↑", up, core_charts::upload_color(cx), cx))
-            .child(rate_view("↓", down, core_charts::download_color(cx), cx))
+            .child(score_view(&report, opacity, cx))
+            // The two rates are one above the other: the window stays narrow
+            // that way, and the score keeps its size ✓.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(1.))
+                    .child(rate_view(
+                        "↑",
+                        up,
+                        core_charts::upload_color(cx),
+                        opacity,
+                        cx,
+                    ))
+                    .child(rate_view(
+                        "↓",
+                        down,
+                        core_charts::download_color(cx),
+                        opacity,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -287,20 +322,25 @@ impl Render for FloatingView {
 /// The circle of the report is too big for a window this small, so the
 /// score is written in a small square of its own ✓. The colour says how
 /// good the score is ✓.
-fn score_view(report: &CleanIpState, cx: &mut Context<FloatingView>) -> AnyElement {
+fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
     let Some(report) = report.report.as_ref() else {
         return div()
             .flex()
             .items_center()
             .justify_center()
             .size(px(24.))
+            // The square keeps its size, even when the window is narrow ✓.
+            .flex_shrink_0()
             .rounded(px(6.))
             .bg(Hsla {
-                a: 0.12,
+                a: 0.12 * opacity,
                 ..cx.theme().muted_foreground
             })
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(Hsla {
+                a: opacity,
+                ..cx.theme().muted_foreground
+            })
             .child("—")
             .into_any_element();
     };
@@ -314,11 +354,19 @@ fn score_view(report: &CleanIpState, cx: &mut Context<FloatingView>) -> AnyEleme
         .items_center()
         .justify_center()
         .size(px(24.))
+        // The square keeps its size, even when the window is narrow ✓.
+        .flex_shrink_0()
         .rounded(px(6.))
-        .bg(Hsla { a: 0.18, ..color })
+        .bg(Hsla {
+            a: 0.18 * opacity,
+            ..color
+        })
         .text_xs()
         .font_semibold()
-        .text_color(color)
+        .text_color(Hsla {
+            a: opacity,
+            ..color
+        })
         .child(match report.score {
             Some(score) => score.to_string(),
             None => "—".to_string(),
@@ -331,6 +379,7 @@ fn rate_view(
     arrow: &'static str,
     bytes: u64,
     color: Hsla,
+    opacity: f32,
     _cx: &mut Context<FloatingView>,
 ) -> AnyElement {
     div()
@@ -338,7 +387,10 @@ fn rate_view(
         .items_center()
         .gap(px(4.))
         .text_xs()
-        .text_color(color)
+        .text_color(Hsla {
+            a: opacity,
+            ..color
+        })
         .child(arrow)
         .child(format!("{}/s", core_charts::format_bytes(bytes as f64)))
         .into_any_element()

@@ -10,9 +10,14 @@
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWM_SYSTEMBACKDROP_TYPE,
+};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER,
+    FindWindowW, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, SetWindowLongW,
+    SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_THICKFRAME,
 };
 
 /// The drag of the window.
@@ -97,3 +102,58 @@ fn cursor_position() -> Option<(i32, i32)> {
 /// The window of a popup is already above them ✓, so there is nothing to do
 /// here ✓.
 pub fn raise() {}
+
+/// Takes the shadow and the blurry backdrop away from the window.
+///
+/// The floating window is a note on the desktop, so it has neither ✓.
+///
+/// The system draws a shadow around every window that has a caption ✓, and
+/// the framework opens the window as a window with a caption ✓, so the
+/// caption is taken away here ✓. The window is put onto its content
+/// afterwards, because the caption had taken a frame of eight pixels around
+/// it ✓.
+///
+/// The system also gives the windows a blurry backdrop ✓, which is taken
+/// away as well ✓: without it the window is transparent where it is not
+/// painted ✓, so the transparency of the window shows ✓.
+pub fn remove_shadow() {
+    let Some(window) = find_window() else {
+        return;
+    };
+    unsafe {
+        // Where the content of the window is, and how big it is.
+        let mut client = RECT::default();
+        if GetClientRect(window, &mut client).is_err() {
+            return;
+        }
+        let mut origin = POINT::default();
+        let _ = ClientToScreen(window, &mut origin);
+
+        // The caption and the frames around it are what makes the system
+        // draw the shadow.
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        let style = style & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_DLGFRAME.0);
+        SetWindowLongW(window, GWL_STYLE, style as i32);
+
+        // The window goes onto its content, so that there is no empty
+        // margin around it.
+        let _ = SetWindowPos(
+            window,
+            None,
+            origin.x,
+            origin.y,
+            client.right - client.left,
+            client.bottom - client.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+
+        // The blurry backdrop of the system goes away as well.
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_NONE;
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const _,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+    }
+}

@@ -11,6 +11,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::Disableable as _;
@@ -26,6 +27,9 @@ use crate::pages::settings::app_entity;
 
 pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
     let select = theme_select_state(window, cx);
+    // The slider of the transparency: its state is kept by the window, so it
+    // survives the frames the page is rendered in.
+    let opacity = opacity_slider_state(window, cx);
     let current = ApplicationSettings::theme_value(cx);
     let page =
         SettingPage::new("程序配置")
@@ -192,7 +196,7 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
             )
             .group(
                 SettingGroup::new().title("显示").item(SettingItem::render(
-                    move |_, window, cx| {
+                    move |_, _, cx| {
                         Form::new()
                             .label_layout(Axis::Horizontal)
                             .label_width(px(112.0))
@@ -210,14 +214,7 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                 field()
                                     .label("浮窗透明度")
                                     .description("单位：%；范围 40–100，默认 85。")
-                                    .child(number_field(
-                                        window,
-                                        cx,
-                                        "floating-window-opacity",
-                                        "浮窗透明度（%）",
-                                        ApplicationSettings::floating_window_opacity,
-                                        set_floating_window_opacity,
-                                    )),
+                                    .child(opacity_field(opacity.clone(), cx)),
                                 field()
                                     .label("菜单栏测速")
                                     .description("macOS：菜单栏图标上写上下行速度（上下两行）。Windows 的托盘没有位置，速度由状态浮窗显示。")
@@ -765,9 +762,102 @@ fn set_floating_window(cx: &mut App, value: bool) {
     }
 }
 
-/// Sets the transparency of the floating window, in percent.
-fn set_floating_window_opacity(cx: &mut App, value: u64) {
-    ApplicationSettings::set_floating_window_opacity(cx, value);
+/// The transparency of the floating window, in percent: the least and the
+/// most there are.
+const OPACITY_MIN: f32 = 40.;
+const OPACITY_MAX: f32 = 100.;
+
+/// The slider of the transparency, and the listener of it.
+///
+/// The listener has to live as long as the slider, or the slider stops
+/// telling what the user does with it.
+struct OpacitySliderState {
+    /// The slider itself.
+    slider: Entity<SliderState>,
+    /// The listener of the slider.
+    _subscription: gpui_kit::Subscription,
+}
+
+/// The state of the slider of the transparency.
+///
+/// It is built once and kept by the window, so the slider survives the frames
+/// the settings page is rendered in.
+fn opacity_slider_state(
+    window: &mut Window,
+    cx: &mut Context<crate::app::App>,
+) -> Entity<SliderState> {
+    // The application itself, so the page can be drawn again while the slider
+    // is being dragged.
+    let weak_app = cx.entity().downgrade();
+    let state = window.use_keyed_state("application-floating-opacity-slider", cx, |window, cx| {
+        let value = ApplicationSettings::floating_window_opacity(cx) as f32;
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(OPACITY_MIN)
+                .max(OPACITY_MAX)
+                .step(1.)
+                .default_value(value)
+        });
+        // Dragging the slider changes the transparency, but the value is
+        // only written down when the slider is let go: the file is not
+        // written on every step of the drag.
+        let subscription = cx.subscribe_in(&slider, window, {
+            move |_state: &mut OpacitySliderState,
+                  _slider,
+                  event: &SliderEvent,
+                  _window,
+                  cx: &mut gpui_kit::Context<OpacitySliderState>| {
+                let value = match event {
+                    SliderEvent::Change(value) => value.start(),
+                    SliderEvent::Release(value) => value.start(),
+                };
+                let value = value.round().clamp(OPACITY_MIN, OPACITY_MAX) as u64;
+                let Some(app) = weak_app.upgrade() else {
+                    return;
+                };
+                app.update(cx, |_app, cx| {
+                    // The page is drawn again, so the number beside
+                    // the slider keeps up with the thumb.
+                    cx.notify();
+                    if matches!(event, SliderEvent::Release(_)) {
+                        ApplicationSettings::set_floating_window_opacity(cx, value);
+                    }
+                });
+            }
+        });
+        OpacitySliderState {
+            slider,
+            _subscription: subscription,
+        }
+    });
+    state.read(cx).slider.clone()
+}
+
+/// The slider of the transparency of the floating window.
+///
+/// The number beside the slider is the transparency in percent, so the user
+/// sees the value while dragging.
+fn opacity_field(slider: Entity<SliderState>, cx: &mut App) -> AnyElement {
+    let value = slider.read(cx).value().start().round() as u64;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .child(
+            Slider::new(&slider)
+                .flex_1()
+                .accessibility_label("浮窗透明度"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .w(px(44.))
+                .text_right()
+                .child(format!("{value}%")),
+        )
+        .into_any_element()
 }
 
 /// The switch of the speed on the icon of the menu bar.

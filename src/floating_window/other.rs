@@ -20,3 +20,6 @@ impl Drag {
 
 /// Puts the window above the other programs: there is nothing to do here.
 pub fn raise() {}
+
+/// Takes the shadow away from the window: there is no shadow here.
+pub fn remove_shadow() {}
