@@ -208,47 +208,72 @@ fn rule_sets(document: &Value) -> Result<std::collections::HashMap<String, RuleS
 pub fn preset(
     geo: crate::features::policy_presets::GeoSettings,
 ) -> Result<crate::features::policy_presets::PolicyConfig, String> {
-    use crate::features::policy_presets::{MemberFile, PolicyConfig, PolicyGroupFile};
+    use crate::features::policy_presets::PolicyConfig;
 
     let groups = groups()?;
     let rules = rules(&groups)?;
-    let policy_groups = groups
-        .iter()
-        .map(|group| PolicyGroupFile {
-            id: group.id.clone(),
-            name: group.name.clone(),
-            kind: group.kind,
-            params: group.params.clone(),
-            enabled: group.enabled,
-            position: group.position,
-            members: group
-                .members
-                .iter()
-                .map(|member| MemberFile {
-                    source: match member {
-                        PolicyMember::Group { .. } => "group".to_string(),
-                        PolicyMember::Node { .. } => "node".to_string(),
-                    },
-                    reference: member.reference().to_string(),
-                    name: None,
-                })
-                .collect(),
-            icon: group.icon.clone(),
-            default_selected: group.default_selected.clone(),
-        })
-        .collect();
+    // The exit groups the program ships with ✓: they are part of the default
+    // policy ✓, so applying the built-in preset brings them back ✓.
+    let exit_groups = crate::features::node_groups::preset::groups()?;
+    // The built-in group 默认节点 is part of the default policy as well ✓: it
+    // holds the exit groups ✓, so the configuration says what it holds ✓.
+    let mut policy_groups = vec![file_of(&default_group(&exit_groups))];
+    policy_groups.extend(groups.iter().map(file_of));
     Ok(PolicyConfig {
         version: crate::features::policy_presets::FILE_VERSION,
         name: crate::features::policy_presets::store::BUILTIN_NAME.to_string(),
         geo,
-        // The exit groups the program ships with ✓: they are part of the
-        // default policy ✓, so applying the built-in preset brings them back ✓.
-        exit_groups: crate::features::node_groups::preset::groups()?,
+        exit_groups,
         policy_groups,
         // The rule sets the rules point at ✓, in the section of their own ✓.
         rule_providers: crate::features::policy_presets::rule_providers_of(&rules),
         rules,
     })
+}
+
+/// The built-in group 默认节点, with the given exit groups as its members.
+///
+/// The group is the program's own ✓: it holds the exit groups ✓, so every
+/// policy group reaches them through it ✓.
+pub fn default_group(exit_groups: &[crate::features::node_groups::NodeGroup]) -> PolicyGroup {
+    let mut group = PolicyGroup::new(DEFAULT_GROUP_NAME.to_string());
+    group.id = DEFAULT_GROUP_ID.to_string();
+    group.icon = builtin_icon(DEFAULT_GROUP_NAME);
+    group.position = 0;
+    group.members = exit_groups
+        .iter()
+        .map(|exit| PolicyMember::Group {
+            id: exit.id.clone(),
+        })
+        .collect();
+    group
+}
+
+/// A group of the default policy, as it is written to a file.
+fn file_of(group: &PolicyGroup) -> crate::features::policy_presets::PolicyGroupFile {
+    use crate::features::policy_presets::MemberFile;
+    crate::features::policy_presets::PolicyGroupFile {
+        id: group.id.clone(),
+        name: group.name.clone(),
+        kind: group.kind,
+        params: group.params.clone(),
+        enabled: group.enabled,
+        position: group.position,
+        members: group
+            .members
+            .iter()
+            .map(|member| MemberFile {
+                source: match member {
+                    PolicyMember::Group { .. } => "group".to_string(),
+                    PolicyMember::Node { .. } => "node".to_string(),
+                },
+                reference: member.reference().to_string(),
+                name: None,
+            })
+            .collect(),
+        icon: group.icon.clone(),
+        default_selected: group.default_selected.clone(),
+    }
 }
 
 /// Writes the default groups and rules into the database.
@@ -409,8 +434,8 @@ mod tests {
     #[test]
     fn the_default_policy_is_a_configuration_of_the_policy_management() {
         let config = preset(crate::features::policy_presets::GeoSettings::default()).unwrap();
-        // The policy groups of the file ✓.
-        assert_eq!(config.policy_groups.len(), 10);
+        // The policy groups of the file ✓, plus the built-in group 默认节点 ✓.
+        assert_eq!(config.policy_groups.len(), 11);
         assert!(config
             .policy_groups
             .iter()
@@ -432,6 +457,57 @@ mod tests {
         // applying the built-in preset brings the whole default policy back ✓.
         assert_eq!(config.exit_groups.len(), 33);
         assert!(config.exit_groups.iter().any(|group| group.name == "香港"));
+    }
+
+    /// The built-in preset holds the built-in group 默认节点 ✓, and that group
+    /// holds every exit group ✓ — so the configuration says what the machine
+    /// ends up with ✓.
+    #[test]
+    fn the_built_in_preset_holds_the_default_group_with_every_exit_group() {
+        let config = preset(crate::features::policy_presets::GeoSettings::default()).unwrap();
+        let default = config
+            .policy_groups
+            .iter()
+            .find(|group| group.id == DEFAULT_GROUP_ID)
+            .expect("the built-in group is there");
+        assert_eq!(default.name, DEFAULT_GROUP_NAME);
+        // The icon of the file ✓.
+        assert_eq!(
+            default.icon.as_deref(),
+            Some("https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Proxy.png")
+        );
+        // Every exit group is a member ✓, and nothing else ✓.
+        let members: Vec<&str> = default
+            .members
+            .iter()
+            .map(|member| member.reference.as_str())
+            .collect();
+        let exits: Vec<&str> = config
+            .exit_groups
+            .iter()
+            .map(|group| group.id.as_str())
+            .collect();
+        assert_eq!(members, exits);
+        assert_eq!(members.len(), 33);
+    }
+
+    /// The built-in group 默认节点 holds the exit groups ✓.
+    #[test]
+    fn the_default_group_holds_the_exit_groups() {
+        let exits = crate::features::node_groups::preset::groups().unwrap();
+        let group = default_group(&exits);
+        assert_eq!(group.id, DEFAULT_GROUP_ID);
+        assert_eq!(group.name, DEFAULT_GROUP_NAME);
+        assert_eq!(group.members.len(), exits.len());
+        for exit in &exits {
+            assert!(
+                group.members.contains(&PolicyMember::Group {
+                    id: exit.id.clone()
+                }),
+                "{}",
+                exit.name
+            );
+        }
     }
 
     #[test]

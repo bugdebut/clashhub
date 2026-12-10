@@ -4122,10 +4122,6 @@ impl App {
         }
     }
 
-    /// Makes sure the built-in group with the exit groups is there.
-    ///
-    /// The group is the first one ✓ and holds the exit groups ✓. It is only
-    /// filled when it does not exist yet ✓, so what the user changed stays ✓.
     /// Remembers which node of the tree of the policy groups is picked.
     pub fn set_policy_tree_selection(&mut self, selection: Option<String>, cx: &mut Context<Self>) {
         if self.policy_groups.tree_selected == selection {
@@ -4317,6 +4313,11 @@ impl App {
         cx.notify();
     }
 
+    /// Makes sure the built-in group with the exit groups is there.
+    ///
+    /// The group is the first one ✓ and holds the exit groups ✓: the ones
+    /// that are gone are left out ✓ and the ones that are there now are added
+    /// ✓ — it is the way every other group reaches them ✓.
     fn ensure_default_group(&mut self, store: &SubscriptionStore) {
         // The icons of the two built-in groups are the program's own ✓: the
         // default policy file has one for each of them ✓.

@@ -139,14 +139,14 @@ pub fn all_exit_members(exit_ids: &[String]) -> Vec<PolicyMember> {
 
 /// Gives every policy group every exit group ✓.
 ///
-/// The built-in group 默认节点 holds the exit groups itself ✓, so it is left
-/// alone ✓. The groups that changed are returned ✓: running it a second time
-/// returns nothing ✓.
+/// The built-in group 默认节点 is one of them ✓: it holds the exit groups
+/// itself ✓, so it gets them as well ✓ — otherwise it would keep the exit
+/// groups of a time that is long gone ✓. The groups that changed are
+/// returned ✓: running it a second time returns nothing ✓.
 pub fn with_every_exit_group(groups: &[PolicyGroup], exit_ids: &[String]) -> Vec<PolicyGroup> {
     let added = all_exit_members(exit_ids);
     groups
         .iter()
-        .filter(|group| !is_default_group(group))
         .filter_map(|group| {
             let members = add_members(&group.members, &added);
             (members != group.members).then(|| PolicyGroup {
@@ -514,9 +514,10 @@ mod tests {
     }
 
     /// Every policy group gets every exit group ✓; the built-in group that
-    /// holds them itself is left alone ✓.
+    /// holds them itself gets them as well ✓ — otherwise it would keep the
+    /// exit groups of a time that is long gone ✓.
     #[test]
-    fn every_group_gets_every_exit_group_but_the_built_in_one() {
+    fn every_group_gets_every_exit_group() {
         let mut media = group("媒体", vec![default_member()]);
         media.id = "p-media".to_string();
         let mut default = group(
@@ -528,10 +529,23 @@ mod tests {
         default.id = DEFAULT_GROUP_ID.to_string();
         let groups = vec![default.clone(), media.clone()];
         let changed = with_every_exit_group(&groups, &exits(&["g1", "g2"]));
-        assert_eq!(changed.len(), 1, "{changed:?}");
-        assert_eq!(changed[0].id, "p-media");
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        // The built-in group holds the exit groups ✓.
+        assert_eq!(changed[0].id, DEFAULT_GROUP_ID);
         assert_eq!(
             changed[0].members,
+            vec![
+                PolicyMember::Group {
+                    id: "g1".to_string()
+                },
+                PolicyMember::Group {
+                    id: "g2".to_string()
+                },
+            ]
+        );
+        assert_eq!(changed[1].id, "p-media");
+        assert_eq!(
+            changed[1].members,
             vec![
                 default_member(),
                 PolicyMember::Group {
@@ -542,7 +556,7 @@ mod tests {
                 },
             ]
         );
-        // The built-in group is not touched ✓.
+        // The groups that were given are not touched ✓.
         assert_eq!(groups[0].members, default.members);
     }
 
