@@ -764,6 +764,9 @@ impl ApplicationSettings {
 /// The service runs as root and has no application state, so it reads the file
 /// the program writes. A setting that is not in the file is the one that comes
 /// with the program.
+///
+/// Only macOS has the service ✓, so the other systems do not read it ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
     let text = std::fs::read_to_string(data_dir.join("application.yaml")).unwrap_or_default();
     let written: Value = serde_yaml::from_str(&text).unwrap_or(Value::Null);
