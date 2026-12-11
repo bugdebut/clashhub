@@ -14,6 +14,8 @@ use reqwest::{blocking::Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_yaml::Value;
 
+/// The address the controller listens on when the configuration does not say.
+const DEFAULT_CONTROLLER_ADDRESS: &str = "127.0.0.1:9090";
 /// Default timeout passed to the controller; mihomo reports a timeout as a failed test.
 pub const TEST_TIMEOUT_MS: u64 = 5000;
 /// Extra time the HTTP client waits beyond the test timeout, so mihomo's own timeout
@@ -171,10 +173,20 @@ pub fn read_controller(path: &Path) -> Result<Controller, String> {
 pub fn controller_from_str(text: &str) -> Result<Controller, String> {
     let document: Value =
         serde_yaml::from_str(text).map_err(|error| format!("运行时配置无法解析：{error}"))?;
+    // The address of the controller is the user's ✓, so it may be wrong ✓.
+    // The program talks to its core through the local socket ✓, so a wrong
+    // address does not keep the program from reaching its core ✓: the default
+    // address is used ✓ and the log says why ✓.
     let address = match document.get("external-controller") {
-        None | Some(Value::Null) => "127.0.0.1:9090".to_string(),
+        None | Some(Value::Null) => DEFAULT_CONTROLLER_ADDRESS.to_string(),
         Some(Value::String(address)) if !address.trim().is_empty() => address.trim().to_string(),
-        Some(_) => return Err("external-controller 不是有效的地址".to_string()),
+        Some(_) => {
+            crate::features::logging::info(
+                "core",
+                "运行时配置里的 external-controller 不是地址：程序自己走本地套接字，这个地址只对别的客户端有用",
+            );
+            DEFAULT_CONTROLLER_ADDRESS.to_string()
+        }
     };
     let secret = match document.get("secret") {
         None | Some(Value::Null) => String::new(),
@@ -190,8 +202,20 @@ pub fn controller_from_str(text: &str) -> Result<Controller, String> {
         text_of("external-controller-unix").as_deref(),
         text_of("external-controller-pipe").as_deref(),
     );
+    let base = match base_url(&address) {
+        Ok(url) => url,
+        Err(error) => {
+            crate::features::logging::info(
+                "core",
+                &format!(
+                    "运行时配置里的 external-controller 用不了（{error}）：程序自己走本地套接字，这个地址只对别的客户端有用"
+                ),
+            );
+            base_url(DEFAULT_CONTROLLER_ADDRESS).expect("the default address is a valid URL")
+        }
+    };
     Ok(Controller {
-        base: base_url(&address)?,
+        base,
         secret,
         local,
     })
@@ -1066,9 +1090,17 @@ mod tests {
 
     #[test]
     fn invalid_controller_fields_are_errors_not_guesses() {
-        assert!(controller_from_str("external-controller: [1, 2]\n").is_err());
-        assert!(controller_from_str("external-controller: \"not a url at all\"\n").is_err());
         assert!(controller_from_str("secret: [a]\n").is_err());
+    }
+
+    /// The address of the controller is the user's ✓, so a wrong one does not
+    /// keep the program from reaching its core ✓: the default address is used ✓.
+    #[test]
+    fn a_wrong_address_does_not_keep_the_program_from_its_core() {
+        let parsed = controller_from_str("external-controller: [1, 2]\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
+        let parsed = controller_from_str("external-controller: \"not a url at all\"\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
     }
 
     #[test]

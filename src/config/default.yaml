@@ -61,6 +61,7 @@ keep-alive-interval: 15
 keep-alive-idle: 15
 disable-keep-alive: false
 find-process-mode: strict
+external-controller: "" # 内核的 RESTful 接口听的网络地址；留空不开这个端口（程序自己走本地套接字）
 external-controller-cors:
   allow-origins:
     - "*"

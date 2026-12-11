@@ -20,6 +20,6 @@
 4. 重新构建并在 Windows 上目视确认。
 
 ## 风险
-- Windows 不在 `Platform` 里：本平台是「无」，所以所有「仅 X」的项在 Windows 上都隐藏。
+- Windows 不在 `Platform` 里：本平台是「无」，所以所有「仅 X」的项在 Windows 上都隐藏。（这一条 ✓ 已经不成立 ✓：Windows ✓ 进了 `Platform` ✓，见 ADR 0044 ✓。）
 - 隐藏只影响显示：值仍写进 `settings.yaml` 与 `runtime.yaml`（设置可能跨设备共用）。
 - macOS 上的效果只能靠单元测试验证，本机（Windows）只能目视 Windows 的结果。

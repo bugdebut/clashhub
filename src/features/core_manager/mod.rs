@@ -336,6 +336,23 @@ pub fn controller_pipe_path() -> io::Result<String> {
     Ok(r"\\.\pipe\clashhub-mihomo".to_string())
 }
 
+/// The path of the local socket or the named pipe the core's RESTful interface listens on.
+///
+/// The program writes it into the runtime configuration itself ✓, so the page
+/// only shows where it is ✓.
+pub fn local_controller_path() -> String {
+    #[cfg(windows)]
+    {
+        controller_pipe_path().unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        controller_socket_path()
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
+
 /// Removes the socket file of an earlier run.
 ///
 /// The core cannot bind to a socket file that is still there, so the file is

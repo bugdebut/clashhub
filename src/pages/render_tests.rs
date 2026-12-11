@@ -11,6 +11,8 @@ use gpui_kit::{
 };
 
 use crate::app::App;
+use crate::features::mihomo_config::fields::Platform;
+use crate::features::mihomo_config::{ConfigCategory, MihomoSettings};
 use crate::pages::Page;
 
 /// The parts of the program the pages need ✓.
@@ -180,18 +182,75 @@ fn the_mihomo_page_is_drawn_with_its_fields(cx: &mut TestAppContext) {
         // The first field is in sight ✓; the others are further down ✓, so
         // they are only there ✓ but not in sight ✓.
         assert!(window.find_by_label("本机代理端口").visible());
-        for label in ["API 密钥", "禁用 Keep Alive"] {
-            assert!(
-                window.try_find_by_label(label).is_some(),
-                "the field {label} is not there"
-            );
-        }
-        // The core is reached through the local socket ✓, so the address of
-        // the HTTP controller is not offered ✓.
         assert!(
-            window.try_find_by_label("外部控制器地址").is_none(),
-            "the controller address is the program's own"
+            window.try_find_by_label("禁用 Keep Alive").is_some(),
+            "the field 禁用 Keep Alive is not there"
         );
+        // The categories are in the column of the page ✓, and the controller
+        // of the core has a category of its own ✓.
+        assert!(
+            window.try_find_by_label("外部控制").is_some(),
+            "the category of the controller is not there"
+        );
+    });
+    // The category of the controller of the core ✓.
+    draw(cx, window, |window, cx| {
+        // The categories are in the column of the settings ✓; the fifth one is
+        // the category of the controller ✓.
+        window
+            .within("mihomo-settings")
+            .within("settings-sidebar")
+            .click("0-4", cx);
+    });
+    // The group of the socket of the program ✓.
+    draw(cx, window, |window, cx| {
+        // The groups of the page are in the column of the settings ✓; the
+        // group of the socket is the one the model says ✓.
+        let groups = cx
+            .global::<MihomoSettings>()
+            .groups_for_platform(ConfigCategory::External, Platform::current());
+        let index = groups
+            .iter()
+            .position(|group| {
+                group.fields.iter().any(|field| {
+                    field.path == "external-controller-unix"
+                        || field.path == "external-controller-pipe"
+                })
+            })
+            .expect("the local socket of the program is in a group of its own");
+        let page = ConfigCategory::ALL
+            .iter()
+            .position(|category| *category == ConfigCategory::External)
+            .expect("the category of the controller is there");
+        window
+            .within("mihomo-settings")
+            .within("settings-sidebar")
+            .click(format!("0-{page}-{index}"), cx);
+    });
+    draw(cx, window, |window, _cx| {
+        // The address of the HTTP controller is the user's ✓, so it is
+        // offered ✓.
+        assert!(
+            window.try_find_by_label("外部控制器地址").is_some(),
+            "the address of the controller is not offered"
+        );
+        // The local socket is the program's own ✓, so it is only shown ✓, and
+        // it says where it is ✓.
+        let socket = if cfg!(windows) {
+            "外部控制器管道"
+        } else {
+            "外部控制器套接字"
+        };
+        let value = window
+            .find_by_label(socket)
+            .value()
+            .unwrap_or_default()
+            .to_string();
+        if cfg!(windows) {
+            assert!(value.ends_with("clashhub-mihomo"), "{value}");
+        } else {
+            assert!(value.ends_with("mihomo.sock"), "{value}");
+        }
     });
 }
 

@@ -6,6 +6,8 @@ trailer.
 
 ## Unreleased
 
+- 「Mihomo 配置」页多了顶级分类「外部控制」✓：控制器的选项 ✓ 归到一起 ✓ —— `external-controller` ✓（外部控制器地址 ✓，可以改 ✓，写进 `runtime.yaml` ✓，内核按填的地址开 TCP 端口 ✓）、CORS ✓、TLS ✓、路由标记 ✓（Linux ✓）、API 上的 DoH ✓、`secret` ✓（API 密钥 ✓）、外部界面 ✓（目录 ✓、名字 ✓、下载地址 ✓）；本地套接字 ✓（*nix ✓）和命名管道 ✓（Windows ✓）仍由程序接管 ✓，页面只读展示 ✓，并写着「程序自管」✓（ADR 0044 ✓）。
+
 - 没拿到机器的作业会自动重跑了 ✓：新工作流在 CI / Build 完成后 ✓，只把「排队被取消、从没拿到机器」的作业重跑（`POST /actions/jobs/<id>/rerun` ✓，不用 `gh run rerun` ✓，那个要先靠 git 找仓库 ✓，而作业机器上没有仓库 ✓）✓，真正跑过并失败的不动 ✓；最多 4 次尝试 ✓，超过一小时的运行不再重跑 ✓。
 
 - macOS 上也能开机自启动了 ✓：「开机自启动」开关在 macOS 上可点 ✓，写的是当前用户的登录项 `~/Library/LaunchAgents/com.clashhub.app.plist` ✓（登录时由 launchd 启动 ✓，只在有窗口服务器的会话里 ✓，不需要管理员权限 ✓）；程序被挪动后启动会把登录项改到新位置 ✓。Windows 的做法不动 ✓。
