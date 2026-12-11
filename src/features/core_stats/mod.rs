@@ -15,9 +15,9 @@
 pub mod connections;
 pub mod traffic;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -289,8 +289,9 @@ impl ConnectionsReader {
 /// The reader of the traffic and of the memory of the core, shared by the
 /// whole program.
 ///
-/// The traffic and the memory come over two streams, so this reader keeps two
-/// threads; they are told to stop together.
+/// The traffic and the memory come over two streams ✓, each read by a thread
+/// of its own ✓, so the memory can be switched on and off ✓ without the
+/// traffic stopping ✓.
 #[derive(Default)]
 pub struct StatsReader {
     /// The samples and the state of the streams.
@@ -299,8 +300,15 @@ pub struct StatsReader {
     ///
     /// Replacing it cancels the task before it.
     pub task: Option<Task<()>>,
-    /// Asks the threads that read the streams to stop.
-    pub stop: Option<Arc<AtomicBool>>,
+    /// The sender the threads send what they read to.
+    ///
+    /// It is kept ✓, so the memory can be read later ✓ without the traffic
+    /// stopping ✓ — the samples of both go into the same channel ✓.
+    sender: Option<Sender<StatsEvent>>,
+    /// Asks the thread that reads the traffic to stop.
+    traffic_stop: Option<Arc<AtomicBool>>,
+    /// Asks the thread that reads the memory to stop.
+    memory_stop: Option<Arc<AtomicBool>>,
     /// Whether the memory of the core is being read as well as its traffic.
     pub memory: bool,
 }
@@ -316,103 +324,134 @@ impl StatsReader {
     ///
     /// The returned receiver carries what the core sends.
     pub fn start(&mut self, config_path: PathBuf, memory: bool) -> Receiver<StatsEvent> {
-        self.stop_reader();
-
         let (sender, receiver) = channel::<StatsEvent>();
-        let stop = Arc::new(AtomicBool::new(false));
-
-        // One thread per stream: each blocks on its own socket.
-        let paths: &[&str] = if memory {
-            &[TRAFFIC_PATH, MEMORY_PATH]
-        } else {
-            &[TRAFFIC_PATH]
-        };
-        for path in paths.iter().copied() {
-            let sender = sender.clone();
-            let stop = Arc::clone(&stop);
-            let config_path = config_path.clone();
-            std::thread::spawn(move || {
-                loop {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    // The address of the controller is read again every time:
-                    // the core can be restarted, and it may listen somewhere
-                    // else than before.
-                    let controller =
-                        match crate::features::mihomo_controller::read_controller(&config_path) {
-                            Ok(controller) => controller,
-                            Err(reason) => {
-                                let _ = sender.send(StatsEvent::Error(reason));
-                                if wait_before_retry(&stop) {
-                                    return;
-                                }
-                                continue;
-                            }
-                        };
-                    let mut socket = match ws::connect(&controller, path) {
-                        Ok(socket) => socket,
-                        Err(reason) => {
-                            let _ = sender.send(StatsEvent::Error(reason));
-                            if wait_before_retry(&stop) {
-                                return;
-                            }
-                            continue;
-                        }
-                    };
-                    if sender.send(StatsEvent::Connected).is_err() {
-                        return;
-                    }
-                    loop {
-                        if stop.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        match socket.next_message() {
-                            Ok(ws::Message::Text(text)) => {
-                                let event = match path {
-                                    TRAFFIC_PATH => {
-                                        traffic::parse_traffic(&text).map(StatsEvent::Traffic).ok()
-                                    }
-                                    _ => traffic::parse_memory(&text).map(StatsEvent::Memory).ok(),
-                                };
-                                // A sample that cannot be read is dropped: the
-                                // next one comes a second later.
-                                if let Some(event) = event {
-                                    if sender.send(event).is_err() {
-                                        return;
-                                    }
-                                }
-                            }
-                            Ok(ws::Message::Pending) => continue,
-                            Ok(ws::Message::Closed) => {
-                                let _ =
-                                    sender.send(StatsEvent::Error("内核关闭了连接".to_string()));
-                                break;
-                            }
-                            Err(reason) => {
-                                let _ = sender.send(StatsEvent::Error(reason));
-                                break;
-                            }
-                        }
-                    }
-                    if wait_before_retry(&stop) {
-                        return;
-                    }
-                }
-            });
+        // The sender is kept ✓: the memory may be read later ✓, and it has to
+        // reach the same channel ✓.
+        self.sender = Some(sender.clone());
+        self.read_traffic(&config_path, sender.clone());
+        if memory {
+            self.read_memory(&config_path, sender);
         }
-
-        self.stop = Some(stop);
-        self.memory = memory;
         receiver
+    }
+
+    /// Starts reading the traffic of the core.
+    ///
+    /// The thread of its own ✓ stops when it is told to ✓; it connects again
+    /// when the core is not there ✓, so the core may be restarted ✓.
+    fn read_traffic(&mut self, config_path: &Path, sender: Sender<StatsEvent>) {
+        if self.traffic_stop.is_some() {
+            // The traffic is being read already ✓.
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.traffic_stop = Some(Arc::clone(&stop));
+        read_stream(config_path.to_path_buf(), TRAFFIC_PATH, sender, stop);
+    }
+
+    /// Starts reading the memory of the core.
+    ///
+    /// The traffic keeps coming ✓: the two streams are two threads ✓, and
+    /// each is told to stop on its own ✓.
+    fn read_memory(&mut self, config_path: &Path, sender: Sender<StatsEvent>) {
+        if self.memory_stop.is_some() {
+            // The memory is being read already ✓.
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.memory_stop = Some(Arc::clone(&stop));
+        read_stream(config_path.to_path_buf(), MEMORY_PATH, sender, stop);
     }
 
     /// Asks the threads that read the streams to stop.
     pub fn stop_reader(&mut self) {
-        if let Some(stop) = self.stop.take() {
+        if let Some(stop) = self.traffic_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(stop) = self.memory_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// Reads one stream of the core in a thread of its own.
+///
+/// The thread gives up when it is told to stop ✓; it connects again when the
+/// core is not there ✓, so the core may be restarted ✓.
+fn read_stream(
+    config_path: PathBuf,
+    path: &'static str,
+    sender: Sender<StatsEvent>,
+    stop: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            // The address of the controller is read again every time:
+            // the core can be restarted, and it may listen somewhere
+            // else than before.
+            let controller = match crate::features::mihomo_controller::read_controller(&config_path)
+            {
+                Ok(controller) => controller,
+                Err(reason) => {
+                    let _ = sender.send(StatsEvent::Error(reason));
+                    if wait_before_retry(&stop) {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            let mut socket = match ws::connect(&controller, path) {
+                Ok(socket) => socket,
+                Err(reason) => {
+                    let _ = sender.send(StatsEvent::Error(reason));
+                    if wait_before_retry(&stop) {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            if sender.send(StatsEvent::Connected).is_err() {
+                return;
+            }
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match socket.next_message() {
+                    Ok(ws::Message::Text(text)) => {
+                        let event = match path {
+                            TRAFFIC_PATH => {
+                                traffic::parse_traffic(&text).map(StatsEvent::Traffic).ok()
+                            }
+                            _ => traffic::parse_memory(&text).map(StatsEvent::Memory).ok(),
+                        };
+                        // A sample that cannot be read is dropped: the
+                        // next one comes a second later.
+                        if let Some(event) = event {
+                            if sender.send(event).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Ok(ws::Message::Pending) => continue,
+                    Ok(ws::Message::Closed) => {
+                        let _ = sender.send(StatsEvent::Error("内核关闭了连接".to_string()));
+                        break;
+                    }
+                    Err(reason) => {
+                        let _ = sender.send(StatsEvent::Error(reason));
+                        break;
+                    }
+                }
+            }
+            if wait_before_retry(&stop) {
+                return;
+            }
+        }
+    });
 }
 
 /// How often the windows may be repainted for the samples of the core.
@@ -469,13 +508,13 @@ pub fn carry(
 /// Starts reading the traffic and the memory of the core, for the whole
 /// program.
 ///
-/// The reader of the program before is stopped, so the core is only asked
-/// once. Reading is asked for when something shows the traffic or the memory:
-/// the main window, the panel, the floating window or the speed on the icon of
-/// the menu bar. While none of them is there nothing is read, so nothing
-/// wakes the program up.
+/// The core is only asked once ✓: the streams are already being read ✓
+/// then nothing is done ✓. Reading is asked for when something shows the
+/// traffic or the memory: the main window, the panel, the floating window or
+/// the speed on the icon of the menu bar. While none of them is there nothing
+/// is read, so nothing wakes the program up.
 pub fn start(cx: &mut App, memory: bool) {
-    if cx.default_global::<StatsReader>().stop.is_some() {
+    if cx.default_global::<StatsReader>().task.is_some() {
         // The streams are already being read.
         return;
     }
@@ -499,38 +538,122 @@ pub fn start(cx: &mut App, memory: bool) {
         }
     });
     let task = carry(samples, cx);
-    cx.default_global::<StatsReader>().task = Some(task);
+    let reader = cx.default_global::<StatsReader>();
+    reader.task = Some(task);
+    reader.memory = memory;
 }
 
 /// Stops reading the traffic and the memory of the core.
 ///
-/// The threads are told to stop and what was read is dropped: nothing shows
-/// it any more, and whoever shows it again starts from nothing.
+/// The threads are told to stop ✓; what was read stays ✓, so whoever shows it
+/// again sees the last numbers ✓ instead of an empty card ✓.
 pub fn stop(cx: &mut App) {
     let reader = cx.default_global::<StatsReader>();
     reader.task = None;
     reader.stop_reader();
+    // The channel is closed ✓, so the thread that hands the samples over ends ✓.
+    reader.sender = None;
     reader.memory = false;
-    reader.state = StatsState::default();
 }
 
 /// Keeps the reader in step with what shows the traffic and the memory.
 ///
-/// `memory` says whether something shows the memory of the core as well; the
-/// streams are read again when that changes.
+/// `memory` says whether something shows the memory of the core as well. The
+/// memory is read and stopped on its own ✓, so the traffic keeps coming ✓ and
+/// what was read is not thrown away ✓.
 pub fn sync(cx: &mut App, wanted: bool, memory: bool) {
     let (reading, reading_memory) = {
         let reader = cx.default_global::<StatsReader>();
-        (reader.stop.is_some(), reader.memory)
+        (reader.task.is_some(), reader.memory)
     };
-    if wanted && !reading {
-        start(cx, memory);
-    } else if wanted && reading && reading_memory != memory {
-        stop(cx);
-        start(cx, memory);
-    } else if !wanted && reading {
-        stop(cx);
+    match what_to_do(reading, reading_memory, wanted, memory) {
+        Sync::Nothing => {}
+        Sync::Start => start(cx, memory),
+        Sync::StartMemory => start_memory(cx),
+        Sync::StopMemory => stop_memory(cx),
+        Sync::Stop => stop(cx),
     }
+}
+
+/// What the reader has to do when what shows the traffic and the memory
+/// changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sync {
+    /// Nothing has to change.
+    Nothing,
+    /// The streams have to be read from the start.
+    Start,
+    /// The memory has to be read as well ✓; the traffic keeps coming ✓.
+    StartMemory,
+    /// The memory is not needed any more ✓; the traffic keeps coming ✓.
+    StopMemory,
+    /// The streams have to be stopped.
+    Stop,
+}
+
+/// What the reader has to do ✓, given what is read now ✓ and what is wanted ✓.
+fn what_to_do(reading: bool, reading_memory: bool, wanted: bool, memory: bool) -> Sync {
+    match (wanted, reading) {
+        (false, true) => Sync::Stop,
+        (false, false) => Sync::Nothing,
+        (true, false) => Sync::Start,
+        (true, true) => {
+            if memory == reading_memory {
+                Sync::Nothing
+            } else if memory {
+                Sync::StartMemory
+            } else {
+                Sync::StopMemory
+            }
+        }
+    }
+}
+
+/// Starts reading the memory of the core, without disturbing the traffic.
+fn start_memory(cx: &mut App) {
+    let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
+        return;
+    };
+    let reader = cx.default_global::<StatsReader>();
+    let Some(sender) = reader.sender.clone() else {
+        // Nothing is being read, so there is no channel to read into.
+        return;
+    };
+    reader.read_memory(&config_path, sender.clone());
+    reader.memory = true;
+    // The core is asked once what it takes of memory right now ✓, so the
+    // number is there at once ✓ instead of a second later ✓.
+    fetch_the_memory_once(config_path, sender);
+}
+
+/// Stops reading the memory of the core; the traffic keeps coming.
+fn stop_memory(cx: &mut App) {
+    let reader = cx.default_global::<StatsReader>();
+    if let Some(stop) = reader.memory_stop.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    reader.memory = false;
+}
+
+/// Asks the core once what it takes of memory right now.
+///
+/// The websocket of the memory sends a sample every second ✓; this is asked
+/// once when the stream is opened ✓, so the number is there at once ✓.
+/// A core that does not answer is no problem ✓: the websocket brings the
+/// number a second later ✓.
+fn fetch_the_memory_once(config_path: PathBuf, sender: Sender<StatsEvent>) {
+    std::thread::spawn(move || {
+        let Ok(controller) = crate::features::mihomo_controller::read_controller(&config_path)
+        else {
+            return;
+        };
+        let Ok(body) = crate::features::mihomo_controller::fetch_memory(&controller) else {
+            return;
+        };
+        if let Ok(memory) = traffic::parse_memory(&body) {
+            let _ = sender.send(StatsEvent::Memory(memory));
+        }
+    });
 }
 
 /// Waits a little before the reader connects again.
@@ -653,29 +776,74 @@ mod tests {
         });
     }
 
-    /// Nothing is read while nothing shows the traffic and the memory, and
-    /// what was read is dropped.
+    /// Nothing is read while nothing shows the traffic and the memory ✓, but
+    /// what was read stays ✓: whoever shows it again sees the last numbers ✓
+    /// instead of an empty card ✓.
     #[gpui_kit::test]
     fn nothing_is_read_when_nothing_shows_it(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::features::application_config::init(cx);
+            let (_sender, samples) = futures::channel::mpsc::unbounded::<super::StatsEvent>();
+            let task = super::carry(samples, cx);
             let reader = cx.default_global::<super::StatsReader>();
+            reader.task = Some(task);
             reader.state.push_traffic(Traffic {
                 up: 1,
                 down: 2,
                 ..Default::default()
             });
-            reader.stop = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            reader.traffic_stop = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 false,
             )));
 
             super::sync(cx, false, false);
 
             let reader = cx.default_global::<super::StatsReader>();
-            assert!(reader.stop.is_none(), "the threads are told to stop");
+            assert!(
+                reader.traffic_stop.is_none(),
+                "the threads are told to stop"
+            );
             assert!(reader.task.is_none(), "the task that carried them is gone");
-            assert!(reader.state.traffic.is_empty(), "what was read is dropped");
+            assert_eq!(reader.state.traffic.len(), 1, "what was read stays");
         });
+    }
+
+    /// The memory is switched on and off on its own ✓: the traffic keeps
+    /// coming ✓, so opening the main window does not interrupt it ✓.
+    #[test]
+    fn the_memory_is_switched_without_the_traffic() {
+        // The traffic is being read ✓ and the memory is not ✓: only the
+        // memory starts ✓.
+        assert_eq!(
+            super::what_to_do(true, false, true, true),
+            super::Sync::StartMemory
+        );
+        // The memory is being read ✓ and is not wanted any more ✓: only the
+        // memory stops ✓.
+        assert_eq!(
+            super::what_to_do(true, true, true, false),
+            super::Sync::StopMemory
+        );
+        // Nothing is being read yet ✓.
+        assert_eq!(
+            super::what_to_do(false, false, true, true),
+            super::Sync::Start
+        );
+        // Nothing shows the traffic any more ✓.
+        assert_eq!(
+            super::what_to_do(true, true, false, false),
+            super::Sync::Stop
+        );
+        // Nothing changes ✓.
+        assert_eq!(
+            super::what_to_do(true, true, true, true),
+            super::Sync::Nothing
+        );
+        assert_eq!(
+            super::what_to_do(false, false, false, false),
+            super::Sync::Nothing
+        );
     }
 
     #[test]

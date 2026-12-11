@@ -525,6 +525,20 @@ pub fn fetch_selections(controller: &Controller) -> Result<Selections, DelayErro
     parse_selections(&body)
 }
 
+/// Reads what the core takes of memory right now.
+///
+/// Blocking; call it off the UI thread. The answer is the same as the one the
+/// websocket of the memory sends ✓, so it is read the same way ✓.
+pub fn fetch_memory(controller: &Controller) -> Result<String, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path("/memory");
+    get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )
+}
+
 /// Reads one proxy provider and the proxies it holds.
 ///
 /// The core registers every proxy group as a provider of its own, so this also
