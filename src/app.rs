@@ -388,8 +388,6 @@ pub struct App {
     /// The read of the member every group of the core points at.
     _policy_selections_task: Option<Task<()>>,
     _policy_page_task: Option<Task<()>>,
-    /// The read of the CleanIP report.
-    _cleanip_task: Option<Task<()>>,
     /// The task that waits for the exit check to finish.
     _exit_check_task: Option<Task<()>>,
     /// The task that waits for the unlock check to finish.
@@ -560,7 +558,6 @@ impl App {
             _node_refresh_task: None,
             _policy_selections_task: None,
             _policy_page_task: None,
-            _cleanip_task: None,
             _exit_check_task: None,
             _unlock_check_task: None,
             _group_check_task: None,
@@ -2365,69 +2362,13 @@ impl App {
 
     /// Reads the CleanIP report of the address the machine goes out by.
     ///
-    /// The report is drawn by CleanIP as an SVG; the application reads the
-    /// words out of it. The site is asked on a background thread, so the page
-    /// stays responsive.
+    /// The report belongs to the program and not to this window: the panel of
+    /// the menu bar icon and the floating window show it, and they are there
+    /// while the main window is closed. So the read is asked of the program,
+    /// and the program reads the report again when the node the machine goes
+    /// out by changes.
     pub fn refresh_cleanip(&mut self, cx: &mut Context<Self>) {
-        {
-            let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
-            state.loading = true;
-            state.error = None;
-        }
-        cx.notify();
-        let (tx, rx) = channel::<Result<crate::features::cleanip::Report, String>>();
-        std::thread::spawn(move || {
-            let result = crate::features::cleanip::fetch();
-            // The icon of the site is fetched as well, so the link to the site
-            // can show it.
-            let _ = crate::features::cleanip::download_favicon();
-            let _ = tx.send(result);
-        });
-        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                loop {
-                    match rx.try_recv() {
-                        Ok(result) => {
-                            this.update(&mut cx, |_app, cx| {
-                                let state =
-                                    cx.default_global::<crate::features::cleanip::CleanIpState>();
-                                state.loading = false;
-                                match result {
-                                    Ok(report) => {
-                                        // The flag of the place is a picture
-                                        // inside the report, so it is kept on
-                                        // its own.
-                                        state.flag = report.flag.as_deref().and_then(|flag| {
-                                            crate::features::cleanip::save_flag(flag).ok()
-                                        });
-                                        state.report = Some(report);
-                                        state.error = None;
-                                    }
-                                    Err(error) => {
-                                        crate::features::logging::warn(
-                                            "cleanip",
-                                            &format!("读取出口地址报告失败：{error}"),
-                                        );
-                                        state.error = Some(error)
-                                    }
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                            break;
-                        }
-                        Err(TryRecvError::Empty) => {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(100))
-                                .await;
-                        }
-                        Err(TryRecvError::Disconnected) => break,
-                    }
-                }
-            }
-        });
-        self._cleanip_task = Some(task);
+        crate::features::cleanip::refresh(cx);
     }
 
     /// Opens the overview and points at the card of the report.
@@ -4474,6 +4415,10 @@ impl App {
                                         // The core says which member every
                                         // group points at now ✓.
                                         app.refresh_policy_selections(cx);
+                                        // The machine goes out by another node
+                                        // now ✓, so the report of the address
+                                        // is read again ✓.
+                                        crate::features::cleanip::refresh(cx);
                                     }
                                     Err(reason) => {
                                         app.policy_groups.error = Some(reason);
