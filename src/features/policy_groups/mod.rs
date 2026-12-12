@@ -282,9 +282,12 @@ fn default_enabled() -> bool {
 }
 
 impl PolicyGroupsState {
-    /// Whether the policy view draws only the links that carry a connection.
+    /// Whether the policy view draws only the chains that carry a connection.
+    ///
+    /// The chain is drawn whole ✓: the diagram shows the way a connection goes
+    /// ✓, not only the pieces of it that carry traffic right now ✓.
     pub fn only_active(&self) -> bool {
-        self.view_only_active.unwrap_or(true)
+        self.view_only_active.unwrap_or(false)
     }
 }
 

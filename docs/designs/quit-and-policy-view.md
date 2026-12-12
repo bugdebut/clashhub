@@ -81,7 +81,7 @@ pub enum Afterwards {
 - `summary_table` / `SummaryDelegate` / `SummaryRow` / `summary_rows` / `SUMMARY_COLUMNS` **全部删掉** ✓，
   连同只给它用的 import ✓（`DataTable` `TableState` `TableDelegate` `Column` `ColumnSort` `Size` `cell_text`
   `ShellDelegate` `TableColumn` `TableControls` `TableShell` `measure_text_width` ✓）。
-- 图例 ✓ 与计数 ✓（`summary` ✓）留着 ✓。
+- 图例 ✓ 与计数 ✓（`summary` ✓）留着 ✓，**放在图上面** ✓（图很高 ✓，放在下面会被 flex 挤没 ✓）。
 
 ## 测试
 

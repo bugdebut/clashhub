@@ -9,14 +9,11 @@
 //!
 //! Hovering a policy group shows the rules that hit it.
 
-use gpui_kit::base::plot::label::measure_text_width;
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::app::App;
@@ -25,9 +22,6 @@ use crate::features::core_stats::ConnectionsReader;
 use crate::features::node_groups::FALLBACK_EXIT_ID;
 use crate::features::policy_groups::{GroupSelection, PolicyGroup, PolicyMember};
 use crate::features::routing_rules::RoutingRule;
-use crate::pages::components::data_table::{
-    cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
-};
 use crate::pages::settings::app_entity;
 
 use super::flow_chart::{ChartLink, ChartNode, FlowChart, LayoutCache};
@@ -114,7 +108,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex()
         .flex_col()
         .child(page_header(app, cx))
-        .child(content(&flow, &connections, window, cx))
+        .child(content(&flow, window, cx))
 }
 
 /// The header that explains what the diagram shows, with the button that opens
@@ -136,7 +130,7 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("从左到右是流量流转的顺序：命中的规则 → 策略组 → 出口分组 → 节点。每个策略组一个颜色，线宽是连接的条数，不是流量。"),
+                        .child("从左到右是流量流转的顺序：命中的规则 → 策略组 → 出口分组 → 节点。出口分组指向的还是分组时，就一直看到节点为止。每个策略组一个颜色，线宽是连接的条数，不是流量。"),
                 ),
         )
         .child(
@@ -205,12 +199,7 @@ fn legend(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
 }
 
 /// The diagram, or the empty state when there is nothing to draw.
-fn content(
-    flow: &Flow,
-    connections: &[Connection],
-    window: &mut Window,
-    cx: &mut Context<App>,
-) -> AnyElement {
+fn content(flow: &Flow, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
     if flow.nodes.is_empty() || flow.links.is_empty() {
         return div()
             .flex_1()
@@ -279,9 +268,16 @@ fn content(
         .flex()
         .flex_col()
         .gap_3()
+        // The key and the counts come first ✓: they keep their height ✓, and
+        // the reader sees them without scrolling ✓.
+        .child(div().flex_shrink_0().child(legend(flow, cx)))
+        .child(div().flex_shrink_0().child(summary(flow, cx)))
         .child(
             div()
-                .h(px(520.))
+                .h(px(chart_height(flow)))
+                // The diagram keeps the height it needs ✓: the page scrolls
+                // over it ✓, so every name has room ✓.
+                .flex_shrink_0()
                 .w_full()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -289,9 +285,6 @@ fn content(
                 .bg(cx.theme().background)
                 .child(chart),
         )
-        .child(legend(flow, cx))
-        .child(summary(flow, cx))
-        .child(summary_table(connections, window, cx))
         .into_any_element()
 }
 
@@ -367,6 +360,26 @@ fn summary_text(flow: &Flow) -> String {
         return "图上的每一层都和运行时配置一致。".to_string();
     }
     parts.join("；")
+}
+
+/// The height one node of the diagram needs ✓, so two names do not lie on top
+/// of each other ✓.
+const ROW_HEIGHT: f32 = 36.;
+
+/// The smallest the diagram is ✓.
+const MIN_CHART_HEIGHT: f32 = 520.;
+
+/// The height the diagram needs ✓.
+///
+/// The busiest column decides ✓: every node of it gets a row of its own ✓, so
+/// the names beside them have room ✓.
+fn chart_height(flow: &Flow) -> f32 {
+    let mut busiest = 0usize;
+    for layer in [Layer::Rule, Layer::Policy, Layer::Exit, Layer::Node] {
+        let count = flow.nodes.iter().filter(|node| node.layer == layer).count();
+        busiest = busiest.max(count);
+    }
+    (busiest as f32 * ROW_HEIGHT).max(MIN_CHART_HEIGHT)
 }
 
 /// The shades the nodes of one flow differ by, so they can be told apart.
@@ -539,18 +552,16 @@ fn build_flow_from(input: &FlowInput) -> Flow {
         .map(|(id, name)| (name.as_str(), id.as_str()))
         .collect();
 
-    // The node every exit group points at right now ✓, by the id of the group
-    // ✓.
+    // The node every exit group leads to ✓, by the id of the group ✓.
+    // The member an exit group points at may be another group ✓, so the chain
+    // is looked through ✓ until a node is found ✓.
     let mut exit_nodes: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     for exit in input.exits {
-        let Some(member) = current_member(input, &exit.name) else {
+        let Some(id) = picked_node(input, exit, &node_ids) else {
             continue;
         };
-        let Some(id) = node_ids.get(member.as_str()) else {
-            continue;
-        };
-        exit_nodes.insert(exit.id.clone(), (*id).to_string());
+        exit_nodes.insert(exit.id.clone(), id);
     }
 
     // How many policy groups lead through each exit group, so an exit several
@@ -581,6 +592,9 @@ fn build_flow_from(input: &FlowInput) -> Flow {
             }
         }
     }
+
+    // The exits whose node is linked already ✓, so the link is made once ✓.
+    let mut linked_exits: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // The policy groups and the rules that hit them.
     for (flow, policy) in policies.iter().enumerate() {
@@ -673,7 +687,7 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                         connections: 0,
                         tooltip_title: format!("{} → {}", policy.name, exit.name),
                     });
-                    // The node the exit group points at ✓.
+                    // The node the exit group leads to ✓.
                     if let Some(node_id) = exit_nodes.get(&exit.id) {
                         let name = input.nodes.get(node_id).cloned().unwrap_or_default();
                         let node_index = push_node(
@@ -692,13 +706,18 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                                 tooltip_value: node_id.clone(),
                             },
                         );
-                        links.push(FlowLink {
-                            source: exit_index,
-                            target: node_index,
-                            value: 1.,
-                            connections: 0,
-                            tooltip_title: format!("{} → {}", exit.name, name),
-                        });
+                        // The link is made once ✓: the exit group belongs to
+                        // many policy groups ✓, and the same ribbon twice would
+                        // be drawn twice ✓.
+                        if linked_exits.insert(exit.id.clone()) {
+                            links.push(FlowLink {
+                                source: exit_index,
+                                target: node_index,
+                                value: 1.,
+                                connections: 0,
+                                tooltip_title: format!("{} → {}", exit.name, name),
+                            });
+                        }
                     }
                 }
                 PolicyMember::Node { id } => {
@@ -860,14 +879,41 @@ fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[
     }
 }
 
-/// The diagram with only the links that carry a connection right now, and the
-/// nodes those links touch.
+/// The diagram with the chains that carry a connection right now ✓.
+///
+/// The chain is kept whole ✓: the rule that hit ✓, the policy group it leads
+/// through ✓, the exit groups of that group ✓ and the nodes those point at ✓.
+/// Otherwise the diagram would show pieces of chains ✓, which is not what the
+/// reader is after ✓.
 fn only_active_flow(flow: &Flow) -> Flow {
     use std::collections::HashMap;
+    // The links that carry a connection right now ✓.
+    let mut live: Vec<bool> = flow.links.iter().map(|link| link.connections > 0).collect();
+    // The nodes a live chain ends at ✓.
+    let mut live_nodes: Vec<bool> = vec![false; flow.nodes.len()];
+    // A link that starts at a node of a live chain ✓ is on that chain ✓: the
+    // chain is kept whole ✓, so the diagram does not fall into pieces ✓.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (at, link) in flow.links.iter().enumerate() {
+            if live[at] {
+                live_nodes[link.target] = true;
+                continue;
+            }
+            if live_nodes[link.source] {
+                live[at] = true;
+                changed = true;
+            }
+        }
+    }
     let mut place: HashMap<usize, usize> = HashMap::new();
     let mut nodes: Vec<FlowNode> = Vec::new();
     let mut links: Vec<FlowLink> = Vec::new();
-    for link in flow.links.iter().filter(|link| link.connections > 0) {
+    for (at, link) in flow.links.iter().enumerate() {
+        if !live[at] {
+            continue;
+        }
         for end in [link.source, link.target] {
             let next = nodes.len();
             place.entry(end).or_insert_with(|| {
@@ -889,265 +935,6 @@ fn only_active_flow(flow: &Flow) -> Flow {
         dropped_rules: flow.dropped_rules,
         dropped_members: flow.dropped_members,
     }
-}
-
-/// One row of the table below the diagram: a rule, the policy group it sent the
-/// traffic to, the exit that group picked, and how many connections went that
-/// way.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SummaryRow {
-    rule: String,
-    policy: String,
-    exit: String,
-    count: usize,
-}
-
-/// The rows of the table below the diagram.
-fn summary_rows(connections: &[Connection]) -> Vec<SummaryRow> {
-    use std::collections::HashMap;
-    let mut counts: HashMap<(String, String, String), usize> = HashMap::new();
-    for connection in connections {
-        // The core lists the chain from the exit outwards: the first name is
-        // the exit the traffic left by, the last one the policy group the rule
-        // matched.
-        let exit = connection.chains.first().cloned().unwrap_or_default();
-        let policy = connection.chains.last().cloned().unwrap_or_default();
-        let rule = if connection.rule_payload.is_empty() {
-            connection.rule.clone()
-        } else {
-            format!("{},{}", connection.rule, connection.rule_payload)
-        };
-        *counts.entry((rule, policy, exit)).or_default() += 1;
-    }
-    counts
-        .into_iter()
-        .map(|((rule, policy, exit), count)| SummaryRow {
-            rule,
-            policy,
-            exit,
-            count,
-        })
-        .collect()
-}
-
-/// The columns of the table below the diagram: the key, the name and the width.
-const SUMMARY_COLUMNS: [(&str, &str, f32); 4] = [
-    ("rule", "规则", 300.),
-    ("policy", "策略组", 180.),
-    ("exit", "出口", 180.),
-    ("count", "连接数", 100.),
-];
-
-/// The delegate of the table below the diagram.
-struct SummaryDelegate {
-    rows: Vec<SummaryRow>,
-    visible: Vec<usize>,
-    shell: TableShell,
-}
-
-impl SummaryDelegate {
-    fn new() -> Self {
-        Self {
-            rows: Vec::new(),
-            visible: Vec::new(),
-            shell: TableShell::new(
-                SUMMARY_COLUMNS
-                    .iter()
-                    .map(|(key, name, width)| TableColumn::new(key, name, *width))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// Puts the given rows in place of the old ones; answers whether anything
-    /// changed.
-    fn set_rows(&mut self, rows: &[SummaryRow]) -> bool {
-        if self.rows == rows {
-            return false;
-        }
-        self.rows = rows.to_vec();
-        self.rebuild_rows();
-        true
-    }
-
-    fn row(&self, row_ix: usize) -> Option<&SummaryRow> {
-        self.visible.get(row_ix).map(|&row| &self.rows[row])
-    }
-
-    fn keeps(&self, row: &SummaryRow) -> bool {
-        self.shell.matches(&row.rule)
-            || self.shell.matches(&row.policy)
-            || self.shell.matches(&row.exit)
-    }
-
-    fn sort_rows(&mut self) {
-        let Some((key, order)) = self.shell.sort() else {
-            return;
-        };
-        let rows = &self.rows;
-        self.visible.sort_by(|left, right| {
-            let (left, right) = (&rows[*left], &rows[*right]);
-            let ordering = match key {
-                "count" => left.count.cmp(&right.count),
-                "policy" => left.policy.cmp(&right.policy),
-                "exit" => left.exit.cmp(&right.exit),
-                _ => left.rule.cmp(&right.rule),
-            };
-            if order == ColumnSort::Descending {
-                ordering.reverse()
-            } else {
-                ordering
-            }
-        });
-    }
-
-    fn text_of(&self, row: &SummaryRow, col_ix: usize) -> String {
-        match self.shell.key_at(col_ix) {
-            "rule" => row.rule.clone(),
-            "policy" => row.policy.clone(),
-            "exit" => row.exit.clone(),
-            "count" => row.count.to_string(),
-            _ => String::new(),
-        }
-    }
-}
-
-impl ShellDelegate for SummaryDelegate {
-    fn shell(&self) -> &TableShell {
-        &self.shell
-    }
-
-    fn shell_mut(&mut self) -> &mut TableShell {
-        &mut self.shell
-    }
-
-    fn rebuild_rows(&mut self) {
-        self.visible = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| self.keeps(row))
-            .map(|(ix, _)| ix)
-            .collect();
-        self.sort_rows();
-    }
-}
-
-impl TableDelegate for SummaryDelegate {
-    fn columns_count(&self, _: &gpui_kit::App) -> usize {
-        self.shell.columns_count()
-    }
-
-    fn rows_count(&self, _: &gpui_kit::App) -> usize {
-        self.visible.len()
-    }
-
-    fn column(&self, col_ix: usize, _: &gpui_kit::App) -> Column {
-        self.shell.column(col_ix)
-    }
-
-    fn perform_sort(
-        &mut self,
-        col_ix: usize,
-        sort: ColumnSort,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) {
-        self.shell.set_sort(col_ix, sort);
-        self.sort_rows();
-    }
-
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let id = format!("policy-view-summary-cell-{row_ix}-{col_ix}");
-        match self.row(row_ix) {
-            Some(row) => {
-                let text = self.text_of(row, col_ix);
-                cell_text(id, text, None)
-            }
-            None => div().into_any_element(),
-        }
-    }
-
-    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &gpui_kit::App) -> Option<SharedString> {
-        let row = self.row(row_ix)?;
-        let text = self.text_of(row, col_ix);
-        (!text.is_empty()).then(|| text.into())
-    }
-
-    fn fit_column(
-        &mut self,
-        col_ix: usize,
-        window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Option<Pixels> {
-        let mut widest = 0.0f32;
-        for row_ix in 0..self.visible.len() {
-            let Some(row) = self.row(row_ix) else {
-                continue;
-            };
-            let text = self.text_of(row, col_ix);
-            widest = widest.max(measure_text_width(&text.into(), px(14.), window));
-        }
-        let header = self.shell.name_at(col_ix);
-        widest = widest.max(measure_text_width(&header.into(), px(14.), window));
-        Some(px(widest))
-    }
-}
-
-/// The table below the diagram: where the connections go right now.
-fn summary_table(
-    connections: &[Connection],
-    window: &mut Window,
-    cx: &mut Context<App>,
-) -> AnyElement {
-    let rows = summary_rows(connections);
-    let table = window.use_keyed_state("policy-view-summary-table", cx, |window, cx| {
-        TableState::new(SummaryDelegate::new(), window, cx)
-            .sortable(true)
-            .row_selectable(false)
-            .col_selectable(false)
-    });
-    table.update(cx, |table, cx| {
-        if table.delegate_mut().set_rows(&rows) {
-            cx.notify();
-        }
-    });
-    let controls = window.use_keyed_state("policy-view-summary-controls", cx, |window, cx| {
-        TableControls::new(window, cx, table.clone(), "policy-view-summary", &[])
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_sm().font_semibold().child("连接去向"))
-                .child(controls),
-        )
-        .child(
-            div()
-                .h(px(260.))
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    DataTable::new(&table)
-                        .stripe(true)
-                        .bordered(true)
-                        .with_size(Size::Small)
-                        .accessibility_label("连接去向"),
-                ),
-        )
-        .into_any_element()
 }
 
 /// Adds a node to the diagram, or returns the index of the one that is already
@@ -1179,6 +966,33 @@ fn rule_list(rules: &[String]) -> String {
     let rest = format!("等 {} 条规则", rules.len());
     lines.push(&rest);
     lines.join("\n")
+}
+
+/// The node a chain of the diagram ends at ✓.
+///
+/// An exit group may hold other groups ✓ (the built-in group holds the exit
+/// groups ✓), so the member it points at may be a group ✓ rather than a node ✓.
+/// The member is looked through ✓ until a node is found ✓: the chain of the
+/// diagram always ends at a node ✓, so it does not stop in the middle ✓.
+fn picked_node(
+    input: &FlowInput,
+    exit: &ExitInfo,
+    node_ids: &std::collections::HashMap<&str, &str>,
+) -> Option<String> {
+    // How many groups are looked through ✓, so a cycle cannot spin forever ✓.
+    const LOOKED_THROUGH: usize = 8;
+    let mut name = current_member(input, &exit.name)?;
+    for _ in 0..LOOKED_THROUGH {
+        // The member is a node ✓.
+        if let Some(id) = node_ids.get(name.as_str()) {
+            return Some((*id).to_string());
+        }
+        // The member is another exit group ✓: what it points at is the end of
+        // the chain ✓.
+        let next = input.exits.iter().find(|other| other.name == name)?;
+        name = current_member(input, &next.name)?;
+    }
+    None
 }
 
 /// The member the core says a group points at right now ✓.
@@ -1247,9 +1061,7 @@ fn rule_text(rule: &RoutingRule) -> String {
 mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
-    use super::{
-        build_flow_from, only_active_flow, rule_text, summary_rows, ExitInfo, FlowInput, Layer,
-    };
+    use super::{build_flow_from, only_active_flow, rule_text, ExitInfo, FlowInput, Layer};
     use crate::features::core_stats::connections::Connection;
     use crate::features::node_groups::FALLBACK_EXIT_ID;
     use crate::features::policy_groups::{GroupSelection, PolicyGroup, PolicyMember};
@@ -1765,7 +1577,8 @@ mod tests {
         assert_eq!(link.connections, 1, "the connection went that way");
     }
 
-    /// Only the links that carry a connection stay, and the nodes they touch.
+    /// Only the chains that carry a connection stay, and the nodes they
+    /// touch ✓.
     #[test]
     fn only_the_links_with_connections_stay() {
         let policies = vec![policy(
@@ -1792,39 +1605,6 @@ mod tests {
         let empty = only_active_flow(&build_flow_from(&input(&policies, &rules, &exits, &nodes)));
         assert!(empty.links.is_empty());
         assert!(empty.nodes.is_empty());
-    }
-
-    /// The table below the diagram holds one row for every way the connections
-    /// go, with how many went that way.
-    #[test]
-    fn the_rows_below_the_diagram_count_the_connections_of_every_way() {
-        let connections = vec![
-            connection(
-                "DOMAIN-SUFFIX",
-                "google.com",
-                &["HK 01", "香港", "我的策略"],
-            ),
-            connection(
-                "DOMAIN-SUFFIX",
-                "google.com",
-                &["HK 01", "香港", "我的策略"],
-            ),
-            connection("GEOIP", "CN", &["HK 01", "香港", "我的策略"]),
-        ];
-        let rows = summary_rows(&connections);
-        assert_eq!(rows.len(), 2);
-        let google = rows
-            .iter()
-            .find(|row| row.rule == "DOMAIN-SUFFIX,google.com")
-            .expect("the rule of google.com");
-        // The policy group is the last name of the chain, the exit the first.
-        assert_eq!(google.policy, "我的策略");
-        assert_eq!(google.exit, "HK 01");
-        assert_eq!(google.count, 2);
-        assert_eq!(
-            rows.iter().map(|row| row.count).sum::<usize>(),
-            connections.len()
-        );
     }
 
     /// The exit group points at the node it has picked ✓, and the node is a
@@ -1935,5 +1715,136 @@ mod tests {
         // The last flow ends at the node ✓.
         let last = flow.links.last().unwrap();
         assert_eq!(flow.nodes[last.target].layer, Layer::Node);
+    }
+
+    /// An exit group that points at another group ✓ still leads to a node ✓:
+    /// the chain does not stop in the middle ✓.
+    #[test]
+    fn a_chain_that_goes_through_another_group_ends_at_a_node() {
+        let policies = vec![policy(
+            "p1",
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "g0".to_string(),
+            }],
+        )];
+        let rules = vec![rule("r1", RuleKind::Match, "", "p1")];
+        let mut exits = exits();
+        // A group that holds the exit group ✓.
+        exits.insert(
+            0,
+            ExitInfo {
+                id: "g0".to_string(),
+                name: "默认节点".to_string(),
+                nodes: 1,
+                count_label: Some("个出口分组".to_string()),
+            },
+        );
+        let nodes = nodes();
+        // 默认节点 points at 香港 ✓, and 香港 points at the node ✓.
+        let selections = selections(&[("默认节点", "香港"), ("香港", "HK 01")]);
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.selections = &selections;
+        let flow = build_flow_from(&flow_input);
+        // The chain ends at the node ✓.
+        let node = flow
+            .nodes
+            .iter()
+            .find(|node| node.layer == Layer::Node)
+            .expect("the node is on the diagram");
+        assert_eq!(node.label, "HK 01");
+        let chain: Vec<Layer> = flow
+            .links
+            .iter()
+            .map(|link| flow.nodes[link.source].layer)
+            .collect();
+        assert_eq!(
+            chain,
+            vec![Layer::Rule, Layer::Policy, Layer::Exit],
+            "the flows run from the rule to the node"
+        );
+        let last = flow.links.last().unwrap();
+        assert_eq!(flow.nodes[last.target].layer, Layer::Node);
+    }
+
+    /// Many policy groups share an exit group ✓: the link to its node is made
+    /// once ✓, so the ribbon is not drawn twice ✓.
+    #[test]
+    fn the_link_to_the_node_of_a_shared_exit_is_made_once() {
+        let policies = vec![
+            policy(
+                "p1",
+                "策略一",
+                vec![PolicyMember::Group {
+                    id: "g1".to_string(),
+                }],
+            ),
+            policy(
+                "p2",
+                "策略二",
+                vec![PolicyMember::Group {
+                    id: "g1".to_string(),
+                }],
+            ),
+        ];
+        let rules = vec![
+            rule("r1", RuleKind::Match, "", "p1"),
+            rule("r2", RuleKind::Match, "", "p2"),
+        ];
+        let exits = exits();
+        let nodes = nodes();
+        let selections = selections(&[("香港", "HK 01")]);
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.selections = &selections;
+        let flow = build_flow_from(&flow_input);
+        let to_node = flow
+            .links
+            .iter()
+            .filter(|link| flow.nodes[link.target].layer == Layer::Node)
+            .count();
+        assert_eq!(to_node, 1, "the ribbon to the node is drawn once");
+    }
+
+    /// The filter keeps the chain whole ✓: the links that carry no connection
+    /// but belong to a chain that does are kept ✓.
+    #[test]
+    fn the_filter_keeps_the_whole_chain() {
+        let policies = vec![policy(
+            "p1",
+            "我的策略",
+            vec![
+                PolicyMember::Group {
+                    id: "g1".to_string(),
+                },
+                PolicyMember::Group {
+                    id: "g2".to_string(),
+                },
+            ],
+        )];
+        let rules = vec![rule("r1", RuleKind::DomainSuffix, "google.com", "p1")];
+        let mut exits = exits();
+        exits.push(ExitInfo {
+            id: "g2".to_string(),
+            name: "日本".to_string(),
+            nodes: 2,
+            count_label: None,
+        });
+        let nodes = nodes();
+        let selections = selections(&[("香港", "HK 01"), ("日本", "HK 01")]);
+        let connections = vec![connection(
+            "DOMAIN-SUFFIX",
+            "google.com",
+            &["HK 01", "香港", "我的策略"],
+        )];
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.selections = &selections;
+        flow_input.connections = &connections;
+        let flow = only_active_flow(&build_flow_from(&flow_input));
+        // The rule, the policy group, both exit groups and the node are there ✓.
+        assert!(label_of(&flow, "rule:r1").is_some());
+        assert!(label_of(&flow, "policy:p1").is_some());
+        assert!(label_of(&flow, "exit:g1").is_some());
+        assert!(label_of(&flow, "exit:g2").is_some());
+        assert!(label_of(&flow, "node:sub/01").is_some());
     }
 }
