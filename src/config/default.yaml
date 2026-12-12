@@ -8,7 +8,7 @@ application:
   subscription-restart-core: false # 订阅更新后是否重启内核switch（与「更新后重载内核」不能同时打开）✓
   subscription-reload-core: true # 订阅更新后是否让内核重读配置（不断开连接）✓（与「更新后重启内核」不能同时打开）
   core-auto-start: false # 应用启动时自动启动内核switch
-  stop-core-on-quit: false # 退出程序时也退出内核服务switch（只停内核，不停服务本身）✓
+  stop-core-on-quit: false # 退出程序时也退出内核服务switch（内核与内核服务一起停掉）✓
   speed-test-url: https://www.gstatic.com/generate_204 # 节点测速使用的测试 URL（http/https）
   speed-test-timeout: 5000 # 节点测速超时（ms），1000–32767（内核按 int16 解析，超过 32767 会被拒绝）
   test-concurrency: 4 # 测试页（出口检测、解锁检测）同时问几个站点，1–16；1 是一个一个来（排队）

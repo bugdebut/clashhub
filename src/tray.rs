@@ -244,16 +244,12 @@ fn save_window_size(cx: &mut App) {
     }
 }
 
-/// Stops the core when the program quits ✓, if the user asked for that ✓.
+/// Stops the core and the service when the program quits ✓, if the user
+/// asked for that ✓.
 ///
-/// The service itself is not stopped ✓: on Windows it is a scheduled task ✓
-/// and ending it asks for the password of the administrator ✓ — while the
-/// program is quitting ✓ that would be wrong ✓. What is stopped ✓ is the core
-/// the service runs ✓: that is what keeps the traffic from going on through
-/// the proxy after the program is gone ✓.
-///
-/// The core the program started itself ✓ is stopped directly ✓: that process
-/// belongs to the program ✓.
+/// Both go away ✓: the service is told to quit ✓ — it stops the core it runs ✓
+/// and then stops itself ✓ — and the core the program started itself ✓ is
+/// stopped directly ✓ (that process belongs to the program ✓).
 ///
 /// Every step is bounded ✓ (the core waits a few seconds at the most ✓), so
 /// the program does not hang at quit ✓. A failure goes into the log ✓: the
@@ -270,20 +266,22 @@ fn stop_the_core_at_quit(cx: &mut App) {
         }
     };
     // A core the service runs ✓ is of root ✓, so the program cannot stop it ✓
-    // — the service does ✓. The service stops the core that is written in the
-    // record ✓, so this also covers the core the program started itself ✓.
+    // — the service does ✓. The service is told to quit ✓: it stops the core
+    // that is written in the record ✓ and then goes away itself ✓, so neither
+    // the core nor the service is left behind ✓.
     if crate::features::core_service::is_running(&data_dir) {
         // The command is sent on a thread of its own ✓ and the wait is short ✓:
-        // the program must not hang while it is quitting ✓. The service answers
-        // at once ✓, so the core is stopped long before the wait is over ✓.
+        // the program must not hang while it is quitting ✓. The service stops
+        // the core first ✓ and answers then ✓, so the core is stopped long
+        // before the wait is over ✓.
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::features::core_service::send(&data_dir, "stop"));
+            let _ = tx.send(crate::features::core_service::send(&data_dir, "quit"));
         });
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => crate::features::logging::info("core", "退出前停了服务跑着的内核"),
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => crate::features::logging::info("core", "退出前停了内核和内核服务"),
             Ok(Err(error)) => {
-                crate::features::logging::warn("core", &format!("退出前停内核失败：{error}"))
+                crate::features::logging::warn("core", &format!("退出前停内核服务失败：{error}"))
             }
             Err(_) => {
                 crate::features::logging::warn("core", "退出前内核服务没有及时回答，内核可能还在跑")

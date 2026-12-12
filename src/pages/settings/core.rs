@@ -77,7 +77,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                             field()
                                 .label("退出程序时也退出内核服务")
                                 .description(
-                                    "打开之后，退出程序时会把内核停掉；服务本身不停（Windows 上结束它要管理员密码）。",
+                                    "打开之后，退出 ClashHub 时会把内核和内核服务一起停掉：服务先停掉它跑着的内核，再自己退出。",
                                 )
                                 .child(stop_core_on_quit_switch(stop_core_on_quit)),
                         ])

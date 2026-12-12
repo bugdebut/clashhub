@@ -128,13 +128,11 @@ impl ApplicationSettings {
         Self::bool_value(cx, "core-auto-start")
     }
 
-    /// Whether the core is stopped when the program quits ✓.
+    /// Whether the core and the service are stopped when the program quits ✓.
     ///
-    /// The service itself is not stopped ✓: on Windows it is a scheduled task ✓
-    /// and ending it asks for the password of the administrator ✓ — while the
-    /// program is quitting ✓ that would be wrong ✓. What is stopped ✓ is the
-    /// core the service runs ✓: that is what keeps the traffic from going on
-    /// through the proxy after the program is gone ✓.
+    /// Both are stopped ✓: the service is told to quit ✓ — it stops the core it
+    /// runs ✓ and then goes away itself ✓ — and the core the program started
+    /// itself ✓ is stopped directly ✓.
     pub fn stop_core_on_quit(cx: &App) -> bool {
         Self::bool_value(cx, "stop-core-on-quit")
     }
