@@ -128,6 +128,15 @@ impl ApplicationSettings {
         Self::bool_value(cx, "core-auto-start")
     }
 
+    /// Whether the core and the service are stopped when the program quits ✓.
+    ///
+    /// Both are stopped ✓: the service is told to quit ✓ — it stops the core it
+    /// runs ✓ and then goes away itself ✓ — and the core the program started
+    /// itself ✓ is stopped directly ✓.
+    pub fn stop_core_on_quit(cx: &App) -> bool {
+        Self::bool_value(cx, "stop-core-on-quit")
+    }
+
     pub fn speed_test_url(cx: &App) -> String {
         Self::text_value(cx, "speed-test-url")
     }
@@ -384,6 +393,11 @@ impl ApplicationSettings {
 
     pub fn set_core_auto_start(cx: &mut App, value: bool) {
         Self::set_value(cx, "core-auto-start", Value::from(value));
+    }
+
+    /// Turns the stopping of the core when the program quits on or off ✓.
+    pub fn set_stop_core_on_quit(cx: &mut App, value: bool) {
+        Self::set_value(cx, "stop-core-on-quit", Value::from(value));
     }
 
     /// The size of the main window the user left behind, when there is one.
@@ -764,6 +778,9 @@ impl ApplicationSettings {
 /// The service runs as root and has no application state, so it reads the file
 /// the program writes. A setting that is not in the file is the one that comes
 /// with the program.
+///
+/// Only macOS has the service ✓, so the other systems do not read it ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
     let text = std::fs::read_to_string(data_dir.join("application.yaml")).unwrap_or_default();
     let written: Value = serde_yaml::from_str(&text).unwrap_or(Value::Null);
@@ -1214,6 +1231,33 @@ mod tests {
             settings.text_value_or("node-sort", DEFAULT_NODE_SORT),
             DEFAULT_NODE_SORT
         );
+    }
+
+    /// The core keeps running when the program quits ✓, unless the user says
+    /// otherwise ✓.
+    #[test]
+    fn the_core_is_not_stopped_at_quit_by_default() {
+        let settings = ApplicationSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        assert_eq!(settings.value("stop-core-on-quit"), &Value::from(false));
+    }
+
+    /// The switch is written to the file of the program ✓, so it is still there
+    /// when the program starts again ✓.
+    #[test]
+    fn the_core_stops_at_quit_when_the_setting_says_so() {
+        let path = temporary_settings_path();
+        let mut settings =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        settings.set_value_at_path("stop-core-on-quit", Value::from(true));
+        settings.save_overrides().unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("stop-core-on-quit: true"));
+
+        let loaded =
+            ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.clone()).unwrap();
+        assert_eq!(loaded.value("stop-core-on-quit"), &Value::from(true));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

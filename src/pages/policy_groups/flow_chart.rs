@@ -9,6 +9,12 @@
 //! The layout itself comes from the library's sankey layout, so the diagram
 //! looks the way it should: the nodes are stacked in columns and the flows are
 //! the bands between them.
+//!
+//! The layout is not worked out again for every frame ✓: the chart keeps the
+//! layout of its last frame ✓, and the cache of the window keeps the layout of
+//! the last graph that was drawn ✓, so the page can be drawn again without the
+//! diagram being measured once more ✓. The layout is only worked out again when
+//! the graph or the size of the window changed ✓.
 
 use std::rc::Rc;
 
@@ -63,12 +69,11 @@ pub struct ChartLink {
     pub target: usize,
     /// How much the flow carries.
     pub value: f64,
-    /// The title of the tooltip.
+    /// The title of the tooltip ✓.
+    ///
+    /// The tooltip of a flow has no row of its own ✓: the destination is a
+    /// node of the diagram ✓, so the flow does not repeat it ✓.
     pub tooltip_title: String,
-    /// The label of the tooltip's row.
-    pub tooltip_name: String,
-    /// The text of the tooltip's row.
-    pub tooltip_value: String,
 }
 
 /// One line of a node's label.
@@ -88,6 +93,9 @@ impl LabelLine {
 
 /// The placement of the diagram for one frame.
 struct Layout {
+    /// What the placement was made for ✓, so it is only made again when the
+    /// graph or the window changed ✓.
+    key: LayoutKey,
     /// The placed graph: the nodes and the flows between them.
     graph: SankeyGraph,
     /// How many columns the graph has.
@@ -100,6 +108,61 @@ struct Layout {
     right: f32,
     /// The width every node's name takes.
     label_widths: Vec<f32>,
+}
+
+/// What the placement of the diagram was made for ✓.
+///
+/// The placement depends on the graph and on the size of the window ✓, so
+/// both are remembered ✓: the placement is only made again when one of them
+/// changed ✓.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    /// The shape of the graph that was drawn ✓.
+    graph: u64,
+    /// The width of the window, in pixels ✓.
+    width: u32,
+    /// The height of the window, in pixels ✓.
+    height: u32,
+}
+
+/// The placement of the diagram, kept between the frames ✓.
+///
+/// The chart is built again every time the page is drawn ✓, so the placement
+/// is kept here and not in the chart ✓: it is only made again when the graph
+/// or the window changed ✓.
+pub struct LayoutCache {
+    /// The placement of the last graph that was drawn, and what it was made
+    /// for ✓.
+    placement: std::cell::RefCell<Option<(LayoutKey, Rc<Layout>)>>,
+}
+
+impl Default for LayoutCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LayoutCache {
+    /// A cache that holds no placement yet ✓.
+    pub fn new() -> Self {
+        Self {
+            placement: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// The placement of the given shape, if it is the one that was drawn ✓.
+    fn get(&self, key: &LayoutKey) -> Option<Rc<Layout>> {
+        self.placement
+            .borrow()
+            .as_ref()
+            .filter(|(drawn, _)| drawn == key)
+            .map(|(_, placement)| placement.clone())
+    }
+
+    /// Keeps the placement of the given shape ✓.
+    fn set(&self, key: LayoutKey, placement: Rc<Layout>) {
+        *self.placement.borrow_mut() = Some((key, placement));
+    }
 }
 
 /// What the pointer is over.
@@ -121,8 +184,11 @@ pub struct FlowChart {
     min_link_width: f32,
     label_gap: f32,
     id: ElementId,
-    /// The placement of the last frame.
+    /// The placement of the last frame ✓.
     layout: Option<Rc<Layout>>,
+    /// The cache of the window ✓, where the placement of the last graph is
+    /// kept ✓.
+    cache: Option<Entity<LayoutCache>>,
     /// What the pointer was over last.
     hover: Option<Hovered>,
     /// How far the hover has faded in.
@@ -142,6 +208,7 @@ impl FlowChart {
             label_gap: 6.,
             id: ElementId::CodeLocation(*std::panic::Location::caller()),
             layout: None,
+            cache: None,
             hover: None,
             hover_progress: 0.,
         }
@@ -156,6 +223,16 @@ impl FlowChart {
     /// The opacity of the flows.
     pub fn link_opacity(mut self, opacity: f32) -> Self {
         self.link_opacity = opacity;
+        self
+    }
+
+    /// Keeps the placement in the given cache ✓.
+    ///
+    /// The cache belongs to the window ✓, so the placement survives the page
+    /// being drawn again ✓: the diagram is not measured once more for every
+    /// frame ✓.
+    pub fn cache(mut self, cache: Entity<LayoutCache>) -> Self {
+        self.cache = Some(cache);
         self
     }
 
@@ -184,11 +261,54 @@ impl FlowChart {
             .collect()
     }
 
+    /// The shape of what the chart draws ✓.
+    ///
+    /// It is a hash of the names, the numbers and the colours of the nodes and
+    /// of the links ✓, so the placement is only made again when any of them
+    /// changed ✓.
+    fn fingerprint(&self, cx: &App) -> u64 {
+        let mut hash = Fingerprint::new();
+        hash.write_u64(self.nodes.len() as u64);
+        hash.write_u64(self.links.len() as u64);
+        // The colours of the names come from the theme ✓, so they are part of
+        // the shape ✓.
+        write_color(&mut hash, cx.theme().foreground);
+        write_color(&mut hash, cx.theme().muted_foreground);
+        for node in &self.nodes {
+            hash.write(node.label.as_bytes());
+            hash.write(node.value.as_deref().unwrap_or_default().as_bytes());
+            write_color(&mut hash, node.color);
+        }
+        for link in &self.links {
+            hash.write_u64(link.source as u64);
+            hash.write_u64(link.target as u64);
+            hash.write_u64(link.value.to_bits());
+        }
+        hash.finish()
+    }
+
+    /// The placement of the given shape, if it is already known ✓.
+    ///
+    /// The chart keeps the placement of its last frame ✓, and the cache of the
+    /// window keeps the placement of the last graph that was drawn ✓, so the
+    /// placement survives the page being drawn again ✓.
+    fn placement_of(&self, key: &LayoutKey, cx: &App) -> Option<Rc<Layout>> {
+        if let Some(placement) = self.layout.as_ref() {
+            if placement.key == *key {
+                return self.layout.clone();
+            }
+        }
+        self.cache
+            .as_ref()
+            .and_then(|cache| cache.read(cx).get(key))
+    }
+
     /// Places the graph and works out the room the labels need.
     fn place(
         &self,
         bounds: Bounds<Pixels>,
         labels: Vec<Vec<LabelLine>>,
+        key: LayoutKey,
         window: &mut Window,
     ) -> Option<Layout> {
         let width = bounds.size.width.as_f32();
@@ -266,6 +386,7 @@ impl FlowChart {
             )
             .layout_from(topology);
         Some(Layout {
+            key,
             graph,
             layer_count,
             labels,
@@ -368,6 +489,44 @@ impl FlowChart {
     }
 }
 
+/// A hash of what the chart draws ✓.
+///
+/// It is a small hash of its own ✓, so the chart needs no crate for it ✓.
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    /// A hash that has nothing in it yet ✓.
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// Adds the bytes to the hash ✓.
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// Adds a number to the hash ✓.
+    fn write_u64(&mut self, value: u64) {
+        self.write(&value.to_le_bytes());
+    }
+
+    /// The hash of everything that was written ✓.
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// Adds a colour to the hash ✓.
+fn write_color(hash: &mut Fingerprint, color: Hsla) {
+    hash.write_u64(color.h.to_bits() as u64);
+    hash.write_u64(color.s.to_bits() as u64);
+    hash.write_u64(color.l.to_bits() as u64);
+    hash.write_u64(color.a.to_bits() as u64);
+}
+
 /// The parameter on the curve of a flow at the given x.
 ///
 /// The x of the curve grows with the parameter, so a few steps of bisection
@@ -416,17 +575,35 @@ impl Plot for FlowChart {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        self.layout = None;
         let width = bounds.size.width.as_f32();
         let height = bounds.size.height.as_f32();
         if self.nodes.is_empty() || self.links.is_empty() || width <= 0. || height <= 0. {
+            self.layout = None;
+            return vec![];
+        }
+        // The placement is only made again when the graph or the window
+        // changed ✓.
+        let key = LayoutKey {
+            graph: self.fingerprint(cx),
+            width: width as u32,
+            height: height as u32,
+        };
+        if let Some(placement) = self.placement_of(&key, cx) {
+            self.layout = Some(placement);
             return vec![];
         }
         let labels = self.node_labels(cx);
-        let Some(layout) = self.place(bounds, labels, window) else {
+        let Some(placement) = self.place(bounds, labels, key, window) else {
+            self.layout = None;
             return vec![];
         };
-        self.layout = Some(Rc::new(layout));
+        let placement = Rc::new(placement);
+        self.layout = Some(placement.clone());
+        // The placement is kept in the window ✓, so the page can be drawn
+        // again without the diagram being measured once more ✓.
+        if let Some(cache) = self.cache.clone() {
+            cache.update(cx, |cache, _cx| cache.set(key, placement));
+        }
         vec![]
     }
 
@@ -435,6 +612,7 @@ impl Plot for FlowChart {
             return;
         };
         let Layout {
+            key: _,
             graph,
             layer_count,
             labels,
@@ -580,28 +758,27 @@ impl Plot for FlowChart {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let index = state.index;
-        let (title, name, value, color) = if index < self.nodes.len() {
+        if index < self.nodes.len() {
             let node = &self.nodes[index];
-            (
-                node.tooltip_title.clone(),
-                node.tooltip_name.clone(),
-                node.tooltip_value.clone(),
-                node.color,
-            )
-        } else {
-            let link = &self.links[index - self.nodes.len()];
-            (
-                link.tooltip_title.clone(),
-                link.tooltip_name.clone(),
-                link.tooltip_value.clone(),
-                self.nodes[link.source].color,
-            )
-        };
+            return Some(
+                Tooltip::new(cursor, bounds.size)
+                    .gap(px(8.))
+                    .title(node.tooltip_title.clone())
+                    .row(
+                        node.color,
+                        node.tooltip_name.clone(),
+                        node.tooltip_value.clone(),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // The tooltip of a flow names the flow ✓: the destination is a node
+        // of the diagram ✓, so the flow does not repeat it ✓.
+        let link = &self.links[index - self.nodes.len()];
         Some(
             Tooltip::new(cursor, bounds.size)
                 .gap(px(8.))
-                .title(title)
-                .row(color, name, value)
+                .title(link.tooltip_title.clone())
                 .into_any_element(),
         )
     }

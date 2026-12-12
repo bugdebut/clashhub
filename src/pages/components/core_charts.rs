@@ -177,14 +177,29 @@ pub fn traffic_text(state: &StatsState) -> String {
     if let Some(error) = state.error.as_deref() {
         return format!("已断开：{error}");
     }
-    match state.traffic.last() {
-        Some(traffic) => format!(
-            "上传 {}/s · 下载 {}/s",
-            format_bytes(traffic.up as f64),
-            format_bytes(traffic.down as f64)
-        ),
+    match traffic_parts(state) {
+        Some((up, down)) => format!("{up} · {down}"),
         None => "还没有连上内核。".to_string(),
     }
+}
+
+/// The upload and the download of the last sample, each as its own text.
+///
+/// The status bar gives the two halves a colour of their own ✓, so the text
+/// has to be in two pieces. The wording is the one of [`traffic_text`] ✓, and
+/// the two halves with the "·" between them say the same thing.
+///
+/// `None` when there is no speed to show: the core has not been reached yet,
+/// or it has gone away.
+pub fn traffic_parts(state: &StatsState) -> Option<(String, String)> {
+    if state.error.is_some() {
+        return None;
+    }
+    let traffic = state.traffic.last()?;
+    Some((
+        format!("上传 {}/s", format_bytes(traffic.up as f64)),
+        format!("下载 {}/s", format_bytes(traffic.down as f64)),
+    ))
 }
 
 /// The legend of the traffic chart: a dot of the colour of each line and its
@@ -253,7 +268,9 @@ pub fn format_bytes(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bytes, memory_points, memory_text, traffic_points, traffic_text};
+    use super::{
+        format_bytes, memory_points, memory_text, traffic_parts, traffic_points, traffic_text,
+    };
     use crate::features::core_stats::traffic::{Memory, Traffic};
     use crate::features::core_stats::StatsState;
 
@@ -310,6 +327,30 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(memory_text(&state), "内核占用 4.0 KB");
+    }
+
+    #[test]
+    fn the_speed_is_in_two_halves() {
+        let mut state = StatsState::default();
+        // Without a sample there is no speed to show.
+        assert_eq!(traffic_parts(&state), None);
+
+        state.push_traffic(Traffic {
+            up: 1024,
+            down: 2048,
+            ..Default::default()
+        });
+        assert_eq!(
+            traffic_parts(&state),
+            Some(("上传 1.0 KB/s".to_string(), "下载 2.0 KB/s".to_string()))
+        );
+
+        // The core is gone: there is no speed either.
+        let state = StatsState {
+            error: Some("连不上".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(traffic_parts(&state), None);
     }
 
     #[test]

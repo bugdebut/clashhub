@@ -14,6 +14,8 @@ use reqwest::{blocking::Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_yaml::Value;
 
+/// The address the controller listens on when the configuration does not say.
+const DEFAULT_CONTROLLER_ADDRESS: &str = "127.0.0.1:9090";
 /// Default timeout passed to the controller; mihomo reports a timeout as a failed test.
 pub const TEST_TIMEOUT_MS: u64 = 5000;
 /// Extra time the HTTP client waits beyond the test timeout, so mihomo's own timeout
@@ -171,10 +173,20 @@ pub fn read_controller(path: &Path) -> Result<Controller, String> {
 pub fn controller_from_str(text: &str) -> Result<Controller, String> {
     let document: Value =
         serde_yaml::from_str(text).map_err(|error| format!("运行时配置无法解析：{error}"))?;
+    // The address of the controller is the user's ✓, so it may be wrong ✓.
+    // The program talks to its core through the local socket ✓, so a wrong
+    // address does not keep the program from reaching its core ✓: the default
+    // address is used ✓ and the log says why ✓.
     let address = match document.get("external-controller") {
-        None | Some(Value::Null) => "127.0.0.1:9090".to_string(),
+        None | Some(Value::Null) => DEFAULT_CONTROLLER_ADDRESS.to_string(),
         Some(Value::String(address)) if !address.trim().is_empty() => address.trim().to_string(),
-        Some(_) => return Err("external-controller 不是有效的地址".to_string()),
+        Some(_) => {
+            crate::features::logging::info(
+                "core",
+                "运行时配置里的 external-controller 不是地址：程序自己走本地套接字，这个地址只对别的客户端有用",
+            );
+            DEFAULT_CONTROLLER_ADDRESS.to_string()
+        }
     };
     let secret = match document.get("secret") {
         None | Some(Value::Null) => String::new(),
@@ -190,8 +202,20 @@ pub fn controller_from_str(text: &str) -> Result<Controller, String> {
         text_of("external-controller-unix").as_deref(),
         text_of("external-controller-pipe").as_deref(),
     );
+    let base = match base_url(&address) {
+        Ok(url) => url,
+        Err(error) => {
+            crate::features::logging::info(
+                "core",
+                &format!(
+                    "运行时配置里的 external-controller 用不了（{error}）：程序自己走本地套接字，这个地址只对别的客户端有用"
+                ),
+            );
+            base_url(DEFAULT_CONTROLLER_ADDRESS).expect("the default address is a valid URL")
+        }
+    };
     Ok(Controller {
-        base: base_url(&address)?,
+        base,
         secret,
         local,
     })
@@ -338,6 +362,9 @@ fn core_message(body: &str) -> String {
 /// One proxy entry's measured history, as mihomo reports it.
 #[derive(Deserialize)]
 struct HistoryEntry {
+    /// The measured delay in ms; a delay of zero means the node was not
+    /// reached.
+    #[serde(default)]
     delay: u64,
 }
 
@@ -454,11 +481,153 @@ pub fn fetch_providers(controller: &Controller) -> Result<Vec<CoreProvider>, Del
 }
 
 /// One proxy of the core, as `GET /proxies` describes it.
-#[derive(Clone, Debug, Default, Deserialize)]
-struct ProxyBody {
-    /// The member the proxy points at, when it is a group.
+///
+/// A node and a group are told apart by what the core writes ✓: a group has
+/// members (`all`) ✓ and says which one it points at (`now`) ✓.
+/// Every field is optional ✓, because the core does not write all of them
+/// every time ✓.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoreProxy {
+    /// The name the core knows the proxy by.
+    pub name: String,
+    /// Protocol type as mihomo reports it, e.g. `Vless` or `Selector`.
+    pub kind: String,
+    /// The member the group points at right now.
+    pub now: Option<String>,
+    /// The member of the group that is pinned.
+    pub fixed: Option<String>,
+    /// The member the group falls back to when it has none.
+    pub empty_fallback: Option<String>,
+    /// The members of the group; a node has none.
+    pub all: Vec<String>,
+    /// The last measured delay in ms, when the core has one.
+    pub delay: Option<u64>,
+    /// Whether the core considers the proxy alive.
+    pub alive: bool,
+    /// Whether the proxy can carry UDP traffic.
+    pub udp: bool,
+    /// Whether the proxy can carry UDP over TCP traffic.
+    pub uot: bool,
+    /// Whether the proxy can carry XUDP traffic.
+    pub xudp: bool,
+    /// Whether the proxy can use TCP Fast Open.
+    pub tfo: bool,
+    /// Whether the proxy can carry MPTCP traffic.
+    pub mptcp: bool,
+    /// Whether the proxy can carry SMUX traffic.
+    pub smux: bool,
+    /// The proxy provider the node belongs to.
+    pub provider: Option<String>,
+}
+
+impl CoreProxy {
+    /// Whether the proxy is a group: it has members or points at one.
+    ///
+    /// A node points at nothing ✓, so a proxy without members and without a
+    /// picked member is not a group ✓.
+    pub fn is_group(&self) -> bool {
+        !self.all.is_empty()
+            || self.now.is_some()
+            || self.fixed.is_some()
+            || self.empty_fallback.is_some()
+    }
+}
+
+/// One proxy of the core, as the answer of `GET /proxies` is written.
+///
+/// Every field is optional ✓: the core does not write all of them every time ✓.
+#[derive(Deserialize)]
+struct ProxyEntryBody {
+    #[serde(rename = "type", default)]
+    kind: String,
     #[serde(default)]
     now: Option<String>,
+    #[serde(default)]
+    fixed: Option<String>,
+    #[serde(default, rename = "emptyFallback")]
+    empty_fallback: Option<String>,
+    #[serde(default)]
+    all: Vec<String>,
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
+    #[serde(default)]
+    alive: Option<bool>,
+    #[serde(default)]
+    udp: bool,
+    #[serde(default)]
+    uot: bool,
+    #[serde(default)]
+    xudp: bool,
+    #[serde(default)]
+    tfo: bool,
+    #[serde(default)]
+    mptcp: bool,
+    #[serde(default)]
+    smux: bool,
+    #[serde(default, rename = "provider-name")]
+    provider: Option<String>,
+}
+
+impl ProxyEntryBody {
+    /// The proxy this body describes.
+    fn into_proxy(self, name: String) -> CoreProxy {
+        CoreProxy {
+            name,
+            kind: self.kind,
+            now: self.now,
+            fixed: self.fixed,
+            empty_fallback: self.empty_fallback,
+            all: self.all,
+            // The last measurement is the one the core has now ✓, and a delay
+            // of zero means the node was not reached ✓.
+            delay: self
+                .history
+                .last()
+                .map(|history| history.delay)
+                .filter(|delay| *delay > 0),
+            alive: self.alive.unwrap_or(true),
+            udp: self.udp,
+            uot: self.uot,
+            xudp: self.xudp,
+            tfo: self.tfo,
+            mptcp: self.mptcp,
+            smux: self.smux,
+            provider: self.provider,
+        }
+    }
+}
+
+/// Parses the body of `GET /proxies`.
+///
+/// The core answers with the proxies under a `proxies` key ✓; a plain map of
+/// proxies is read as well ✓. A body that is not a map of proxies is an
+/// error ✓, never an empty list ✓.
+pub fn parse_proxies(body: &str) -> Result<Vec<CoreProxy>, DelayError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    let map = match value.get("proxies") {
+        Some(inner) => inner.clone(),
+        None => value,
+    };
+    let proxies: std::collections::HashMap<String, ProxyEntryBody> =
+        serde_json::from_value(map).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(proxies
+        .into_iter()
+        .map(|(name, proxy)| proxy.into_proxy(name))
+        .collect())
+}
+
+/// Lists the proxies of the running core.
+/// Blocking; call it off the UI thread.
+pub fn fetch_proxies(controller: &Controller) -> Result<Vec<CoreProxy>, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path("/proxies");
+    let body = get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )?;
+    parse_proxies(&body)
 }
 
 /// The member every group points at.
@@ -470,22 +639,17 @@ pub type Selections = std::collections::HashMap<String, String>;
 
 /// Parses the body of `GET /proxies`.
 ///
-/// The core answers with the proxies under a `proxies` key; a plain map of
-/// proxies is read as well. Only the groups are of interest, so the proxies
-/// that point at nothing (a node) are left out.
+/// The core answers with the proxies under a `proxies` key ✓; a plain map of
+/// proxies is read as well ✓. Only the groups are of interest ✓, so the
+/// proxies that point at nothing (a node) are left out ✓.
 pub fn parse_selections(body: &str) -> Result<Selections, DelayError> {
-    let value: serde_json::Value =
-        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
-    let map = match value.get("proxies") {
-        Some(inner) => inner.clone(),
-        None => value,
-    };
-    let proxies: std::collections::HashMap<String, ProxyBody> =
-        serde_json::from_value(map).map_err(|error| DelayError::BadResponse(error.to_string()))?;
-    Ok(proxies
-        .into_iter()
-        .filter_map(|(name, proxy)| proxy.now.map(|now| (name, now)))
-        .collect())
+    let mut selections = Selections::new();
+    for proxy in parse_proxies(body)? {
+        if let Some(now) = proxy.now {
+            selections.insert(proxy.name, now);
+        }
+    }
+    Ok(selections)
 }
 
 /// Reads the member every group of the running core points at.
@@ -499,6 +663,20 @@ pub fn fetch_selections(controller: &Controller) -> Result<Selections, DelayErro
         Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
     )?;
     parse_selections(&body)
+}
+
+/// Reads what the core takes of memory right now.
+///
+/// Blocking; call it off the UI thread. The answer is the same as the one the
+/// websocket of the memory sends ✓, so it is read the same way ✓.
+pub fn fetch_memory(controller: &Controller) -> Result<String, DelayError> {
+    let mut url = controller.base.clone();
+    url.set_path("/memory");
+    get(
+        controller,
+        url,
+        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
+    )
 }
 
 /// Reads one proxy provider and the proxies it holds.
@@ -1032,6 +1210,128 @@ mod tests {
     }
 
     #[test]
+    fn every_field_of_a_proxy_is_read() {
+        let body = r#"{"proxies":{
+            "HK 01": {"name":"HK 01","type":"Vless","udp":true,"uot":true,"xudp":false,
+                      "tfo":true,"mptcp":false,"smux":true,"alive":true,
+                      "history":[{"time":"2024-01-01T00:00:00Z","delay":66}],
+                      "provider-name":"白月光"}
+        }}"#;
+        let proxies = parse_proxies(body).unwrap();
+        assert_eq!(proxies.len(), 1);
+        let proxy = &proxies[0];
+        assert_eq!(proxy.name, "HK 01");
+        assert_eq!(proxy.kind, "Vless");
+        assert!(proxy.udp);
+        assert!(proxy.uot);
+        assert!(!proxy.xudp);
+        assert!(proxy.tfo);
+        assert!(!proxy.mptcp);
+        assert!(proxy.smux);
+        assert!(proxy.alive);
+        assert_eq!(proxy.delay, Some(66));
+        assert_eq!(proxy.provider.as_deref(), Some("白月光"));
+        assert!(proxy.now.is_none(), "a node points at nothing");
+        assert!(!proxy.is_group());
+    }
+
+    #[test]
+    fn a_group_says_what_it_points_at_and_what_it_holds() {
+        let body = r#"{"proxies":{
+            "AI": {"type":"Selector","now":"HK 01","fixed":"HK 02",
+                   "emptyFallback":"DIRECT","all":["HK 01","HK 02","DIRECT"],
+                   "history":[{"time":"t","delay":88}]}
+        }}"#;
+        let proxies = parse_proxies(body).unwrap();
+        assert_eq!(proxies.len(), 1);
+        let group = &proxies[0];
+        assert_eq!(group.kind, "Selector");
+        assert_eq!(group.now.as_deref(), Some("HK 01"));
+        assert_eq!(group.fixed.as_deref(), Some("HK 02"));
+        assert_eq!(group.empty_fallback.as_deref(), Some("DIRECT"));
+        assert_eq!(group.all, ["HK 01", "HK 02", "DIRECT"]);
+        assert_eq!(group.delay, Some(88));
+        assert!(group.is_group());
+    }
+
+    #[test]
+    fn a_proxy_without_fields_does_not_make_the_answer_fail() {
+        let body = r#"{"proxies":{"HK 01": {}}}"#;
+        let proxies = parse_proxies(body).unwrap();
+        assert_eq!(proxies.len(), 1);
+        let proxy = &proxies[0];
+        assert_eq!(proxy.name, "HK 01");
+        assert_eq!(proxy.kind, "");
+        assert!(proxy.now.is_none());
+        assert!(proxy.fixed.is_none());
+        assert!(proxy.empty_fallback.is_none());
+        assert!(proxy.all.is_empty());
+        assert!(proxy.delay.is_none());
+        assert!(proxy.alive, "the core does not say the proxy is dead");
+        assert!(!proxy.udp);
+        assert!(proxy.provider.is_none());
+        assert!(!proxy.is_group());
+    }
+
+    #[test]
+    fn a_plain_map_of_proxies_is_read_by_the_parser_as_well() {
+        let body = r#"{"媒体": {"type":"Selector","now":"HK香港"}}"#;
+        let proxies = parse_proxies(body).unwrap();
+        assert_eq!(proxies.len(), 1);
+        assert_eq!(proxies[0].name, "媒体");
+        assert_eq!(proxies[0].now.as_deref(), Some("HK香港"));
+    }
+
+    #[test]
+    fn the_delay_is_the_last_measurement_of_the_proxy() {
+        let body = r#"{"proxies":{
+            "a": {"type":"Vless","history":[{"delay":10},{"delay":20}]},
+            "b": {"type":"Vless","history":[{"delay":30},{"delay":0}]},
+            "c": {"type":"Vless","history":[]}
+        }}"#;
+        let mut proxies = parse_proxies(body).unwrap();
+        proxies.sort_by(|left, right| left.name.cmp(&right.name));
+        assert_eq!(proxies[0].delay, Some(20));
+        assert_eq!(
+            proxies[1].delay, None,
+            "a delay of zero means the node was not reached"
+        );
+        assert_eq!(proxies[2].delay, None);
+    }
+
+    #[test]
+    fn fetch_proxies_sends_the_secret_and_parses_the_list() {
+        let body = r#"{"proxies":{"HK 01":{"name":"HK 01","type":"Vless","alive":true,"history":[{"time":"t","delay":66}]}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, requests) = serve_once(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        let proxies = fetch_proxies(&base).unwrap();
+        assert_eq!(proxies.len(), 1);
+        assert_eq!(proxies[0].name, "HK 01");
+        assert_eq!(proxies[0].delay, Some(66));
+        let request = requests.recv().unwrap();
+        assert!(request.starts_with("GET /proxies HTTP/1.1"), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn fetch_proxies_with_no_core_reports_core_not_running() {
+        let port = closed_port();
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(fetch_proxies(&base), Err(DelayError::CoreNotRunning));
+    }
+
+    #[test]
     fn controller_defaults_to_mihomo_address_without_secret() {
         let parsed = controller_from_str("mode: rule\n").unwrap();
         assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
@@ -1066,9 +1366,17 @@ mod tests {
 
     #[test]
     fn invalid_controller_fields_are_errors_not_guesses() {
-        assert!(controller_from_str("external-controller: [1, 2]\n").is_err());
-        assert!(controller_from_str("external-controller: \"not a url at all\"\n").is_err());
         assert!(controller_from_str("secret: [a]\n").is_err());
+    }
+
+    /// The address of the controller is the user's ✓, so a wrong one does not
+    /// keep the program from reaching its core ✓: the default address is used ✓.
+    #[test]
+    fn a_wrong_address_does_not_keep_the_program_from_its_core() {
+        let parsed = controller_from_str("external-controller: [1, 2]\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
+        let parsed = controller_from_str("external-controller: \"not a url at all\"\n").unwrap();
+        assert_eq!(parsed.base.as_str(), "http://127.0.0.1:9090/");
     }
 
     #[test]

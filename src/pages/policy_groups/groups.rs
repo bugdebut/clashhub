@@ -88,6 +88,7 @@ fn tree_and_table(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyE
         fallback,
         &app.node_groups.groups,
         &app.node_groups.members,
+        &app.policy_groups.selections,
     );
     let selection =
         tree_table::settled_selection(app.policy_groups.tree_selected.as_deref(), &nodes);
@@ -193,7 +194,7 @@ fn tree_menu(
     };
     if id == tree_table::FALLBACK_ID {
         // The built-in group is edited like the other policy groups.
-        return menu.item(PopupMenuItem::new("编辑策略").on_click(|_, window, cx| {
+        let mut menu = menu.item(PopupMenuItem::new("编辑策略").on_click(|_, window, cx| {
             let Some(app) = app_entity(window, cx) else {
                 return;
             };
@@ -202,6 +203,18 @@ fn tree_menu(
                 open_group_dialog(window, cx, Some(group));
             }
         }));
+        // The group is tested through the member it points at ✓.
+        let item = {
+            let app = app.read(cx);
+            app.policy_groups
+                .fallback
+                .as_ref()
+                .and_then(|group| tree_table::test_item(app, &group.name))
+        };
+        if let Some(item) = item {
+            menu = menu.item(item);
+        }
+        return menu;
     }
     if let Some(group_id) = id.strip_prefix("policy:") {
         let group_id = group_id.to_string();
@@ -236,6 +249,10 @@ fn tree_menu(
             let group = group.clone();
             move |_, window, cx| open_group_dialog(window, cx, Some(group.clone()))
         }));
+        // The group is tested through the member it points at ✓.
+        if let Some(item) = tree_table::test_item(app.read(cx), &group.name) {
+            menu = menu.item(item);
+        }
         // The built-in group is always there, so it is not disabled.
         if !built_in {
             menu = menu.item(
@@ -294,23 +311,27 @@ fn tree_menu(
     if let Some(group_id) = id.strip_prefix("exit:") {
         // A node under another one carries the id of its parent.
         let group_id = group_id.split('@').next().unwrap_or(group_id).to_string();
-        return menu.item(
-            PopupMenuItem::new("编辑出口分组").on_click(move |_, window, cx| {
-                let Some(app) = app_entity(window, cx) else {
-                    return;
-                };
-                let group = app
-                    .read(cx)
-                    .node_groups
-                    .groups
-                    .iter()
-                    .find(|group| group.id == group_id)
-                    .cloned();
-                if let Some(group) = group {
-                    super::exits::open_group_dialog(window, cx, Some(group));
-                }
-            }),
-        );
+        let tested = group_id.clone();
+        return menu
+            .item(
+                PopupMenuItem::new("编辑出口分组").on_click(move |_, window, cx| {
+                    let Some(app) = app_entity(window, cx) else {
+                        return;
+                    };
+                    let group = app
+                        .read(cx)
+                        .node_groups
+                        .groups
+                        .iter()
+                        .find(|group| group.id == group_id)
+                        .cloned();
+                    if let Some(group) = group {
+                        super::exits::open_group_dialog(window, cx, Some(group));
+                    }
+                }),
+            )
+            // The group is tested as a group ✓.
+            .item(tree_table::test_group_item(&tested));
     }
     menu
 }

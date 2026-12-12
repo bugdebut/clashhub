@@ -139,6 +139,10 @@ fn form_field(
     let control = match kind {
         ConfigFieldKind::Switch => switch_field(path, title.clone(), cx).into_any_element(),
         ConfigFieldKind::Input => text_field(path, title.clone(), window, cx).into_any_element(),
+        // A value the program writes itself is shown, but it cannot be changed.
+        ConfigFieldKind::Readonly => {
+            readonly_field(path, title.clone(), window, cx).into_any_element()
+        }
         ConfigFieldKind::Textarea => {
             textarea_field(path, title.clone(), window, cx).into_any_element()
         }
@@ -246,6 +250,37 @@ fn text_field(path: String, title: String, window: &mut Window, cx: &mut App) ->
         }
     });
     Input::new(&state.read(cx).input).aria_label(title).w_full()
+}
+
+/// A value the program writes itself.
+///
+/// The control shows where the core listens ✓ and does not let the user change
+/// it ✓: the program writes it into the runtime configuration ✓.
+fn readonly_field(path: String, title: String, window: &mut Window, cx: &mut App) -> Input {
+    let value = MihomoSettings::program_owned_value(&path).unwrap_or_default();
+    let state =
+        window.use_keyed_state(SharedString::from(format!("mihomo-readonly-{path}")), cx, {
+            let value = value.clone();
+            move |window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                ReadonlyState { input }
+            }
+        });
+    state.update(cx, |state, cx| {
+        if state.input.read(cx).value() != value {
+            state.input.update(cx, |input, cx| {
+                input.set_value(value.clone(), window, cx);
+            });
+        }
+    });
+    Input::new(&state.read(cx).input)
+        .aria_label(title)
+        .readonly(true)
+        .w_full()
+}
+
+struct ReadonlyState {
+    input: Entity<InputState>,
 }
 
 struct TextareaFieldState {

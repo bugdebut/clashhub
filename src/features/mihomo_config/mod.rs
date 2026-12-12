@@ -28,23 +28,23 @@ pub const DEFAULT_CONFIG_YAML: &str = include_str!("../../config/default.yaml");
 /// option is set, so a configuration that still carries it is cleaned up when it is read.
 const REMOVED_OPTIONS: [&str; 1] = ["global-client-fingerprint"];
 
-/// The options the program owns.
-///
-/// The controller of the core is reached through the local socket, so the address of the HTTP
-/// controller is the program's own: it is not shown on the page and it is not written into the
-/// runtime configuration. A configuration that still carries it is cleaned up when it is read.
-const OWNED_OPTIONS: [&str; 1] = ["external-controller"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConfigCategory {
     Global,
     Dns,
     Tun,
     Ntp,
+    External,
 }
 
 impl ConfigCategory {
-    pub const ALL: [Self; 4] = [Self::Global, Self::Dns, Self::Tun, Self::Ntp];
+    pub const ALL: [Self; 5] = [
+        Self::Global,
+        Self::Dns,
+        Self::Tun,
+        Self::Ntp,
+        Self::External,
+    ];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -52,6 +52,7 @@ impl ConfigCategory {
             Self::Dns => "DNS 配置",
             Self::Tun => "TUN 配置",
             Self::Ntp => "NTP 配置",
+            Self::External => "外部控制",
         }
     }
 
@@ -60,6 +61,21 @@ impl ConfigCategory {
             Some("dns") => Self::Dns,
             Some("tun") => Self::Tun,
             Some("ntp") => Self::Ntp,
+            // The options of the controller of the core ✓: they belong
+            // together ✓, so they have a category of their own ✓.
+            Some(
+                "external-controller"
+                | "external-controller-cors"
+                | "external-controller-unix"
+                | "external-controller-pipe"
+                | "external-controller-tls"
+                | "external-controller-routing-mark"
+                | "external-doh-server"
+                | "secret"
+                | "external-ui"
+                | "external-ui-name"
+                | "external-ui-url",
+            ) => Self::External,
             _ => Self::Global,
         }
     }
@@ -78,6 +94,8 @@ pub enum ConfigFieldKind {
     Interface,
     /// A list of network interfaces of the computer.
     InterfaceList,
+    /// A value the program writes itself: it is shown, but it cannot be changed.
+    Readonly,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,9 +172,6 @@ impl MihomoSettings {
                 for path in REMOVED_OPTIONS {
                     remove_value_at(&mut settings.values, path);
                 }
-                for path in OWNED_OPTIONS {
-                    remove_value_at(&mut settings.values, path);
-                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -178,7 +193,7 @@ impl MihomoSettings {
             .iter()
             .filter(|group| group.category == category)
         {
-            if group.scope.only_platform().is_some() {
+            if group.scope.platforms().is_some() {
                 platform.push(group.clone());
             } else {
                 general.push(group.clone());
@@ -235,6 +250,19 @@ impl MihomoSettings {
             .as_str()
             .unwrap_or_else(|| panic!("{path} is not a text setting"))
             .to_string()
+    }
+
+    /// The value of an option the program writes itself.
+    ///
+    /// The local socket and the named pipe are the program's own ✓: the core listens there ✓,
+    /// so the user cannot change them ✓. The page shows where they are ✓.
+    pub fn program_owned_value(path: &str) -> Option<String> {
+        match path {
+            "external-controller-unix" | "external-controller-pipe" => {
+                Some(core_manager::local_controller_path())
+            }
+            _ => None,
+        }
     }
 
     pub fn list_value(cx: &App, path: &str) -> String {
@@ -460,11 +488,6 @@ impl MihomoSettings {
             for key in GENERATED {
                 user.remove(key);
             }
-            // The address of the controller is the program's own ✓, so it is
-            // not taken back ✓.
-            for key in OWNED_OPTIONS {
-                user.remove(key);
-            }
             // The nameservers the program writes itself ✓.
             if let Some(Value::Mapping(dns)) = user.get_mut("dns") {
                 for key in GENERATED_NAMESERVERS {
@@ -499,13 +522,14 @@ impl MihomoSettings {
 ///
 /// They are not the user's ✓, so they are not taken back into the
 /// configuration of the program ✓: the nodes would be written twice ✓.
-const GENERATED: [&str; 6] = [
+const GENERATED: [&str; 7] = [
     "proxies",
     "proxy-providers",
     "rule-providers",
     "proxy-groups",
     "rules",
     "external-controller-unix",
+    "external-controller-pipe",
 ];
 
 /// The nameservers the program writes itself.
@@ -713,36 +737,65 @@ fn build_groups(root: &Value) -> Result<Vec<ConfigGroup>, String> {
     let root = root
         .as_mapping()
         .ok_or_else(|| "mihomo.root must be a mapping".to_string())?;
-    let mut global_fields = Vec::new();
-    let mut nested_groups = Vec::new();
+    // The options of the root of the configuration ✓, by the category they belong to ✓.
+    let mut root_fields: BTreeMap<ConfigCategory, Vec<ConfigField>> = BTreeMap::new();
+    // The groups of the sections that hold options of their own ✓.
+    let mut nested: BTreeMap<ConfigCategory, Vec<ConfigGroup>> = BTreeMap::new();
     for (key, value) in root {
         let key = key
             .as_str()
             .ok_or_else(|| "mihomo.root contains a non-string key".to_string())?;
         let category = ConfigCategory::from_path(key);
-        if category == ConfigCategory::Global {
-            if let Value::Mapping(mapping) = value {
-                append_mapping_groups(&mut nested_groups, category, key, key, mapping);
-            } else {
-                global_fields.push(make_field(key, key, value));
+        match value {
+            Value::Mapping(mapping) => {
+                let title = match category {
+                    ConfigCategory::Global | ConfigCategory::External => key.to_string(),
+                    ConfigCategory::Dns | ConfigCategory::Tun | ConfigCategory::Ntp => {
+                        "基础设置".to_string()
+                    }
+                };
+                append_mapping_groups(
+                    nested.entry(category).or_default(),
+                    category,
+                    key,
+                    &title,
+                    mapping,
+                );
             }
-        } else {
-            let mapping = value
-                .as_mapping()
-                .ok_or_else(|| format!("{key} must be a mapping"))?;
-            append_mapping_groups(&mut nested_groups, category, key, "基础设置", mapping);
+            _ => match category {
+                ConfigCategory::Dns | ConfigCategory::Tun | ConfigCategory::Ntp => {
+                    return Err(format!("{key} must be a mapping"));
+                }
+                category => {
+                    root_fields
+                        .entry(category)
+                        .or_default()
+                        .push(make_field(key, key, value));
+                }
+            },
         }
     }
     let mut groups = Vec::new();
-    if !global_fields.is_empty() {
-        groups.push(ConfigGroup {
-            category: ConfigCategory::Global,
-            title: "基础设置".to_string(),
-            scope: PlatformScope::Any,
-            fields: global_fields,
-        });
+    for category in ConfigCategory::ALL {
+        if let Some(fields) = root_fields.remove(&category) {
+            if category == ConfigCategory::External {
+                // The options of one platform go into a group of their own ✓, so
+                // that the options that do nothing on this machine are not mixed
+                // with the ones that do ✓.
+                push_platform_groups(&mut groups, category, "基础设置", fields);
+            } else {
+                groups.push(ConfigGroup {
+                    category,
+                    title: "基础设置".to_string(),
+                    scope: PlatformScope::Any,
+                    fields,
+                });
+            }
+        }
+        if let Some(list) = nested.remove(&category) {
+            groups.extend(list);
+        }
     }
-    groups.extend(nested_groups);
     Ok(groups)
 }
 
@@ -768,13 +821,24 @@ fn append_mapping_groups(
     if fields.is_empty() {
         return;
     }
-    // The options of one platform go into their own group, so that the options the kernel does
-    // not read here are not mixed with the ones it reads.
+    push_platform_groups(groups, category, title, fields);
+}
+
+/// Adds the options of one section to the groups.
+///
+/// The options the kernel reads on some platforms only go into a group of their own ✓, so
+/// that the options that do nothing on this machine are not mixed with the ones that do ✓.
+fn push_platform_groups(
+    groups: &mut Vec<ConfigGroup>,
+    category: ConfigCategory,
+    title: &str,
+    fields: Vec<ConfigField>,
+) {
     let mut general = Vec::new();
-    let mut by_platform: BTreeMap<Platform, Vec<ConfigField>> = BTreeMap::new();
+    let mut by_platform: BTreeMap<&'static [Platform], Vec<ConfigField>> = BTreeMap::new();
     for field in fields {
-        match field.scope.only_platform() {
-            Some(platform) => by_platform.entry(platform).or_default().push(field),
+        match field.scope.platforms() {
+            Some(platforms) => by_platform.entry(platforms).or_default().push(field),
             None => general.push(field),
         }
     }
@@ -786,19 +850,28 @@ fn append_mapping_groups(
             fields: general,
         });
     }
-    for (platform, fields) in by_platform {
+    for (platforms, fields) in by_platform {
         let group_title = if title == "基础设置" {
-            format!("仅 {}", platform.label())
+            format!("仅 {}", platform_label(platforms))
         } else {
-            format!("{title} · 仅 {}", platform.label())
+            format!("{title} · 仅 {}", platform_label(platforms))
         };
         groups.push(ConfigGroup {
             category,
             title: group_title,
-            scope: PlatformScope::Only(platform),
+            scope: PlatformScope::Only(platforms),
             fields,
         });
     }
+}
+
+/// The names of the platforms an option belongs to.
+fn platform_label(platforms: &[Platform]) -> String {
+    platforms
+        .iter()
+        .map(|platform| platform.label())
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 fn make_field(path: &str, key: &str, value: &Value) -> ConfigField {
@@ -846,6 +919,8 @@ fn field_kind(path: &str, value: &Value) -> ConfigFieldKind {
         )
     };
     match path {
+        // The local socket and the named pipe are the program's own ✓.
+        "external-controller-unix" | "external-controller-pipe" => ConfigFieldKind::Readonly,
         "interface-name" => ConfigFieldKind::Interface,
         "tun.include-interface" | "tun.exclude-interface" => ConfigFieldKind::InterfaceList,
         "mode" => dropdown(&[
@@ -1027,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_four_configuration_categories() {
+    fn parses_the_configuration_categories() {
         let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
         for category in ConfigCategory::ALL {
             assert!(!settings.groups_for(category).is_empty(), "{category:?}");
@@ -1044,6 +1119,10 @@ mod tests {
             .fields
             .iter()
             .any(|field| field.path == "ntp.dialer-proxy")));
+        assert!(settings.groups.iter().any(|group| group
+            .fields
+            .iter()
+            .any(|field| field.path == "external-controller")));
     }
 
     #[test]
@@ -1141,7 +1220,7 @@ mod tests {
         let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
         for group in settings.groups_for(ConfigCategory::Global) {
             assert!(
-                group.scope == PlatformScope::Any || group.scope.only_platform().is_some(),
+                group.scope == PlatformScope::Any || group.scope.platforms().is_some(),
                 "the group {} has an odd scope",
                 group.title
             );
@@ -1185,15 +1264,28 @@ mod tests {
         let android = paths(ConfigCategory::Global, Some(Platform::Android));
         assert!(!android.contains(&"disable-keep-alive".to_string()));
 
-        // Windows is not a platform of the kernel's own options ✓: none of them is shown ✓.
-        let windows = paths(ConfigCategory::Global, None);
+        // Windows: the options of the other platforms are not shown ✓.
+        let windows = paths(ConfigCategory::Global, Some(Platform::Windows));
         assert!(!windows.contains(&"routing-mark".to_string()));
-        assert!(!windows.contains(&"external-controller-routing-mark".to_string()));
         assert!(windows.contains(&"mixed-port".to_string()));
-        let windows_tun = paths(ConfigCategory::Tun, None);
+        let windows_tun = paths(ConfigCategory::Tun, Some(Platform::Windows));
         assert!(!windows_tun.contains(&"tun.include-uid".to_string()));
         assert!(!windows_tun.contains(&"tun.recvmsgx".to_string()));
         assert!(windows_tun.contains(&"tun.enable".to_string()));
+
+        // The controller of the core: the pipe belongs to Windows ✓, the
+        // socket to the Unix platforms ✓, the routing mark to Linux ✓.
+        let windows_control = paths(ConfigCategory::External, Some(Platform::Windows));
+        assert!(windows_control.contains(&"external-controller".to_string()));
+        assert!(windows_control.contains(&"external-controller-pipe".to_string()));
+        assert!(!windows_control.contains(&"external-controller-unix".to_string()));
+        assert!(!windows_control.contains(&"external-controller-routing-mark".to_string()));
+        let macos_control = paths(ConfigCategory::External, Some(Platform::MacOS));
+        assert!(macos_control.contains(&"external-controller".to_string()));
+        assert!(macos_control.contains(&"external-controller-unix".to_string()));
+        assert!(!macos_control.contains(&"external-controller-pipe".to_string()));
+        let linux_control = paths(ConfigCategory::External, Some(Platform::Linux));
+        assert!(linux_control.contains(&"external-controller-routing-mark".to_string()));
 
         // No group is left without options ✓.
         for category in ConfigCategory::ALL {
@@ -1202,6 +1294,7 @@ mod tests {
                 Some(Platform::Linux),
                 Some(Platform::MacOS),
                 Some(Platform::Android),
+                Some(Platform::Windows),
             ] {
                 assert!(
                     settings
@@ -1212,6 +1305,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The options of the controller of the core have a category of their own ✓.
+    #[test]
+    fn the_options_of_the_controller_have_a_category_of_their_own() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let paths = |category: ConfigCategory| -> Vec<String> {
+            settings
+                .groups_for(category)
+                .into_iter()
+                .flat_map(|group| group.fields.into_iter().map(|field| field.path))
+                .collect()
+        };
+        let external = paths(ConfigCategory::External);
+        for path in [
+            "external-controller",
+            "external-controller-cors.allow-origins",
+            "external-controller-cors.allow-private-network",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-controller-tls",
+            "external-controller-routing-mark",
+            "external-doh-server",
+            "secret",
+            "external-ui",
+            "external-ui-name",
+            "external-ui-url",
+        ] {
+            assert!(
+                external.contains(&path.to_string()),
+                "the option {path} is not there"
+            );
+        }
+        // The options of the other categories are not here ✓.
+        let global = paths(ConfigCategory::Global);
+        assert!(!global.contains(&"secret".to_string()));
+        assert!(!global.contains(&"external-controller-cors.allow-origins".to_string()));
+    }
+
+    /// The local socket and the named pipe are in groups of their own ✓, and
+    /// they cannot be changed ✓: the program writes them ✓.
+    #[test]
+    fn the_local_socket_is_in_a_group_of_its_own_and_cannot_be_changed() {
+        let settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let groups = settings.groups_for(ConfigCategory::External);
+        let titles = groups
+            .iter()
+            .map(|group| group.title.clone())
+            .collect::<Vec<_>>();
+        assert!(titles.contains(&"仅 Linux".to_string()));
+        assert!(titles.contains(&"仅 Linux、macOS、Android".to_string()));
+        assert!(titles.contains(&"仅 Windows".to_string()));
+        for path in ["external-controller-unix", "external-controller-pipe"] {
+            let field = groups
+                .iter()
+                .flat_map(|group| &group.fields)
+                .find(|field| field.path == path)
+                .unwrap_or_else(|| panic!("the option {path} is not there"));
+            assert_eq!(field.kind, ConfigFieldKind::Readonly, "{path}");
+            assert!(
+                MihomoSettings::program_owned_value(path).is_some(),
+                "the program knows where {path} is"
+            );
+        }
+    }
+
+    /// The address of the controller is the user's ✓, so it goes into the
+    /// runtime configuration ✓ and the kernel opens the port ✓.
+    #[test]
+    fn the_address_of_the_controller_goes_into_the_runtime_configuration() {
+        let default = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        // The default is empty ✓, so the kernel opens no port ✓.
+        assert!(default.runtime_value().get("external-controller").is_none());
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        settings.set("external-controller", Value::from("0.0.0.0:9090"));
+        assert_eq!(
+            value_at(&settings.runtime_value(), "external-controller"),
+            Some(&Value::from("0.0.0.0:9090"))
+        );
+    }
+
+    /// The socket of the program is not taken back from the runtime
+    /// configuration ✓; the address of the controller is ✓.
+    #[test]
+    fn the_socket_of_the_program_is_not_taken_back_from_the_runtime_configuration() {
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let runtime: Value = serde_yaml::from_str(
+            "external-controller: 127.0.0.1:9090\nexternal-controller-unix: /tmp/mihomo.sock\n",
+        )
+        .unwrap();
+        let mut user = runtime.as_mapping().cloned().unwrap();
+        for key in GENERATED {
+            user.remove(key);
+        }
+        settings.values = deep_merge(&settings.values, &Value::Mapping(user));
+        let mapping = settings.values.as_mapping().unwrap();
+        // The address of the controller is the user's ✓, so it is taken ✓.
+        assert_eq!(
+            mapping.get("external-controller"),
+            Some(&Value::from("127.0.0.1:9090"))
+        );
+        // The socket is the program's own ✓, so it is not taken ✓.
+        assert_eq!(
+            mapping.get("external-controller-unix"),
+            Some(&Value::from(""))
+        );
     }
 
     /// An option that is not shown is still written ✓: hiding is for the page only ✓.
@@ -1509,6 +1708,13 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A section that holds options of its own has to be a mapping ✓.
+    #[test]
+    fn a_section_that_is_not_a_mapping_is_refused() {
+        let error = MihomoSettings::from_yaml("dns: 1\n").unwrap_err();
+        assert!(error.contains("must be a mapping"), "{error}");
     }
 
     #[test]

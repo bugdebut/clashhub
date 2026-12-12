@@ -3,21 +3,32 @@
 //! The core pushes a snapshot of its active connections over the WebSocket
 //! interface `/connections`, every second. The page shows them in a table, the
 //! newest first.
+//!
+//! The page has two tabs. The first shows the connections that are open, the
+//! second one the connections that are gone: the core only reports the open
+//! ones, so a connection that is not in the snapshot any more is closed.
 
 use std::cmp::Ordering;
 
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::{ScrollbarMode, StyledExt as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::*;
 
-use crate::app::App;
+use crate::app::{App, ACTIVE_CONNECTIONS_TAB, CLOSED_CONNECTIONS_TAB};
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::{ConnectionsReader, ConnectionsState};
-use crate::pages::components::data_table::{ShellDelegate, TableColumn, TableControls, TableShell};
+use crate::pages::components::data_table::{
+    cell, ShellDelegate, TableColumn, TableControls, TableShell,
+};
 use crate::pages::settings::app_entity;
+
+/// The tabs of the page: the connections that are open and the ones that
+/// are gone.
+const TABS: [&str; 2] = ["活动连接", "已关闭连接"];
 
 /// The columns of the table of the connections: the key, the name and the
 /// width the column starts at.
@@ -33,29 +44,58 @@ const COLUMNS: [(&str, &str, f32); 8] = [
 ];
 
 /// Page ID: page.connections
-pub fn render(window: &mut Window, cx: &mut Context<App>) -> Div {
+pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     // The state of the core is taken out of the global, so the context can be
     // used again while the table is drawn.
     let state = cx.default_global::<ConnectionsReader>().state.clone();
+    let tab = app.connections.tab;
 
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(page_header(&state, cx))
-        .child(table(window, &state, cx))
+        .child(page_header(&state, tab, cx))
+        .child(tab_bar(app, cx))
+        .child(table(window, &state, tab, cx))
+}
+
+/// The tabs that switch between the connections that are open and the ones
+/// that are gone.
+fn tab_bar(app: &App, cx: &mut Context<App>) -> Div {
+    div()
+        .px_4()
+        .pt_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            TabBar::new("connections-tabs")
+                .underline()
+                .selected_index(app.connections.tab)
+                .children(TABS.iter().map(|label| Tab::new().label(*label)))
+                .on_click(move |index, window, cx| {
+                    let tab = *index;
+                    if let Some(app) = app_entity(window, cx) {
+                        app.update(cx, |app, cx| app.select_connections_tab(tab, cx));
+                    }
+                }),
+        )
 }
 
 /// The head of the page: what the page is and how the core is doing.
-fn page_header(state: &ConnectionsState, cx: &mut Context<App>) -> Div {
+fn page_header(state: &ConnectionsState, tab: usize, cx: &mut Context<App>) -> Div {
     let status = match (&state.error, state.running) {
         (Some(reason), _) => format!("已断开：{reason}"),
         (None, true) => "通过内核的 WebSocket 接口读取".to_string(),
         (None, false) => "还没有连上内核".to_string(),
     };
+    // The number of the rows is the number of the tab that is shown.
+    let name = match tab {
+        CLOSED_CONNECTIONS_TAB => "已关闭连接",
+        _ => "活动连接",
+    };
+    let count = rows_of(state, tab).len();
     let totals = format!(
-        "共 {} 条连接 · 上行 {} · 下行 {} · 内核内存 {}",
-        state.connections.len(),
+        "{name} {count} 条 · 上行 {} · 下行 {} · 内核内存 {}",
         format_bytes(state.upload_total),
         format_bytes(state.download_total),
         format_bytes(state.memory),
@@ -72,7 +112,7 @@ fn page_header(state: &ConnectionsState, cx: &mut Context<App>) -> Div {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("内核当前的活动连接；默认按建立时间倒序，最新的在最上面。"),
+                .child("内核当前的活动连接和已经关闭的连接；默认按建立时间倒序，最新的在最上面。"),
         )
         .child(
             div()
@@ -100,7 +140,7 @@ fn page_header(state: &ConnectionsState, cx: &mut Context<App>) -> Div {
 ///
 /// The table only draws the rows that are on the screen, so a core with
 /// hundreds of connections costs the same as one with ten.
-fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -> Div {
+fn table(window: &mut Window, state: &ConnectionsState, tab: usize, cx: &mut Context<App>) -> Div {
     // The table keeps its own state — the scroll position, the order of the
     // columns and the widths of them — so it is kept in the window and not
     // made anew every frame.
@@ -115,12 +155,23 @@ fn table(window: &mut Window, state: &ConnectionsState, cx: &mut Context<App>) -
         TableControls::new(window, cx, table_state.clone(), "connections", &[])
     });
 
+    // The rows are the ones of the tab that is shown: the connections
+    // that are open, or the ones that are gone.
+    let rows = rows_of(state, tab);
+
     // The rows come from the core, so the delegate is given the newest ones.
     // The table is not refreshed: the columns do not change, and refreshing
     // them would throw the widths the user dragged out away.
     table_state.update(cx, |table, cx| {
+        let delegate = table.delegate_mut();
         // The table is only redrawn when something in it changed.
-        if table.delegate_mut().set_connections(&state.connections) {
+        let mut changed = delegate.set_connections(rows);
+        // Only a connection that is open can be closed, so the menu is not
+        // offered for a connection that is gone.
+        if delegate.set_closable(tab != CLOSED_CONNECTIONS_TAB) {
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
     });
@@ -168,6 +219,11 @@ pub struct ConnectionsDelegate {
     visible: Vec<usize>,
     /// The columns, their order and widths, the sort and the filter.
     shell: TableShell,
+    /// Whether the connection of a row can be closed.
+    ///
+    /// Only a connection that is open can be closed, so the menu is not
+    /// offered for a connection that is gone.
+    closable: bool,
 }
 
 impl ConnectionsDelegate {
@@ -180,6 +236,7 @@ impl ConnectionsDelegate {
             rows: Vec::new(),
             visible: Vec::new(),
             shell,
+            closable: true,
         }
     }
 
@@ -195,6 +252,18 @@ impl ConnectionsDelegate {
         }
         self.rows = connections.to_vec();
         self.rebuild_rows();
+        true
+    }
+
+    /// Says whether the connection of a row can be closed.
+    ///
+    /// Returns whether anything changed, so the table is only redrawn when it
+    /// has to be.
+    pub fn set_closable(&mut self, closable: bool) -> bool {
+        if self.closable == closable {
+            return false;
+        }
+        self.closable = closable;
         true
     }
 
@@ -231,6 +300,18 @@ impl ConnectionsDelegate {
             || self.shell.matches(&connection.kind)
             || self.shell.matches(&chain_text(connection))
             || self.shell.matches(&rule_text(connection))
+    }
+}
+
+/// The rows of the tab that is shown: the connections that are open, or
+/// the ones that are gone.
+///
+/// A tab that is not there is the first one.
+fn rows_of(state: &ConnectionsState, tab: usize) -> &[Connection] {
+    match tab {
+        ACTIVE_CONNECTIONS_TAB => &state.connections[..],
+        CLOSED_CONNECTIONS_TAB => &state.closed[..],
+        _ => &state.connections[..],
     }
 }
 
@@ -352,30 +433,40 @@ impl TableDelegate for ConnectionsDelegate {
         };
         let key = self.shell.key_at(col_ix);
         let id = self.rows[row].id.clone();
-        div()
-            .id(SharedString::from(format!(
-                "connection-cell-menu-{row_ix}-{col_ix}"
-            )))
-            .child(
-                // The text is drawn so it can be selected and copied ✓.
-                crate::pages::components::data_table::cell_text(
-                    format!("connection-cell-{row_ix}-{col_ix}"),
-                    self.cell_text(row, key),
-                    None,
-                ),
-            )
-            // The connection of the row can be closed from here ✓.
-            .context_menu(move |menu, _, _| {
-                menu.item(PopupMenuItem::new("断开连接").on_click({
-                    let id = id.clone();
-                    move |_, window, cx| {
-                        if let Some(app) = app_entity(window, cx) {
-                            app.update(cx, |app, _| app.close_connection(id.clone()));
+        let closable = self.closable;
+        // The text is drawn so it can be selected and copied ✓.
+        let text = crate::pages::components::data_table::cell_text(
+            format!("connection-cell-text-{row_ix}-{col_ix}"),
+            self.cell_text(row, key),
+            None,
+        );
+        let cell_id = SharedString::from(format!("connection-cell-{row_ix}-{col_ix}"));
+        if !closable {
+            // A connection that is gone cannot be closed any more ✓, so there
+            // is no menu on it ✓.
+            return cell(cell_id, text);
+        }
+        // The cell stands in the middle of the row ✓.
+        cell(
+            cell_id,
+            div()
+                .id(SharedString::from(format!(
+                    "connection-cell-menu-{row_ix}-{col_ix}"
+                )))
+                .child(text)
+                // The connection of the row can be closed from here ✓.
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("断开连接").on_click({
+                        let id = id.clone();
+                        move |_, window, cx| {
+                            if let Some(app) = app_entity(window, cx) {
+                                app.update(cx, |app, _| app.close_connection(id.clone()));
+                            }
                         }
-                    }
-                }))
-            })
-            .into_any_element()
+                    }))
+                })
+                .into_any_element(),
+        )
     }
 
     /// The text a screen reader reads for the cell.
@@ -563,6 +654,17 @@ mod tests {
         assert_eq!(super::format_bytes(2048), "2.0 KB");
         assert_eq!(super::format_bytes(5 * 1024 * 1024), "5.0 MB");
     }
+    /// A connection that is gone cannot be closed any more, so the table is
+    /// told that the menu is not offered for it.
+    #[test]
+    fn the_table_is_told_whether_a_row_can_be_closed() {
+        let mut delegate = ConnectionsDelegate::new();
+        assert!(delegate.closable, "the rows are open to begin with");
+        assert!(!delegate.set_closable(true), "nothing changed");
+        assert!(delegate.set_closable(false), "the menu is gone");
+        assert!(!delegate.closable);
+    }
+
     #[test]
     fn the_table_is_told_to_redraw_only_when_the_connections_changed() {
         let mut delegate = ConnectionsDelegate::new();

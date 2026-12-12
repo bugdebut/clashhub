@@ -9,7 +9,8 @@
 //! stays ✓).
 //!
 //! The program talks to the service over a unix socket ✓: it says "start" ✓,
-//! "stop" ✓ or "restart" ✓, and the service does it ✓.
+//! "stop" ✓, "restart" ✓ or "quit" ✓, and the service does it ✓.
+//! "quit" ✓ means the core is stopped ✓ and the service goes away ✓ too ✓.
 //!
 //! See <https://wiki.metacubex.one/api/> for the core's own interfaces.
 
@@ -220,8 +221,9 @@ pub fn free_tun_device() -> String {
 
 /// Asks the service to do something ✓.
 ///
-/// The service only knows a few commands ✓: `start` ✓, `stop` ✓, `restart` ✓
-/// and `proxy <json>` ✓ (the system proxy, macOS ✓). It answers with 好 ✓ (it
+/// The service only knows a few commands ✓: `start` ✓, `stop` ✓, `restart` ✓,
+/// `quit` ✓ (the core is stopped ✓ and the service goes away ✓) and
+/// `proxy <json>` ✓ (the system proxy, macOS ✓). It answers with 好 ✓ (it
 /// worked ✓) or 错 ✓ (it did not ✓) ✓.
 pub fn send(data_dir: &Path, command: &str) -> Result<(), String> {
     #[cfg(unix)]
@@ -702,11 +704,12 @@ mod tests {
         let (done, finished) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::spawn(move || {
             let _ = done.send(super::service::serve(&name, |command| {
-                if command == "start" {
+                let answer = if command == "start" {
                     "好".to_string()
                 } else {
                     "错".to_string()
-                }
+                };
+                (answer, super::service::Afterwards::Stay)
             }));
         });
         // The helper needs a moment to create the pipe.
@@ -735,6 +738,45 @@ mod tests {
             finished.try_recv().is_err(),
             "the service stopped after a client"
         );
+    }
+
+    /// A helper that is told to quit goes away ✓: the pipe is not listened on
+    /// any more ✓.
+    #[cfg(windows)]
+    #[test]
+    fn the_service_goes_away_when_it_is_told_to_quit() {
+        let pipe = format!(
+            r"\\.\pipe\clashhub-core-service-quit-test-{}",
+            std::process::id()
+        );
+        let name = pipe.clone();
+        let (done, finished) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let _ = done.send(super::service::serve(&name, |command| {
+                let afterwards = if command == "quit" {
+                    super::service::Afterwards::Stop
+                } else {
+                    super::service::Afterwards::Stay
+                };
+                ("好".to_string(), afterwards)
+            }));
+        });
+        // The helper needs a moment to create the pipe.
+        for _ in 0..100 {
+            if super::is_running_at(&pipe) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(super::send_over(&pipe, "quit"), Ok(()));
+        // The answer is written before the service goes away ✓.
+        for _ in 0..100 {
+            if finished.try_recv().is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the service did not go away after the quit");
     }
 
     #[test]

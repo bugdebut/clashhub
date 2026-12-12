@@ -33,14 +33,15 @@ For a UI task, consult `docs/ui-map.md` and GPUI Kit Design Guides.
 
 ## 4. 测试
 
-Suggested gate sequence:
+Suggested gate sequence — the script of the platform runs all four checks and prints the exit code of each one:
 
 ```bash
-cargo fmt --check
-cargo check
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+scripts/check.sh          # macOS and Linux
+pwsh -NoProfile -File scripts\check.ps1          # Windows
 ```
+
+The four checks are `cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓
+and `cargo clippy --all-targets --all-features -- -D warnings` ✓.
 
 Record:
 - Exact command

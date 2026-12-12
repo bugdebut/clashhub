@@ -6,8 +6,14 @@
 //!
 //! The address of the report is the one of the machine, so the report follows
 //! the place the machine is in.
+//!
+//! The report belongs to the program and not to a window: the panel of the
+//! menu bar icon shows it as well, and that panel is a window of its own.
+//! So the program reads it, and reads it again when the node the machine goes
+//! out by changes — even while the main window is closed.
 
-use std::time::Duration;
+use std::sync::mpsc::{channel, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// The SVG of the report.
 pub const REPORT_URL: &str = "https://cleanip.io/c/RPor.svg";
@@ -74,9 +80,247 @@ pub struct CleanIpState {
     pub loading: bool,
     /// Why the report could not be read.
     pub error: Option<String>,
+    /// When the report was read.
+    pub fetched_at: Option<Instant>,
+}
+
+impl CleanIpState {
+    /// How old the report is.
+    ///
+    /// `None` means the report was not read yet.
+    pub fn age(&self) -> Option<Duration> {
+        self.fetched_at.map(|at| at.elapsed())
+    }
 }
 
 impl gpui_kit::Global for CleanIpState {}
+
+/// The reader of the report, shared by the whole program.
+///
+/// The report belongs to the program and not to a window: the main window can
+/// be closed and opened again, and every window has an application state of
+/// its own. The reader is here for the same reason: it keeps reading the
+/// report and watching the exit of the core, however many windows the
+/// program has had.
+#[derive(Default)]
+pub struct CleanIpReader {
+    /// The task that reads the report.
+    ///
+    /// Replacing it cancels the task before it.
+    pub task: Option<gpui_kit::Task<()>>,
+    /// The task that watches the exit of the core.
+    ///
+    /// Replacing it cancels the task before it.
+    pub watch: Option<gpui_kit::Task<()>>,
+    /// The exit the core had the last time it was looked at.
+    exit: Option<String>,
+}
+
+impl gpui_kit::Global for CleanIpReader {}
+
+impl CleanIpReader {
+    /// Remembers the exit the core has now, and says whether it has changed.
+    ///
+    /// The exit is what the machine goes out by, so a change of it means the
+    /// address of the machine may have changed, and the report has to be read
+    /// again.
+    pub fn remember_exit(&mut self, exit: Option<String>) -> bool {
+        if self.exit == exit {
+            return false;
+        }
+        self.exit = exit;
+        true
+    }
+}
+
+/// How often the exit of the core is looked at.
+///
+/// The core may change the node it goes out by on its own — a group of the
+/// kind 自动选择 picks by itself — so the exit is looked at every now and
+/// then, and the report is read again when it has changed.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How old the report may be before it is read again.
+///
+/// The exit did not change, but the address of the node may have changed, and
+/// the site may have a new score for it — so the report is read again now and
+/// then, whether the exit changed or not.
+pub const MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+/// Reads the report of the address the machine goes out by.
+///
+/// The read belongs to the program and not to a window: the panel of the menu
+/// bar icon and the floating window show the report, and they are there while
+/// the main window is closed.
+///
+/// The site is asked on a thread of its own, so the program stays responsive.
+/// A report that is being read is not read again.
+pub fn refresh(cx: &mut gpui_kit::App) {
+    {
+        let state = cx.default_global::<CleanIpState>();
+        if state.loading {
+            // The report is being read already.
+            return;
+        }
+        state.loading = true;
+        state.error = None;
+    }
+    crate::features::logging::info("cleanip", "读取出口地址报告");
+    let (tx, rx) = channel::<Result<Report, String>>();
+    std::thread::spawn(move || {
+        let result = fetch();
+        // The icon of the site is fetched as well, so the link to the site
+        // can show it.
+        let _ = download_favicon();
+        let _ = tx.send(result);
+    });
+    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| loop {
+        match rx.try_recv() {
+            Ok(result) => {
+                cx.update(|cx: &mut gpui_kit::App| {
+                    let state = cx.default_global::<CleanIpState>();
+                    state.loading = false;
+                    match result {
+                        Ok(report) => {
+                            // The flag of the place is a picture inside the
+                            // report, so it is kept on its own.
+                            state.flag =
+                                report.flag.as_deref().and_then(|flag| save_flag(flag).ok());
+                            state.report = Some(report);
+                            state.error = None;
+                            state.fetched_at = Some(Instant::now());
+                        }
+                        Err(error) => {
+                            crate::features::logging::warn(
+                                "cleanip",
+                                &format!("读取出口地址报告失败：{error}"),
+                            );
+                            state.error = Some(error);
+                        }
+                    }
+                    // Every window shows the report: the status bar of the
+                    // main window, the panel of the menu bar icon and the
+                    // floating window.
+                    cx.refresh_windows();
+                });
+                break;
+            }
+            Err(TryRecvError::Empty) => {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+            Err(TryRecvError::Disconnected) => break,
+        }
+    });
+    // Dropping the task stops it, so it is kept.
+    cx.default_global::<CleanIpReader>().task = Some(task);
+}
+
+/// Starts watching the exit of the core, and reading the report again when it
+/// changes.
+///
+/// The watcher belongs to the program and not to a window: the report is
+/// about the address the machine goes out by, and that address follows the
+/// node the core goes out by — even while the main window is closed.
+pub fn start_watch(cx: &mut gpui_kit::App) {
+    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+        let cx = cx.clone();
+        // The exit the core has right now is remembered at once, so the first
+        // look is not taken for a change of the exit.
+        let exit = read_exit(&cx).await;
+        cx.update(|cx: &mut gpui_kit::App| {
+            cx.default_global::<CleanIpReader>().remember_exit(exit);
+        });
+        loop {
+            cx.background_executor().timer(WATCH_INTERVAL).await;
+            // The core is asked on a thread of its own: the request blocks.
+            let exit = read_exit(&cx).await;
+            let (changed, age) = cx.update(|cx: &mut gpui_kit::App| {
+                let reader = cx.default_global::<CleanIpReader>();
+                let changed = reader.remember_exit(exit);
+                let age = cx.default_global::<CleanIpState>().age();
+                (changed, age)
+            });
+            if changed {
+                crate::features::logging::info("cleanip", "内核的出口变了，重读出口地址报告");
+            } else if age.is_none_or(|age| age >= MAX_AGE) {
+                crate::features::logging::info("cleanip", "报告太旧了，重读出口地址报告");
+            }
+            if needs_a_new_report(changed, age) {
+                cx.update(|cx: &mut gpui_kit::App| refresh(cx));
+            }
+        }
+    });
+    cx.default_global::<CleanIpReader>().watch = Some(task);
+}
+
+/// Whether the report has to be read again.
+///
+/// The exit changed, so the address the machine goes out by may have changed.
+/// The report is old, so the site may have a new score for the address.
+pub fn needs_a_new_report(exit_changed: bool, age: Option<Duration>) -> bool {
+    exit_changed || age.is_none_or(|age| age >= MAX_AGE)
+}
+
+/// Reads the exit of the core, on a thread of its own.
+///
+/// The request to the core blocks, so it does not belong on the thread that
+/// draws the windows.
+async fn read_exit(cx: &gpui_kit::AsyncApp) -> Option<String> {
+    let (tx, rx) = channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
+            let _ = tx.send(None);
+            return;
+        };
+        let _ = tx.send(exit_of_the_core(&config_path));
+    });
+    loop {
+        match rx.try_recv() {
+            Ok(exit) => return exit,
+            Err(TryRecvError::Empty) => {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            Err(TryRecvError::Disconnected) => return None,
+        }
+    }
+}
+
+/// The exit of the core: the members every group points at.
+///
+/// The core says which member every group points at (`GET /proxies`), so the
+/// exit is written down as those members. Which group the traffic goes out by
+/// is not known here, so every group is taken — a change of any of them means
+/// the exit may have changed.
+///
+/// `None` means the core cannot be asked: the machine then goes out by
+/// itself.
+fn exit_of_the_core(config_path: &std::path::Path) -> Option<String> {
+    let Ok(controller) = crate::features::mihomo_controller::read_controller(config_path) else {
+        return None;
+    };
+    let Ok(selections) = crate::features::mihomo_controller::fetch_selections(&controller) else {
+        return None;
+    };
+    Some(exit_of(&selections))
+}
+
+/// The members every group points at, as one line.
+///
+/// The order does not matter, so the members are put in order of their names:
+/// the same members are then the same line, and a change of one of them is a
+/// change of the line.
+fn exit_of(selections: &crate::features::mihomo_controller::Selections) -> String {
+    let mut lines: Vec<String> = selections
+        .iter()
+        .map(|(group, member)| format!("{group}={member}"))
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
 
 /// Reads the report from the SVG of a report.
 ///
@@ -483,5 +727,80 @@ mod tests {
         assert!(is_address("2001:db8::1"));
         assert!(!is_address("中国香港"));
         assert!(!is_address("AS48266"));
+    }
+
+    /// The same members are the same line whatever order they come in, so a
+    /// change of one of them is seen as a change of the exit.
+    #[test]
+    fn the_exit_is_the_same_line_for_the_same_members() {
+        let mut selections = crate::features::mihomo_controller::Selections::new();
+        selections.insert("默认节点".to_string(), "日本 02".to_string());
+        selections.insert("自动选择".to_string(), "香港 01".to_string());
+        let line = exit_of(&selections);
+
+        let mut other = crate::features::mihomo_controller::Selections::new();
+        other.insert("自动选择".to_string(), "香港 01".to_string());
+        other.insert("默认节点".to_string(), "日本 02".to_string());
+        assert_eq!(exit_of(&other), line);
+
+        // One member is another one: the exit has changed.
+        other.insert("默认节点".to_string(), "日本 03".to_string());
+        assert_ne!(exit_of(&other), line);
+    }
+
+    /// The exit changed, so the report has to be read again; the report is
+    /// old, so it has to be read again as well.
+    #[test]
+    fn a_new_report_is_needed_when_the_exit_changes_or_the_report_is_old() {
+        assert!(needs_a_new_report(true, Some(Duration::from_secs(1))));
+        assert!(needs_a_new_report(false, None));
+        assert!(needs_a_new_report(false, Some(MAX_AGE)));
+        assert!(!needs_a_new_report(false, Some(Duration::from_secs(1))));
+    }
+
+    /// The exit is read from the core: the members every group points at.
+    #[test]
+    fn the_exit_is_read_from_the_core() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let body = r#"{"proxies":{"自动选择":{"now":"香港 01"},"默认节点":{"now":"日本 02"}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        // A core that answers with the members of its groups.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("clashhub-cleanip-exit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("runtime.yaml");
+        std::fs::write(&path, format!("external-controller: 127.0.0.1:{port}\n")).unwrap();
+
+        let exit = exit_of_the_core(&path).expect("the exit of the core");
+        assert_eq!(exit, "自动选择=香港 01\n默认节点=日本 02");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The exit is remembered, so the same exit is not a change.
+    #[test]
+    fn the_exit_is_remembered() {
+        let mut reader = CleanIpReader::default();
+        assert!(reader.remember_exit(Some("默认节点=日本 02".to_string())));
+        assert!(!reader.remember_exit(Some("默认节点=日本 02".to_string())));
+        assert!(reader.remember_exit(Some("默认节点=日本 03".to_string())));
+        // The core is not there any more: the machine goes out by itself.
+        assert!(reader.remember_exit(None));
+        assert!(!reader.remember_exit(None));
     }
 }

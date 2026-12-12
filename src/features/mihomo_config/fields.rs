@@ -13,6 +13,7 @@ pub enum Platform {
     Linux,
     MacOS,
     Android,
+    Windows,
 }
 
 impl Platform {
@@ -22,12 +23,13 @@ impl Platform {
             Self::Linux => "Linux",
             Self::MacOS => "macOS",
             Self::Android => "Android",
+            Self::Windows => "Windows",
         }
     }
 
-    /// The platform the program runs on, when the kernel has options of its own for it.
+    /// The platform the program runs on.
     ///
-    /// `None` is a platform none of the options belongs to, e.g. Windows.
+    /// `None` is a platform the kernel has no options of its own for.
     pub const fn current() -> Option<Self> {
         if cfg!(target_os = "linux") {
             Some(Self::Linux)
@@ -35,40 +37,53 @@ impl Platform {
             Some(Self::MacOS)
         } else if cfg!(target_os = "android") {
             Some(Self::Android)
+        } else if cfg!(target_os = "windows") {
+            Some(Self::Windows)
         } else {
             None
         }
     }
 }
 
+/// The only platform that reads the option.
+pub const LINUX: &[Platform] = &[Platform::Linux];
+/// The only platform that reads the option.
+pub const MACOS: &[Platform] = &[Platform::MacOS];
+/// The only platform that reads the option.
+pub const ANDROID: &[Platform] = &[Platform::Android];
+/// The only platform that reads the option.
+pub const WINDOWS: &[Platform] = &[Platform::Windows];
+/// The platforms that are Unix: the socket of the controller works on them.
+pub const UNIX: &[Platform] = &[Platform::Linux, Platform::MacOS, Platform::Android];
+
 /// Where an option works.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlatformScope {
     /// Every platform reads the option.
     Any,
-    /// Only this platform reads the option.
-    Only(Platform),
+    /// Only these platforms read the option.
+    Only(&'static [Platform]),
     /// This platform ignores the option, the kernel forces another value there.
     Except(Platform),
 }
 
 impl PlatformScope {
-    /// The platform the option belongs to, when it belongs to exactly one.
-    pub const fn only_platform(self) -> Option<Platform> {
+    /// The platforms the option belongs to, when it belongs to some.
+    pub const fn platforms(self) -> Option<&'static [Platform]> {
         match self {
-            Self::Only(platform) => Some(platform),
+            Self::Only(platforms) => Some(platforms),
             _ => None,
         }
     }
 
     /// Whether the kernel reads the option on `platform`.
     ///
-    /// `None` is a platform none of the options belongs to, e.g. Windows: an option of one
-    /// platform is not read there, and an option that is ignored somewhere else still is.
+    /// `None` is a platform the kernel has no options of its own for: an option of some
+    /// platforms is not read there, and an option that is ignored somewhere else still is.
     pub fn applies_on(self, platform: Option<Platform>) -> bool {
         match self {
             Self::Any => true,
-            Self::Only(only) => platform == Some(only),
+            Self::Only(platforms) => platform.is_some_and(|platform| platforms.contains(&platform)),
             Self::Except(except) => platform != Some(except),
         }
     }
@@ -162,6 +177,11 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
             description: "always 强制匹配所有进程，strict 由内核判断，off 不匹配进程（路由器上推荐）",
             scope: PlatformScope::Any,
         },
+        "external-controller" => FieldMeta {
+            title: "外部控制器地址",
+            description: "内核的 RESTful 接口听的网络地址；留空不开这个端口，程序自己走本地套接字",
+            scope: PlatformScope::Any,
+        },
         "external-controller-cors.allow-origins" => FieldMeta {
             title: "允许的来源",
             description: "API 的 CORS 白名单，`*` 是所有来源",
@@ -180,7 +200,7 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "external-controller-routing-mark" => FieldMeta {
             title: "控制器的路由标记",
             description: "给 API 的监听 socket 设流量标记",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "external-doh-server" => FieldMeta {
             title: "API 上的 DoH",
@@ -235,7 +255,7 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "routing-mark" => FieldMeta {
             title: "出站路由标记",
             description: "给 Linux 下的出站连接打流量标记",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tls.certificate" => FieldMeta {
             title: "证书",
@@ -469,7 +489,7 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.auto-redirect" => FieldMeta {
             title: "自动重定向",
             description: "用 iptables 或 nftables 重定向 TCP 连接，需要 auto-route 已开启",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.auto-detect-interface" => FieldMeta {
             title: "自动检测出口网卡",
@@ -504,22 +524,22 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.gso" => FieldMeta {
             title: "GSO 分段卸载",
             description: "启用通用分段卸载",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.gso-max-size" => FieldMeta {
             title: "GSO 数据块上限",
             description: "分段卸载的数据块最大长度，单位是字节",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.recvmsgx" => FieldMeta {
             title: "Darwin 读包方式",
             description: "Darwin 上用 recvmsg 读数据，绕开 UDP 的 GRO",
-            scope: PlatformScope::Only(Platform::MacOS),
+            scope: PlatformScope::Only(MACOS),
         },
         "tun.sendmsgx" => FieldMeta {
             title: "Darwin 发包方式",
             description: "Darwin 上用 sendmsg 发数据；内核默认关着，打开可能在多线程下载时卡住内核",
-            scope: PlatformScope::Only(Platform::MacOS),
+            scope: PlatformScope::Only(MACOS),
         },
         "tun.inet6-address" => FieldMeta {
             title: "IPv6 地址",
@@ -534,12 +554,12 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.iproute2-table-index" => FieldMeta {
             title: "iproute2 路由表索引",
             description: "auto-route 生成的 iproute2 路由表索引",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.iproute2-rule-index" => FieldMeta {
             title: "iproute2 规则索引",
             description: "auto-route 生成的 iproute2 规则起始索引",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.endpoint-independent-nat" => FieldMeta {
             title: "独立端点 NAT",
@@ -554,12 +574,12 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.route-address-set" => FieldMeta {
             title: "路由规则集",
             description: "把这些规则集里的网段加进防火墙，不匹配的流量绕过路由；需要 nftables、auto-route 和 auto-redirect",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.route-exclude-address-set" => FieldMeta {
             title: "排除路由规则集",
             description: "把这些规则集里的网段从路由里排除；需要 nftables、auto-route 和 auto-redirect",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.route-address" => FieldMeta {
             title: "路由网段",
@@ -584,47 +604,47 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.include-uid" => FieldMeta {
             title: "包含的用户",
             description: "这些用户的流量走 TUN；UID 规则只在 Linux 下被支持，并且需要 auto-route",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.include-uid-range" => FieldMeta {
             title: "包含的用户范围",
             description: "这些范围的用户的流量走 TUN；只在 Linux 下被支持",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.exclude-uid" => FieldMeta {
             title: "排除的用户",
             description: "这些用户的流量不走 TUN；只在 Linux 下被支持",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.exclude-uid-range" => FieldMeta {
             title: "排除的用户范围",
             description: "只在 Linux 下被支持",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.include-mac-address" => FieldMeta {
             title: "包含的 MAC 地址",
             description: "按来源 MAC 限制被路由的局域网设备；只在 Linux 下被支持，并且需要 auto-route 和 auto-redirect",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.exclude-mac-address" => FieldMeta {
             title: "排除的 MAC 地址",
             description: "按来源 MAC 排除局域网设备的流量；只在 Linux 下被支持，并且需要 auto-route 和 auto-redirect",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.include-android-user" => FieldMeta {
             title: "包含的 Android 用户",
             description: "Android 的用户和应用规则只在 Android 下被支持，并且需要 auto-route",
-            scope: PlatformScope::Only(Platform::Android),
+            scope: PlatformScope::Only(ANDROID),
         },
         "tun.include-package" => FieldMeta {
             title: "包含的应用包名",
             description: "这些应用的流量走 TUN；只在 Android 下被支持",
-            scope: PlatformScope::Only(Platform::Android),
+            scope: PlatformScope::Only(ANDROID),
         },
         "tun.exclude-package" => FieldMeta {
             title: "排除的应用包名",
             description: "这些应用的流量不走 TUN；只在 Android 下被支持",
-            scope: PlatformScope::Only(Platform::Android),
+            scope: PlatformScope::Only(ANDROID),
         },
 
         // ---------------------------------------------------------- 嗅探配置
@@ -730,7 +750,7 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tproxy-port" => FieldMeta {
             title: "TPROXY 端口",
             description: "Linux 的 TPROXY 用的端口；0 是不开",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "ss-config" => FieldMeta {
             title: "Shadowsocks 服务端配置",
@@ -754,13 +774,13 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         },
         "external-controller-pipe" => FieldMeta {
             title: "外部控制器管道",
-            description: "外部控制器的命名管道；仅 Windows，留空不开",
-            scope: PlatformScope::Any,
+            description: "外部控制器的命名管道；程序自管：由程序写入运行时配置，不能改",
+            scope: PlatformScope::Only(WINDOWS),
         },
         "external-controller-unix" => FieldMeta {
             title: "外部控制器套接字",
-            description: "外部控制器的 Unix 套接字；仅 Linux 和 macOS，留空不开",
-            scope: PlatformScope::Any,
+            description: "外部控制器的 Unix 套接字；程序自管：由程序写入运行时配置，不能改",
+            scope: PlatformScope::Only(UNIX),
         },
         "geosite-matcher" => FieldMeta {
             title: "geosite 匹配器",
@@ -785,22 +805,22 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.auto-redirect-input-mark" => FieldMeta {
             title: "自动重定向的输入标记",
             description: "自动重定向的输入标记；0 是内核默认",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.auto-redirect-output-mark" => FieldMeta {
             title: "自动重定向的输出标记",
             description: "自动重定向的输出标记；0 是内核默认",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.auto-redirect-iproute2-fallback-rule-index" => FieldMeta {
             title: "兜底规则序号",
             description: "自动重定向的 iproute2 兜底规则序号；0 是内核默认",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.loopback-address" => FieldMeta {
             title: "回环地址",
             description: "TUN 设备用的回环地址",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.exclude-src-port" => FieldMeta {
             title: "排除的来源端口",
@@ -835,7 +855,7 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "tun.file-descriptor" => FieldMeta {
             title: "文件描述符",
             description: "TUN 设备用的文件描述符；0 是内核自己开",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "tun.inet4-route-address" => FieldMeta {
             title: "IPv4 路由地址",
@@ -945,22 +965,22 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "iptables.enable" => FieldMeta {
             title: "启用 iptables 转发",
             description: "用 iptables 把流量转发到 TUN",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "iptables.inbound-interface" => FieldMeta {
             title: "入站网卡",
             description: "从哪个网卡进来的流量转发到 TUN",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "iptables.bypass" => FieldMeta {
             title: "绕过",
             description: "这些地址不转发",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "iptables.dns-redirect" => FieldMeta {
             title: "DNS 重定向",
             description: "把 53 端口的 DNS 请求转到内核",
-            scope: PlatformScope::Only(Platform::Linux),
+            scope: PlatformScope::Only(LINUX),
         },
         "experimental.fingerprints" => FieldMeta {
             title: "指纹",
@@ -985,12 +1005,12 @@ pub fn meta_for(path: &str) -> Option<FieldMeta> {
         "clash-for-android.append-system-dns" => FieldMeta {
             title: "追加系统 DNS",
             description: "把系统的 DNS 服务器追加到 DNS 列表",
-            scope: PlatformScope::Only(Platform::Android),
+            scope: PlatformScope::Only(ANDROID),
         },
         "clash-for-android.ui-subtitle-pattern" => FieldMeta {
             title: "副标题样式",
             description: "界面上副标题的写法",
-            scope: PlatformScope::Only(Platform::Android),
+            scope: PlatformScope::Only(ANDROID),
         },
 
         _ => return None,
