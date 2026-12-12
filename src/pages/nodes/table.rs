@@ -9,29 +9,50 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use gpui_kit::base::plot::label::measure_text_width;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{ColumnSort, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::TextStyleRefinement;
 use gpui_kit::*;
 
 use crate::features::node_latency::Latency;
 use crate::features::subscription_manager::nodes::{
     natural_cmp, protocol_label, NodeCaps, NodeEntry, NodeSort,
 };
-use crate::pages::components::data_table::{cell_text, ShellDelegate, TableColumn, TableShell};
+use crate::pages::components::data_table::{
+    cell, cell_text, ShellDelegate, TableColumn, TableShell,
+};
 use crate::pages::components::node_card::delay_text;
 use crate::pages::settings::app_entity;
 
+/// The flag of a capability ✓: whether the node can carry it ✓.
+type CapsFlag = fn(&NodeCaps) -> bool;
+
 /// The columns of the table: the key, the name and the width.
-const COLUMNS: [(&str, &str, f32); 5] = [
-    ("name", "名称", 380.),
-    ("delay", "延迟", 100.),
-    ("protocol", "协议", 100.),
-    ("subscription", "订阅", 200.),
-    ("caps", "能力", 140.),
+///
+/// Every capability the core reports has a column of its own ✓, so the table
+/// says the same thing the core says ✓. The flag of a capability is the
+/// fourth field ✓: it is `None` for the columns that are not a capability ✓.
+const COLUMNS: [(&str, &str, f32, Option<CapsFlag>); 11] = [
+    ("name", "名称", 380., None),
+    ("delay", "延迟", 100., None),
+    ("protocol", "协议", 100., None),
+    ("subscription", "订阅", 200., None),
+    ("udp", "UDP", 56., Some(|caps| caps.udp)),
+    ("uot", "UOT", 56., Some(|caps| caps.uot)),
+    ("xudp", "XUDP", 64., Some(|caps| caps.xudp)),
+    ("tfo", "TFO", 56., Some(|caps| caps.tfo)),
+    ("mptcp", "MPTCP", 72., Some(|caps| caps.mptcp)),
+    ("smux", "SMUX", 64., Some(|caps| caps.smux)),
+    ("alive", "存活", 56., Some(|caps| caps.alive)),
 ];
+
+/// What a node that is being tested shows instead of its delay.
+///
+/// The delay is not known while the node is being tested ✓, so the cell says
+/// what is going on ✓.
+const TESTING_TEXT: &str = "测速中…";
 
 /// The delegate of the table of the nodes.
 pub struct NodeDelegate {
@@ -141,19 +162,6 @@ impl NodeDelegate {
         }
     }
 
-    /// The text of the cell that says what a node can carry.
-    fn caps_text(&self, node: &NodeEntry) -> String {
-        let caps = self.caps_of(node);
-        let mut parts = Vec::new();
-        if caps.udp {
-            parts.push("UDP");
-        }
-        if caps.xudp {
-            parts.push("XUDP");
-        }
-        parts.join(" · ")
-    }
-
     /// Whether a node is kept by the filter.
     fn keeps(&self, node: &NodeEntry) -> bool {
         if self.shell.keyword().is_empty() {
@@ -163,6 +171,50 @@ impl NodeDelegate {
             || self.shell.matches(&node.subscription)
             || self.shell.matches(&protocol_label(&node.kind))
     }
+}
+
+/// Whether the node can carry the thing the column is about ✓.
+///
+/// The columns of the capabilities are the keys of the core's answer ✓, so
+/// the table and the core always say the same thing ✓. A column that is not
+/// a capability has no flag ✓.
+fn caps_flag(caps: &NodeCaps, key: &str) -> Option<bool> {
+    COLUMNS
+        .iter()
+        .find(|(column_key, _, _, _)| *column_key == key)
+        .and_then(|(_, _, _, flag)| flag.map(|flag| flag(caps)))
+}
+
+/// The mark of a capability ✓: a tick when the node can carry it ✓, a dash
+/// when it cannot ✓.
+fn caps_mark(on: bool) -> &'static str {
+    if on {
+        "✓"
+    } else {
+        "—"
+    }
+}
+
+/// Whether the column is one of the capabilities ✓.
+fn is_caps_column(key: &str) -> bool {
+    COLUMNS
+        .iter()
+        .any(|(column_key, _, _, flag)| *column_key == key && flag.is_some())
+}
+
+/// The delay of a node, as it is written, and the colour it is written in ✓.
+///
+/// A node that is being tested ✓ has no delay yet ✓, so the cell says so ✓
+/// instead of the delay ✓.
+fn delay_of(
+    latency: &Latency,
+    testing: bool,
+    theme: &gpui_kit::component::Theme,
+) -> (String, Hsla) {
+    if testing {
+        return (TESTING_TEXT.to_string(), theme.muted_foreground);
+    }
+    delay_text(latency, theme)
 }
 
 /// Compares two nodes by the column that is sorted ✓.
@@ -216,7 +268,7 @@ fn compare(
 fn columns() -> Vec<TableColumn> {
     COLUMNS
         .iter()
-        .map(|(key, name, width)| {
+        .map(|(key, name, width, _)| {
             // The order of the rows is the program's ✓ (the sort menu ✓), so
             // the columns do not sort themselves ✓: two sorts would fight
             // each other ✓.
@@ -231,6 +283,8 @@ fn columns() -> Vec<TableColumn> {
                 "name" => column.fixed_left(),
                 // The delays are numbers ✓, so they line up on the right ✓.
                 "delay" => column.right(),
+                // The capabilities are marks ✓, so they sit in the middle ✓.
+                key if is_caps_column(key) => column.text_center(),
                 _ => column,
             }
         })
@@ -341,12 +395,18 @@ impl TableDelegate for NodeDelegate {
             "delay" => {
                 let latency = self.latency_of(&node);
                 let testing = self.testing.as_deref() == Some(node.runtime_name.as_str());
-                delay_cell(&id, &node, &latency, testing, cx)
+                delay_cell(id, &latency, testing, cx)
             }
             "protocol" => cell_text(id, protocol_label(&node.kind), None),
             "subscription" => cell_text(id, node.subscription.clone(), None),
-            "caps" => cell_text(id, self.caps_text(&node), None),
-            _ => div().into_any_element(),
+            key => {
+                // The capabilities are marks ✓: a tick when the node can carry
+                // the thing ✓, a dash when it cannot ✓.
+                let Some(on) = caps_flag(&self.caps_of(&node), key) else {
+                    return div().into_any_element();
+                };
+                caps_cell(id, on, cx.theme())
+            }
         }
     }
 
@@ -357,11 +417,20 @@ impl TableDelegate for NodeDelegate {
         let node = &self.rows[row];
         let text = match key {
             "name" => node.runtime_name.clone(),
-            "delay" => delay_text(&self.latency_of(node), cx.theme()).0,
+            "delay" => {
+                let latency = self.latency_of(node);
+                let testing = self.testing.as_deref() == Some(node.runtime_name.as_str());
+                delay_of(&latency, testing, cx.theme()).0
+            }
             "protocol" => protocol_label(&node.kind).to_string(),
             "subscription" => node.subscription.clone(),
-            "caps" => self.caps_text(node),
-            _ => String::new(),
+            key => match caps_flag(&self.caps_of(node), key) {
+                // The mark of the cell is a tick or a dash ✓, so the reader is
+                // told what it means ✓.
+                Some(true) => "支持".to_string(),
+                Some(false) => "不支持".to_string(),
+                None => String::new(),
+            },
         };
         (!text.is_empty()).then(|| text.into())
     }
@@ -381,11 +450,17 @@ impl TableDelegate for NodeDelegate {
             let node = &self.rows[row];
             let text = match key {
                 "name" => node.runtime_name.clone(),
-                "delay" => delay_text(&self.latency_of(node), cx.theme()).0,
+                "delay" => {
+                    let latency = self.latency_of(node);
+                    let testing = self.testing.as_deref() == Some(node.runtime_name.as_str());
+                    delay_of(&latency, testing, cx.theme()).0
+                }
                 "protocol" => protocol_label(&node.kind).to_string(),
                 "subscription" => node.subscription.clone(),
-                "caps" => self.caps_text(node),
-                _ => String::new(),
+                key => match caps_flag(&self.caps_of(node), key) {
+                    Some(on) => caps_mark(on).to_string(),
+                    None => String::new(),
+                },
             };
             widest = widest.max(measure_text_width(&text.into(), px(14.), window));
         }
@@ -400,46 +475,56 @@ impl TableDelegate for NodeDelegate {
     }
 }
 
-/// The delay of a node, as a cell of the table.
+/// The mark of a capability, as a cell of the table ✓.
 ///
-/// Clicking it tests the node it belongs to again: the core is asked for the
-/// delay of that one node, not of the whole subscription. While the test runs
-/// a small spinner says so.
+/// The mark stands in the middle of the column ✓, so the narrow columns of
+/// the capabilities look even ✓.
+fn caps_cell(id: String, on: bool, theme: &gpui_kit::component::Theme) -> AnyElement {
+    let color = if on {
+        theme.success
+    } else {
+        theme.muted_foreground
+    };
+    let mark_id = SharedString::from(format!("{id}-mark"));
+    cell(
+        id,
+        div().w_full().flex().items_center().justify_center().child(
+            SelectableText::new(mark_id, caps_mark(on)).text_style(TextStyleRefinement {
+                color: Some(color),
+                ..Default::default()
+            }),
+        ),
+    )
+}
+
+/// The delay of a node, as a cell of the table ✓.
+///
+/// The delay is plain text ✓ — the colour of the bands says how fast the node
+/// is ✓. A node that is being tested ✓ has no delay yet ✓, so the cell says
+/// so ✓ instead of the delay ✓.
 fn delay_cell(
-    id: &str,
-    node: &NodeEntry,
+    id: String,
     latency: &Latency,
     testing: bool,
     cx: &mut Context<TableState<NodeDelegate>>,
 ) -> AnyElement {
-    let provider = node.subscription.clone();
-    let name = node.runtime_name.clone();
-    if testing {
-        // The spinner takes the place of the delay, so the row does not
-        // change size while the node is being tested.
-        return div()
-            .id(SharedString::from(format!("{id}-testing")))
+    let (text, color) = delay_of(latency, testing, cx.theme());
+    let text_id = SharedString::from(format!("{id}-text"));
+    cell(
+        id,
+        div()
+            .w_full()
             .flex()
             .items_center()
+            // The delays are numbers ✓, so they line up on the right ✓.
             .justify_end()
-            .w(px(64.))
-            .child(Spinner::new().with_size(Size::Small))
-            .into_any_element();
-    }
-    let (text, color) = delay_text(latency, cx.theme());
-    Button::new(SharedString::from(format!("{id}-delay")))
-        .label(text)
-        .text_color(color)
-        // The button looks like the text ✓, so the row does not change ✓.
-        .ghost()
-        .on_click(move |_, window: &mut Window, cx: &mut gpui_kit::App| {
-            if let Some(app) = app_entity(window, cx) {
-                let provider = provider.clone();
-                let name = name.clone();
-                app.update(cx, |app, cx| app.measure_node_speed(provider, name, cx));
-            }
-        })
-        .into_any_element()
+            .child(
+                SelectableText::new(text_id, text).text_style(TextStyleRefinement {
+                    color: Some(color),
+                    ..Default::default()
+                }),
+            ),
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -447,7 +532,7 @@ mod tests {
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use std::collections::HashMap;
 
-    use super::NodeDelegate;
+    use super::{caps_flag, caps_mark, delay_of, NodeDelegate};
     use crate::features::node_latency::Latency;
     use crate::features::subscription_manager::nodes::{NodeCaps, NodeEntry};
     use crate::pages::components::data_table::ShellDelegate as _;
@@ -468,12 +553,19 @@ mod tests {
     #[test]
     fn the_table_has_a_column_for_every_thing_a_node_shows() {
         let delegate = NodeDelegate::new();
-        assert_eq!(delegate.shell.columns_count(), 5);
+        assert_eq!(delegate.shell.columns_count(), 11);
         assert_eq!(delegate.shell.key_at(0), "name");
         assert_eq!(delegate.shell.name_at(1), "延迟");
         assert_eq!(delegate.shell.name_at(2), "协议");
         assert_eq!(delegate.shell.name_at(3), "订阅");
-        assert_eq!(delegate.shell.name_at(4), "能力");
+        // Every capability the core reports has a column of its own ✓.
+        assert_eq!(delegate.shell.name_at(4), "UDP");
+        assert_eq!(delegate.shell.name_at(5), "UOT");
+        assert_eq!(delegate.shell.name_at(6), "XUDP");
+        assert_eq!(delegate.shell.name_at(7), "TFO");
+        assert_eq!(delegate.shell.name_at(8), "MPTCP");
+        assert_eq!(delegate.shell.name_at(9), "SMUX");
+        assert_eq!(delegate.shell.name_at(10), "存活");
     }
 
     #[test]
@@ -488,7 +580,14 @@ mod tests {
             !delegate.shell.sortable_at(3),
             "the subscription does not sort"
         );
-        assert!(!delegate.shell.sortable_at(4), "the caps do not sort");
+        assert!(
+            !delegate.shell.sortable_at(4),
+            "the capabilities do not sort"
+        );
+        assert!(
+            !delegate.shell.sortable_at(10),
+            "the capabilities do not sort"
+        );
     }
 
     #[test]
@@ -585,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn the_capability_column_says_what_the_node_can_carry() {
+    fn the_capability_columns_say_what_the_node_can_carry() {
         let mut delegate = NodeDelegate::new();
         let nodes = vec![node("香港 01", "sub", "Vless")];
         let mut caps = HashMap::new();
@@ -593,12 +692,35 @@ mod tests {
             "香港 01".to_string(),
             NodeCaps {
                 udp: true,
-                xudp: false,
+                alive: true,
+                ..Default::default()
             },
         );
         delegate.set_rows(&nodes, &HashMap::new(), &caps, None);
-        assert_eq!(delegate.caps_text(&delegate.rows[0]), "UDP");
+        let flags = delegate.caps_of(&delegate.rows[0]);
+        // The tick says the node can carry it ✓, the dash says it cannot ✓.
+        assert_eq!(caps_flag(&flags, "udp"), Some(true));
+        assert_eq!(caps_flag(&flags, "alive"), Some(true));
+        assert_eq!(caps_flag(&flags, "xudp"), Some(false));
+        // A column that is not a capability has no flag ✓.
+        assert_eq!(caps_flag(&flags, "name"), None);
+        assert_eq!(caps_mark(true), "✓");
+        assert_eq!(caps_mark(false), "—");
     }
+
+    #[test]
+    fn a_node_that_is_being_tested_says_so_instead_of_its_delay() {
+        let theme = gpui_kit::component::Theme::default();
+        let latency = Latency::Measured {
+            rtt: std::time::Duration::from_millis(80),
+            via: "core".to_string(),
+        };
+        // The delay is known ✓, so it is the delay that is written ✓.
+        assert_eq!(delay_of(&latency, false, &theme).0, "80 ms");
+        // While the node is being tested ✓, the cell says so ✓.
+        assert_eq!(delay_of(&latency, true, &theme).0, "测速中…");
+    }
+
     #[test]
     fn the_table_is_told_to_redraw_only_when_something_changed() {
         let mut delegate = NodeDelegate::new();

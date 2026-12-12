@@ -1,11 +1,11 @@
 //! The 策略视图 tab of the 分流策略 page: a sankey diagram of the whole
 //! policy.
 //!
-//! The diagram has three layers, from left to right, the way the traffic
+//! The diagram has four layers, from left to right, the way the traffic
 //! flows: the routing rules that match, the policy groups they send the
-//! traffic to, and the exits those policy groups lead through. The link widths
-//! say how many connections there are, not how much traffic there is — the
-//! traffic itself is not known here.
+//! traffic to, the exit groups those policy groups lead through, and the nodes
+//! the exit groups have picked. The link widths say how many connections there
+//! are, not how much traffic there is — the traffic itself is not known here.
 //!
 //! Hovering a policy group shows the rules that hit it.
 
@@ -23,14 +23,14 @@ use crate::app::App;
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::ConnectionsReader;
 use crate::features::node_groups::FALLBACK_EXIT_ID;
-use crate::features::policy_groups::{PolicyGroup, PolicyMember};
+use crate::features::policy_groups::{GroupSelection, PolicyGroup, PolicyMember};
 use crate::features::routing_rules::RoutingRule;
 use crate::pages::components::data_table::{
     cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
 };
 use crate::pages::settings::app_entity;
 
-use super::flow_chart::{ChartLink, ChartNode, FlowChart};
+use super::flow_chart::{ChartLink, ChartNode, FlowChart, LayoutCache};
 use super::presets;
 
 /// The layer a node of the diagram belongs to.
@@ -42,6 +42,8 @@ enum Layer {
     Policy,
     /// An exit: an exit group, the built-in fallback, `DIRECT` or `REJECT`.
     Exit,
+    /// A node of the core: the proxy the traffic really goes through ✓.
+    Node,
 }
 
 /// One node of the diagram.
@@ -62,7 +64,8 @@ struct FlowNode {
     shade: f32,
     /// The name drawn next to the node.
     label: String,
-    /// The line drawn above the name, e.g. the number of rules.
+    /// The line drawn above the name ✓: the number of rules ✓, the member an
+    /// exit group points at ✓.
     value: Option<String>,
     /// The label of the tooltip's row.
     tooltip_name: String,
@@ -80,12 +83,11 @@ struct FlowLink {
     value: f64,
     /// How many connections went through the flow right now.
     connections: usize,
-    /// The title of the tooltip.
+    /// The title of the tooltip ✓.
+    ///
+    /// The tooltip of a flow has no row of its own ✓: the destination is a
+    /// node of the diagram ✓, so the flow does not repeat it ✓.
     tooltip_title: String,
-    /// The label of the tooltip's row.
-    tooltip_name: String,
-    /// The text of the tooltip's row.
-    tooltip_value: String,
 }
 
 /// The diagram: its nodes, its links and what was left out.
@@ -134,7 +136,7 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("从左到右是流量流转的顺序：命中的规则 → 策略组 → 出口。每个策略组一个颜色，线宽是连接的条数，不是流量。"),
+                        .child("从左到右是流量流转的顺序：命中的规则 → 策略组 → 出口分组 → 节点。每个策略组一个颜色，线宽是连接的条数，不是流量。"),
                 ),
         )
         .child(
@@ -197,7 +199,7 @@ fn legend(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(div().size_2().rounded(cx.theme().radius.half()).bg(neutral))
-            .child("共用出口 / 直连"),
+            .child("共用出口 / 节点 / 直连"),
     );
     items.into_any_element()
 }
@@ -257,13 +259,17 @@ fn content(
             target: link.target,
             value: link.value,
             tooltip_title: link.tooltip_title.clone(),
-            tooltip_name: link.tooltip_name.clone(),
-            tooltip_value: link.tooltip_value.clone(),
         })
         .collect();
+    // The placement of the diagram is kept in the window ✓, so the page can be
+    // drawn again without the diagram being measured once more ✓.
+    let cache = window.use_keyed_state("policy-sankey-layout", cx, |_window, _cx| {
+        LayoutCache::new()
+    });
     let chart = FlowChart::new(chart_nodes, chart_links)
         .id("policy-sankey")
-        .link_opacity(0.45);
+        .link_opacity(0.45)
+        .cache(cache);
 
     div()
         .flex_1()
@@ -306,8 +312,18 @@ fn summary(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
         .iter()
         .filter(|node| node.layer == Layer::Exit)
         .count();
+    let nodes = flow
+        .nodes
+        .iter()
+        .filter(|node| node.layer == Layer::Node)
+        .count();
     let mut counts = div().flex().items_center().gap_3().text_xs();
-    for (label, count) in [("条规则", rules), ("个策略组", policies), ("个出口", exits)] {
+    for (label, count) in [
+        ("条规则", rules),
+        ("个策略组", policies),
+        ("个出口", exits),
+        ("个节点", nodes),
+    ] {
         counts = counts.child(
             div()
                 .flex()
@@ -427,6 +443,8 @@ struct FlowInput<'a> {
     exits: &'a [ExitInfo],
     /// The nodes that exist, by id, with the names the core knows them by.
     nodes: &'a std::collections::HashMap<String, String>,
+    /// What the core says every group points at, by the name of the group.
+    selections: &'a std::collections::HashMap<String, GroupSelection>,
     /// The connections the core has right now.
     connections: &'a [Connection],
 }
@@ -482,6 +500,7 @@ fn build_flow(app: &App, connections: &[Connection], only_active: bool) -> Flow 
         rules: &app.routing_rules.rules,
         exits: &exits,
         nodes: &nodes,
+        selections: &app.policy_groups.selections,
         connections,
     };
     let flow = build_flow_from(&input);
@@ -513,6 +532,27 @@ fn build_flow_from(input: &FlowInput) -> Flow {
     let mut dropped_rules = 0usize;
     let mut dropped_members = 0usize;
 
+    // The nodes the core knows, by the name it knows them by ✓.
+    let node_ids: std::collections::HashMap<&str, &str> = input
+        .nodes
+        .iter()
+        .map(|(id, name)| (name.as_str(), id.as_str()))
+        .collect();
+
+    // The node every exit group points at right now ✓, by the id of the group
+    // ✓.
+    let mut exit_nodes: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for exit in input.exits {
+        let Some(member) = current_member(input, &exit.name) else {
+            continue;
+        };
+        let Some(id) = node_ids.get(member.as_str()) else {
+            continue;
+        };
+        exit_nodes.insert(exit.id.clone(), (*id).to_string());
+    }
+
     // How many policy groups lead through each exit group, so an exit several
     // groups share can be told apart from one that belongs to a single group.
     let mut exit_users: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -520,6 +560,24 @@ fn build_flow_from(input: &FlowInput) -> Flow {
         for member in &policy.members {
             if let PolicyMember::Group { id } = member {
                 *exit_users.entry(id.clone()).or_default() += 1;
+            }
+        }
+    }
+
+    // How many policy groups reach each node ✓, so a node several groups share
+    // can be told apart from one that belongs to a single group ✓.
+    let mut node_users: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for policy in &policies {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for member in &policy.members {
+            let node = match member {
+                PolicyMember::Node { id } => Some(id.clone()),
+                PolicyMember::Group { id } => exit_nodes.get(id).cloned(),
+            };
+            if let Some(node) = node {
+                if seen.insert(node.clone()) {
+                    *node_users.entry(node).or_default() += 1;
+                }
             }
         }
     }
@@ -566,9 +624,7 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                 target: policy_index,
                 value: 1.,
                 connections: 0,
-                tooltip_title: rule_text(rule),
-                tooltip_name: "目标".to_string(),
-                tooltip_value: policy.name.clone(),
+                tooltip_title: format!("{} → {}", rule_text(rule), policy.name),
             });
             hits.push(rule_text(rule));
         }
@@ -577,8 +633,7 @@ fn build_flow_from(input: &FlowInput) -> Flow {
             nodes[policy_index].tooltip_value = rule_list(&hits);
         }
 
-        // The exits this policy group leads through.
-        let mut single_nodes: Vec<String> = Vec::new();
+        // The exits this policy group leads through ✓.
         for member in &policy.members {
             match member {
                 PolicyMember::Group { id } => {
@@ -586,6 +641,8 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                         dropped_members += 1;
                         continue;
                     };
+                    // The member the exit group points at right now ✓.
+                    let picked = current_member(input, &exit.name);
                     let exit_index = push_node(
                         &mut nodes,
                         &mut index,
@@ -597,31 +654,52 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                             flow: (exit_users.get(&exit.id) == Some(&1)).then_some(flow),
                             shade: 0.,
                             label: exit.name.clone(),
-                            value: Some(format!(
-                                "{} {}",
-                                exit.nodes,
-                                exit.count_label.as_deref().unwrap_or("个节点")
-                            )),
-                            tooltip_name: "被谁使用".to_string(),
-                            tooltip_value: policy.name.clone(),
+                            // Under the name of the group: the member it points
+                            // at ✓.
+                            value: picked.clone(),
+                            tooltip_name: "当前指向".to_string(),
+                            tooltip_value: match &picked {
+                                Some(picked) => {
+                                    format!("{picked}（共 {}）", exit_count(exit))
+                                }
+                                None => format!("还不知道指向哪里（共 {}）", exit_count(exit)),
+                            },
                         },
                     );
-                    // An exit several policy groups share is one node, so the
-                    // tooltip names every one of them.
-                    add_user(&mut nodes, exit_index, &policy.name);
                     links.push(FlowLink {
                         source: policy_index,
                         target: exit_index,
                         value: 1.,
                         connections: 0,
                         tooltip_title: format!("{} → {}", policy.name, exit.name),
-                        tooltip_name: "出口".to_string(),
-                        tooltip_value: format!(
-                            "{} {}",
-                            exit.nodes,
-                            exit.count_label.as_deref().unwrap_or("个节点")
-                        ),
                     });
+                    // The node the exit group points at ✓.
+                    if let Some(node_id) = exit_nodes.get(&exit.id) {
+                        let name = input.nodes.get(node_id).cloned().unwrap_or_default();
+                        let node_index = push_node(
+                            &mut nodes,
+                            &mut index,
+                            FlowNode {
+                                id: format!("node:{node_id}"),
+                                layer: Layer::Node,
+                                // A node several groups share does not belong to
+                                // one flow, so it stays neutral.
+                                flow: (node_users.get(node_id) == Some(&1)).then_some(flow),
+                                shade: 0.,
+                                label: name.clone(),
+                                value: None,
+                                tooltip_name: "节点".to_string(),
+                                tooltip_value: node_id.clone(),
+                            },
+                        );
+                        links.push(FlowLink {
+                            source: exit_index,
+                            target: node_index,
+                            value: 1.,
+                            connections: 0,
+                            tooltip_title: format!("{} → {}", exit.name, name),
+                        });
+                    }
                 }
                 PolicyMember::Node { id } => {
                     // The node is gone: the core does not know it either, so it
@@ -630,38 +708,33 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                         dropped_members += 1;
                         continue;
                     };
-                    single_nodes.push(name.clone());
+                    // A single node is a node of the diagram ✓, so the reader
+                    // sees which node it is ✓.
+                    let node_index = push_node(
+                        &mut nodes,
+                        &mut index,
+                        FlowNode {
+                            id: format!("node:{id}"),
+                            layer: Layer::Node,
+                            // A node several groups share does not belong to one
+                            // flow, so it stays neutral.
+                            flow: (node_users.get(id) == Some(&1)).then_some(flow),
+                            shade: 0.,
+                            label: name.clone(),
+                            value: None,
+                            tooltip_name: "节点".to_string(),
+                            tooltip_value: id.clone(),
+                        },
+                    );
+                    links.push(FlowLink {
+                        source: policy_index,
+                        target: node_index,
+                        value: 1.,
+                        connections: 0,
+                        tooltip_title: format!("{} → {}", policy.name, name),
+                    });
                 }
             }
-        }
-        // The single nodes of a policy group are one exit node, so a group
-        // with many of them does not fill the exit column.
-        if !single_nodes.is_empty() {
-            let count = single_nodes.len();
-            let exit_index = push_node(
-                &mut nodes,
-                &mut index,
-                FlowNode {
-                    id: format!("exit-nodes:{}", policy.id),
-                    layer: Layer::Exit,
-                    flow: Some(flow),
-                    shade: 0.,
-                    label: format!("单个节点 ×{count}"),
-                    value: Some(format!("{count} 个节点")),
-                    tooltip_name: "被谁使用".to_string(),
-                    tooltip_value: policy.name.clone(),
-                },
-            );
-            add_user(&mut nodes, exit_index, &policy.name);
-            links.push(FlowLink {
-                source: policy_index,
-                target: exit_index,
-                value: 1.,
-                connections: 0,
-                tooltip_title: format!("{} → 单个节点", policy.name),
-                tooltip_name: "出口".to_string(),
-                tooltip_value: format!("{count} 个节点"),
-            });
         }
     }
 
@@ -700,8 +773,8 @@ fn build_flow_from(input: &FlowInput) -> Flow {
                 shade: 0.,
                 label: exit.1.clone(),
                 value: None,
-                tooltip_name: "被谁使用".to_string(),
-                tooltip_value: exit.1.clone(),
+                tooltip_name: "类型".to_string(),
+                tooltip_value: builtin_exit_kind(&exit.1).to_string(),
             },
         );
         links.push(FlowLink {
@@ -709,9 +782,7 @@ fn build_flow_from(input: &FlowInput) -> Flow {
             target: exit_index,
             value: 1.,
             connections: 0,
-            tooltip_title: rule_text(rule),
-            tooltip_name: "目标".to_string(),
-            tooltip_value: exit.1.clone(),
+            tooltip_title: format!("{} → {}", rule_text(rule), exit.1),
         });
     }
 
@@ -749,6 +820,8 @@ fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[
     let mut by_rule: HashMap<String, usize> = HashMap::new();
     // The link of every policy group to every exit, by their names.
     let mut by_exit: HashMap<(String, String), usize> = HashMap::new();
+    // The link of every exit to the node it points at, by their names.
+    let mut by_node: HashMap<(String, String), usize> = HashMap::new();
     for (at, link) in links.iter().enumerate() {
         let (source, target) = (&nodes[link.source], &nodes[link.target]);
         match source.layer {
@@ -757,6 +830,9 @@ fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[
             }
             Layer::Policy if target.layer == Layer::Exit => {
                 by_exit.insert((source.label.clone(), target.label.clone()), at);
+            }
+            Layer::Exit if target.layer == Layer::Node => {
+                by_node.insert((source.label.clone(), target.label.clone()), at);
             }
             _ => {}
         }
@@ -772,6 +848,11 @@ fn count_connections(nodes: &[FlowNode], links: &mut [FlowLink], connections: &[
         for step in connection.chains.windows(2).rev() {
             let (inner, outer) = (&step[0], &step[1]);
             if let Some(&at) = by_exit.get(&(outer.clone(), inner.clone())) {
+                links[at].value += 1.;
+                links[at].connections += 1;
+            }
+            // The step from the exit group to the node it points at ✓.
+            if let Some(&at) = by_node.get(&(outer.clone(), inner.clone())) {
                 links[at].value += 1.;
                 links[at].connections += 1;
             }
@@ -800,8 +881,6 @@ fn only_active_flow(flow: &Flow) -> Flow {
             value: link.value,
             connections: link.connections,
             tooltip_title: link.tooltip_title.clone(),
-            tooltip_name: link.tooltip_name.clone(),
-            tooltip_value: link.tooltip_value.clone(),
         });
     }
     Flow {
@@ -1102,15 +1181,35 @@ fn rule_list(rules: &[String]) -> String {
     lines.join("\n")
 }
 
-/// Adds a user to the tooltip of a node, so a node several groups share names
-/// all of them.
-fn add_user(nodes: &mut [FlowNode], index: usize, user: &str) {
-    let node = &mut nodes[index];
-    if node.tooltip_value.lines().any(|line| line == user) {
-        return;
+/// The member the core says a group points at right now ✓.
+///
+/// The core says it for every group it knows ✓, so the diagram can show which
+/// node an exit group has picked ✓.
+fn current_member(input: &FlowInput, name: &str) -> Option<String> {
+    input
+        .selections
+        .get(name)
+        .and_then(|selection| selection.now.clone())
+}
+
+/// The count of the members of an exit group, the way the diagram says it ✓.
+fn exit_count(exit: &ExitInfo) -> String {
+    format!(
+        "{} {}",
+        exit.nodes,
+        exit.count_label.as_deref().unwrap_or("个节点")
+    )
+}
+
+/// What an exit the core brings itself is ✓.
+fn builtin_exit_kind(name: &str) -> &'static str {
+    if name == crate::features::routing_rules::DIRECT {
+        "直连"
+    } else if name == crate::features::routing_rules::REJECT {
+        "拒绝"
+    } else {
+        "兜底分组"
     }
-    node.tooltip_value.push('\n');
-    node.tooltip_value.push_str(user);
 }
 
 /// The exit a rule points at directly, when it does not point at a policy
@@ -1153,7 +1252,7 @@ mod tests {
     };
     use crate::features::core_stats::connections::Connection;
     use crate::features::node_groups::FALLBACK_EXIT_ID;
-    use crate::features::policy_groups::{PolicyGroup, PolicyMember};
+    use crate::features::policy_groups::{GroupSelection, PolicyGroup, PolicyMember};
     use crate::features::routing_rules::{RoutingRule, RuleKind};
     use std::collections::HashMap;
 
@@ -1208,6 +1307,29 @@ mod tests {
         nodes
     }
 
+    /// The selections of a diagram whose groups point at nothing ✓.
+    fn no_selections() -> &'static HashMap<String, GroupSelection> {
+        static NONE: std::sync::OnceLock<HashMap<String, GroupSelection>> =
+            std::sync::OnceLock::new();
+        NONE.get_or_init(HashMap::new)
+    }
+
+    /// The selections of the groups that point at the given members ✓.
+    fn selections(pairs: &[(&str, &str)]) -> HashMap<String, GroupSelection> {
+        pairs
+            .iter()
+            .map(|(name, member)| {
+                (
+                    name.to_string(),
+                    GroupSelection {
+                        now: Some(member.to_string()),
+                        ..GroupSelection::default()
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn input<'a>(
         policies: &'a [PolicyGroup],
         rules: &'a [RoutingRule],
@@ -1219,6 +1341,7 @@ mod tests {
             rules,
             exits,
             nodes,
+            selections: no_selections(),
             connections: &[],
         }
     }
@@ -1369,7 +1492,8 @@ mod tests {
         // The rule, the policy group and the one node that is still there.
         assert_eq!(flow.links.len(), 2);
         assert_eq!(flow.dropped_members, 2);
-        assert!(label_of(&flow, "exit-nodes:p1").is_some());
+        // The node that is still there is a node of the diagram ✓.
+        assert!(label_of(&flow, "node:sub/01").is_some());
     }
 
     #[test]
@@ -1537,7 +1661,7 @@ mod tests {
     }
 
     #[test]
-    fn the_layers_are_the_three_of_the_policy() {
+    fn the_layers_are_the_layers_of_the_policy() {
         let policies = vec![policy(
             "p1",
             "我的策略",
@@ -1701,5 +1825,115 @@ mod tests {
             rows.iter().map(|row| row.count).sum::<usize>(),
             connections.len()
         );
+    }
+
+    /// The exit group points at the node it has picked ✓, and the node is a
+    /// node of the diagram ✓.
+    #[test]
+    fn the_exit_group_points_at_the_node_it_has_picked() {
+        let policies = vec![policy(
+            "p1",
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        )];
+        let rules = vec![rule("r1", RuleKind::Match, "", "p1")];
+        let exits = exits();
+        let nodes = nodes();
+        let selections = selections(&[("香港", "HK 01")]);
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.selections = &selections;
+        let flow = build_flow_from(&flow_input);
+        // Under the name of the exit group: the member it points at ✓.
+        let exit = flow.nodes.iter().find(|node| node.id == "exit:g1").unwrap();
+        assert_eq!(exit.value.as_deref(), Some("HK 01"));
+        // The node is a node of the diagram ✓.
+        let node = flow
+            .nodes
+            .iter()
+            .find(|node| node.layer == Layer::Node)
+            .expect("the node is on the diagram");
+        assert_eq!(node.label, "HK 01");
+        // The exit group is linked to it ✓.
+        let link = flow
+            .links
+            .iter()
+            .find(|link| {
+                flow.nodes[link.source].layer == Layer::Exit
+                    && flow.nodes[link.target].layer == Layer::Node
+            })
+            .expect("the exit group is linked to its node");
+        assert_eq!(flow.nodes[link.target].label, "HK 01");
+    }
+
+    /// The single nodes of a policy group are nodes of the diagram ✓, and not
+    /// one node with a count ✓.
+    #[test]
+    fn the_single_nodes_of_a_policy_group_are_nodes_of_the_diagram() {
+        let policies = vec![policy(
+            "p1",
+            "我的策略",
+            vec![PolicyMember::Node {
+                id: "sub/01".to_string(),
+            }],
+        )];
+        let rules = vec![rule("r1", RuleKind::Match, "", "p1")];
+        let exits = exits();
+        let nodes = nodes();
+        let flow = build_flow_from(&input(&policies, &rules, &exits, &nodes));
+        assert!(
+            flow.nodes
+                .iter()
+                .all(|node| !node.label.contains("单个节点")),
+            "the nodes are not collapsed into one"
+        );
+        let node = flow
+            .nodes
+            .iter()
+            .find(|node| node.layer == Layer::Node)
+            .expect("the node is on the diagram");
+        assert_eq!(node.label, "HK 01");
+        // The policy group is linked to the node ✓.
+        let link = flow
+            .links
+            .iter()
+            .find(|link| flow.nodes[link.target].layer == Layer::Node)
+            .expect("the policy group is linked to the node");
+        assert_eq!(flow.nodes[link.source].layer, Layer::Policy);
+    }
+
+    /// The chain of the diagram is read from the left to the right ✓: the rule
+    /// hits the policy group ✓, the policy group leads through the exit group
+    /// ✓, and the exit group points at the node ✓.
+    #[test]
+    fn the_chain_is_read_from_the_left_to_the_right() {
+        let policies = vec![policy(
+            "p1",
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        )];
+        let rules = vec![rule("r1", RuleKind::Match, "", "p1")];
+        let exits = exits();
+        let nodes = nodes();
+        let selections = selections(&[("香港", "HK 01")]);
+        let mut flow_input = input(&policies, &rules, &exits, &nodes);
+        flow_input.selections = &selections;
+        let flow = build_flow_from(&flow_input);
+        let chain: Vec<Layer> = flow
+            .links
+            .iter()
+            .map(|link| flow.nodes[link.source].layer)
+            .collect();
+        assert_eq!(
+            chain,
+            vec![Layer::Rule, Layer::Policy, Layer::Exit],
+            "the flows run from the rule to the node"
+        );
+        // The last flow ends at the node ✓.
+        let last = flow.links.last().unwrap();
+        assert_eq!(flow.nodes[last.target].layer, Layer::Node);
     }
 }

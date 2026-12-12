@@ -145,8 +145,18 @@ impl NodeEntry {
 pub struct NodeCaps {
     /// The node can carry UDP traffic.
     pub udp: bool,
+    /// The node can carry UDP over TCP traffic.
+    pub uot: bool,
     /// The node can carry XUDP traffic.
     pub xudp: bool,
+    /// The node can use TCP Fast Open.
+    pub tfo: bool,
+    /// The node can carry MPTCP traffic.
+    pub mptcp: bool,
+    /// The node can carry SMUX traffic.
+    pub smux: bool,
+    /// The core considers the node alive.
+    pub alive: bool,
 }
 
 /// The protocol name as the core writes it.
@@ -177,18 +187,25 @@ pub fn protocol_label(kind: &str) -> String {
 }
 
 /// What every node the core knows can carry, by the name the core knows it by.
+///
+/// The core reports the capabilities of every proxy it knows in `/proxies` ✓,
+/// so the table is built from that answer ✓.
 pub fn caps_by_runtime_name(
-    providers: &[crate::features::mihomo_controller::CoreProvider],
+    proxies: &[crate::features::mihomo_controller::CoreProxy],
 ) -> HashMap<String, NodeCaps> {
-    providers
+    proxies
         .iter()
-        .flat_map(|provider| provider.proxies.iter())
         .map(|proxy| {
             (
                 proxy.name.clone(),
                 NodeCaps {
                     udp: proxy.udp,
+                    uot: proxy.uot,
                     xudp: proxy.xudp,
+                    tfo: proxy.tfo,
+                    mptcp: proxy.mptcp,
+                    smux: proxy.smux,
+                    alive: proxy.alive,
                 },
             )
         })
@@ -737,42 +754,47 @@ mod tests {
         assert_eq!(protocol_label("  "), "");
     }
 
+    /// A proxy of the core, as the parser of `/proxies` builds it.
+    fn core_proxy(name: &str) -> crate::features::mihomo_controller::CoreProxy {
+        crate::features::mihomo_controller::CoreProxy {
+            name: name.to_string(),
+            kind: "Vless".to_string(),
+            alive: true,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn the_capabilities_of_every_node_are_read_by_name() {
-        let providers = vec![crate::features::mihomo_controller::CoreProvider {
-            name: "s".to_string(),
-            proxies: vec![
-                crate::features::mihomo_controller::ProviderProxy {
-                    name: "a".to_string(),
-                    kind: "Vless".to_string(),
-                    delay: None,
-                    alive: true,
-                    udp: true,
-                    xudp: false,
-                },
-                crate::features::mihomo_controller::ProviderProxy {
-                    name: "b".to_string(),
-                    kind: "Vmess".to_string(),
-                    delay: None,
-                    alive: true,
-                    udp: false,
-                    xudp: true,
-                },
-            ],
-        }];
-        let caps = caps_by_runtime_name(&providers);
+        let mut first = core_proxy("a");
+        first.udp = true;
+        first.tfo = true;
+        let mut second = core_proxy("b");
+        second.xudp = true;
+        second.alive = false;
+        let caps = caps_by_runtime_name(&[first, second]);
         assert_eq!(
             caps.get("a"),
             Some(&NodeCaps {
                 udp: true,
-                xudp: false
+                uot: false,
+                xudp: false,
+                tfo: true,
+                mptcp: false,
+                smux: false,
+                alive: true,
             })
         );
         assert_eq!(
             caps.get("b"),
             Some(&NodeCaps {
                 udp: false,
-                xudp: true
+                uot: false,
+                xudp: true,
+                tfo: false,
+                mptcp: false,
+                smux: false,
+                alive: false,
             })
         );
     }

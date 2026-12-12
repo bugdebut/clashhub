@@ -31,7 +31,7 @@ use crate::{
     features::exit_check,
     features::logging,
     features::mihomo_config::MihomoSettings,
-    features::mihomo_controller::{self, CoreProvider, DelayError},
+    features::mihomo_controller::{self, CoreProvider, CoreProxy, DelayError},
     features::node_groups::{self, NodeGroup, NodeGroupsState},
     features::node_latency::Latency,
     features::policy_groups::{self, PolicyGroup, PolicyGroupsState, PolicyMember},
@@ -401,6 +401,17 @@ pub struct App {
     /// The panel of the menu bar icon opens the overview and points at the card
     /// of the report, so the user sees which card the report is in.
     pub highlight_report: bool,
+}
+
+/// What the core says about its nodes.
+///
+/// The providers say which nodes the core knows ✓; the proxies say how fast
+/// they are ✓ and what they can carry ✓.
+struct CoreNodeAnswer {
+    /// The proxy providers of the core.
+    providers: Result<Vec<CoreProvider>, DelayError>,
+    /// The proxies of the core.
+    proxies: Result<Vec<CoreProxy>, DelayError>,
 }
 
 /// Maps the core's reply to the node page's state. Pure, so it can be tested.
@@ -4333,7 +4344,7 @@ impl App {
         self.ensure_default_group(&store);
     }
 
-    /// Reads the member every group of the running core points at.
+    /// Reads what the running core says about every group.
     ///
     /// The core says which member a group has picked, so the page can show
     /// the delay of the node a group is really using. The core is asked on a
@@ -4343,11 +4354,10 @@ impl App {
         let Ok(config_path) = core_manager::runtime_config_path() else {
             return;
         };
-        let (tx, rx) =
-            channel::<Result<mihomo_controller::Selections, mihomo_controller::DelayError>>();
+        let (tx, rx) = channel::<Result<Vec<CoreProxy>, mihomo_controller::DelayError>>();
         std::thread::spawn(move || {
             let result = match mihomo_controller::read_controller(&config_path) {
-                Ok(controller) => mihomo_controller::fetch_selections(&controller),
+                Ok(controller) => mihomo_controller::fetch_proxies(&controller),
                 Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
             };
             let _ = tx.send(result);
@@ -4359,8 +4369,12 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
-                                if let Ok(selections) = result {
-                                    app.policy_groups.selections = selections;
+                                if let Ok(proxies) = result {
+                                    // What the core says about every group is
+                                    // kept as it is ✓, so the page can show the
+                                    // member a group points at ✓.
+                                    app.policy_groups.selections =
+                                        policy_groups::selections_from_proxies(&proxies);
                                 }
                                 cx.notify();
                             })
@@ -5294,13 +5308,22 @@ impl App {
         self.subscriptions.node_source = subscription_manager::nodes::NodeSource::Loading;
         cx.notify();
 
-        let (tx, rx) = channel::<Result<Vec<CoreProvider>, DelayError>>();
+        // The core is asked for its providers and for its proxies in one
+        // go ✓: the providers say which nodes the core knows ✓ and the
+        // proxies say how fast they are ✓ and what they can carry ✓.
+        let (tx, rx) = channel::<CoreNodeAnswer>();
         std::thread::spawn(move || {
-            let result = match mihomo_controller::read_controller(&config_path) {
-                Ok(controller) => mihomo_controller::fetch_providers(&controller),
-                Err(reason) => Err(DelayError::BadResponse(reason)),
+            let (providers, proxies) = match mihomo_controller::read_controller(&config_path) {
+                Ok(controller) => (
+                    mihomo_controller::fetch_providers(&controller),
+                    mihomo_controller::fetch_proxies(&controller),
+                ),
+                Err(reason) => (
+                    Err(DelayError::BadResponse(reason.clone())),
+                    Err(DelayError::BadResponse(reason)),
+                ),
             };
-            let _ = tx.send(result);
+            let _ = tx.send(CoreNodeAnswer { providers, proxies });
         });
 
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
@@ -5308,9 +5331,13 @@ impl App {
             async move {
                 loop {
                     match rx.try_recv() {
-                        Ok(result) => {
+                        Ok(answer) => {
                             this.update(&mut cx, |app, cx| {
-                                app.apply_core_providers(&subscription_nodes, result);
+                                app.apply_core_providers(
+                                    &subscription_nodes,
+                                    answer.providers,
+                                    answer.proxies,
+                                );
                                 cx.notify();
                             })
                             .ok();
@@ -5356,17 +5383,39 @@ impl App {
     }
 
     /// Stores the core's answer as the node page's list.
+    ///
+    /// The providers say which nodes the core knows ✓; the proxies say how
+    /// fast they are ✓ and what they can carry ✓.
     fn apply_core_providers(
         &mut self,
         subscription_nodes: &[subscription_manager::nodes::NodeEntry],
         result: Result<Vec<CoreProvider>, DelayError>,
+        proxies: Result<Vec<CoreProxy>, DelayError>,
     ) {
         // What every node can carry is a fact about the core, so it is read
-        // from the same answer the list is built from.
-        self.subscriptions.node_caps = match &result {
-            Ok(providers) => subscription_manager::nodes::caps_by_runtime_name(providers),
+        // from the answer of `/proxies`.
+        self.subscriptions.node_caps = match &proxies {
+            Ok(proxies) => subscription_manager::nodes::caps_by_runtime_name(proxies),
             Err(_) => std::collections::HashMap::new(),
         };
+        // The delay the core measured last is newer than the one in the
+        // database ✓, so it wins ✓. A proxy the core has not measured keeps
+        // the value that is stored ✓.
+        if let Ok(proxies) = &proxies {
+            for proxy in proxies {
+                let Some(delay) = proxy.delay else {
+                    continue;
+                };
+                let via = proxy.provider.clone().unwrap_or_else(|| "内核".to_string());
+                self.subscriptions.latency.insert(
+                    proxy.name.clone(),
+                    Latency::Measured {
+                        rtt: Duration::from_millis(delay),
+                        via,
+                    },
+                );
+            }
+        }
         let (source, problems) = node_source_from_core(subscription_nodes, result);
         if let subscription_manager::nodes::NodeSource::Ready { nodes, .. } = &source {
             let current: std::collections::HashSet<String> =

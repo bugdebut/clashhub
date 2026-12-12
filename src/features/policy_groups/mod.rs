@@ -305,6 +305,47 @@ impl PolicyGroup {
     }
 }
 
+/// What the core says about one group.
+///
+/// The core tells which member a group points at ✓, and a few more things
+/// about it ✓: the member that is pinned ✓, the member the group falls back
+/// to when it has none ✓ and the delay it measured last ✓.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupSelection {
+    /// The member the group points at right now.
+    pub now: Option<String>,
+    /// The member of the group that is pinned.
+    pub fixed: Option<String>,
+    /// The member the group falls back to when it has none.
+    pub empty_fallback: Option<String>,
+    /// The last measured delay of the group, in ms.
+    pub delay: Option<u64>,
+}
+
+/// What the core says about every group it knows.
+///
+/// Only the groups are kept ✓: a node points at nothing ✓, so it is not a
+/// group ✓.
+pub fn selections_from_proxies(
+    proxies: &[crate::features::mihomo_controller::CoreProxy],
+) -> HashMap<String, GroupSelection> {
+    proxies
+        .iter()
+        .filter(|proxy| proxy.is_group())
+        .map(|proxy| {
+            (
+                proxy.name.clone(),
+                GroupSelection {
+                    now: proxy.now.clone(),
+                    fixed: proxy.fixed.clone(),
+                    empty_fallback: proxy.empty_fallback.clone(),
+                    delay: proxy.delay,
+                },
+            )
+        })
+        .collect()
+}
+
 /// The page's state for the policy groups.
 #[derive(Clone, Debug, Default)]
 pub struct PolicyGroupsState {
@@ -327,11 +368,11 @@ pub struct PolicyGroupsState {
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy
     /// view.
     pub tab: usize,
-    /// The member every group of the core points at, by the name of the group.
+    /// What the core says about every group, by the name of the group.
     ///
-    /// The core says which member a group has picked, so the page can show
-    /// the delay of the node a group is really using.
-    pub selections: std::collections::HashMap<String, String>,
+    /// The core says which member a group has picked ✓, so the page can show
+    /// the delay of the node a group is really using ✓.
+    pub selections: std::collections::HashMap<String, GroupSelection>,
 }
 
 /// Checks a policy group before it is saved.
@@ -908,5 +949,36 @@ mod tests {
         assert_eq!(members, vec![a.clone(), c.clone(), b.clone()]);
         // The lower half of the one before it is its own place ✓.
         assert!(!move_member_to(&mut members, &a, &a, true));
+    }
+
+    /// What the core says about a group is kept as it is ✓.
+    #[test]
+    fn what_the_core_says_about_a_group_is_kept() {
+        let group = crate::features::mihomo_controller::CoreProxy {
+            name: "我的策略".to_string(),
+            kind: "Selector".to_string(),
+            now: Some("HK 01".to_string()),
+            fixed: Some("HK 02".to_string()),
+            empty_fallback: Some("DIRECT".to_string()),
+            all: vec!["HK 01".to_string(), "HK 02".to_string()],
+            delay: Some(88),
+            ..Default::default()
+        };
+        let node = crate::features::mihomo_controller::CoreProxy {
+            name: "HK 01".to_string(),
+            kind: "Vless".to_string(),
+            ..Default::default()
+        };
+        let selections = selections_from_proxies(&[group, node]);
+        assert_eq!(selections.len(), 1, "a node is not a group");
+        assert_eq!(
+            selections.get("我的策略"),
+            Some(&GroupSelection {
+                now: Some("HK 01".to_string()),
+                fixed: Some("HK 02".to_string()),
+                empty_fallback: Some("DIRECT".to_string()),
+                delay: Some(88),
+            })
+        );
     }
 }

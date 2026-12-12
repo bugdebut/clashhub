@@ -31,7 +31,7 @@ use crate::features::routing_rules::{
     self, RoutingRule, RuleGroup, RuleKind, RuleSet, RuleSetBehavior, RuleSetFormat, RuleSetKind,
 };
 use crate::pages::components::data_table::{
-    cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
+    cell, cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
 };
 use crate::pages::components::node_card::soft_tag;
 use crate::pages::policy_groups::rule_set_names;
@@ -485,42 +485,43 @@ impl TableDelegate for RuleDelegate {
     ) -> impl IntoElement {
         let key = self.shell.key_at(col_ix);
         let id = format!("routing-rule-cell-{row_ix}-{col_ix}");
-        let cell: AnyElement = match (key, self.row(row_ix)) {
+        let content: AnyElement = match (key, self.row(row_ix)) {
             ("kind", Some(row)) => cell_text(id.clone(), row.kind.clone(), None),
+            // The rule is written in lines ✓, so the cell holds a box of its
+            // own ✓ — the box stands in the middle of the row ✓.
             ("content", Some(row)) => {
-                let mut content = div()
+                let mut lines = div()
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .child(div().text_sm().truncate().child(row.content.clone()));
                 if row.shadowed {
-                    content = content.child(
+                    lines = lines.child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().warning)
                             .child("这条规则匹配所有请求，后面的规则不会生效。"),
                     );
                 }
-                content.into_any_element()
+                cell(id.clone(), lines.into_any_element())
             }
             ("target", Some(row)) => cell_text(id.clone(), row.target.clone(), None),
+            // The state of the rule is a tag ✓, so the cell holds a box of its
+            // own ✓ — the box stands in the middle of the row ✓.
             ("state", Some(row)) => {
-                if row.enabled {
-                    soft_tag(cx.theme().success)
-                        .child("已启用")
-                        .into_any_element()
+                let (color, label) = if row.enabled {
+                    (cx.theme().success, "已启用")
                 } else {
-                    soft_tag(cx.theme().muted_foreground)
-                        .child("已停用")
-                        .into_any_element()
-                }
+                    (cx.theme().muted_foreground, "已停用")
+                };
+                cell(id.clone(), soft_tag(color).child(label).into_any_element())
             }
             _ => div().into_any_element(),
         };
         self.draggable(
             &format!("routing-rule-drag-{row_ix}-{col_ix}"),
             row_ix,
-            cell,
+            content,
             cx,
         )
     }

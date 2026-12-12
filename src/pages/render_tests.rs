@@ -364,11 +364,12 @@ fn the_rule_editor_opens(cx: &mut TestAppContext) {
     });
 }
 
-/// Clicking the delay of a node tests that node ✓.
+/// The delay of a node is plain text ✓, and the menu of the row tests it ✓.
 ///
-/// The delay of a row is clickable ✓, so one node alone can be tested ✓.
+/// The delay is read, not pressed ✓, so the cell is not a button ✓. The test
+/// of one node is in the menu of the row ✓, which a right click opens ✓.
 #[gpui_kit::test]
-fn clicking_the_delay_of_a_node_tests_it(cx: &mut TestAppContext) {
+fn the_menu_of_a_node_tests_its_delay(cx: &mut TestAppContext) {
     cx.update(init);
     let (window, app) = open(cx, Page::Nodes);
     let node = crate::features::subscription_manager::nodes::NodeEntry {
@@ -389,8 +390,29 @@ fn clicking_the_delay_of_a_node_tests_it(cx: &mut TestAppContext) {
                 };
         })
     });
+    draw(cx, window, |window, _cx| {
+        // The delay is plain text ✓, so the row holds no button ✓.
+        let row = window.within(("row", 0usize));
+        assert!(
+            row.find_all_by_role(gpui_kit::Role::Button).is_empty(),
+            "the delay of a node is a button"
+        );
+    });
+    // A right click on the row opens the menu of the row ✓.
     draw(cx, window, |window, cx| {
-        window.click("node-cell-0-1-delay", cx);
+        window.right_click(("row", 0usize), cx);
+    });
+    cx.run_until_parked();
+    draw(cx, window, |window, _cx| {
+        let menu = window.within("popup-menu");
+        assert!(
+            menu.try_find_by_label("测试延迟").is_some(),
+            "the menu of the node has no test of the delay"
+        );
+    });
+    // The test is in the menu ✓, so the node is tested from there ✓.
+    draw(cx, window, |window, cx| {
+        window.within("popup-menu").click(0usize, cx);
     });
     let running = cx.update(|cx| app.read(cx).subscriptions.latency_running);
     assert!(running, "the node is being tested");

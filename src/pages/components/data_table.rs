@@ -25,6 +25,23 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::TextStyleRefinement;
 use gpui_kit::*;
 
+/// A cell whose content stands in the middle of the row ✓.
+///
+/// The table draws the cell as a plain box ✓, so the content of a cell would
+/// stick to the top of the row ✓ — this puts it in the middle ✓.
+///
+/// The id is the id of the cell ✓, so the selection and the hover of the table
+/// can tell the cells apart ✓.
+pub fn cell(id: impl Into<ElementId>, content: impl IntoElement) -> AnyElement {
+    div()
+        .id(id)
+        .h_full()
+        .flex()
+        .items_center()
+        .child(content)
+        .into_any_element()
+}
+
 /// The text of a cell ✓.
 ///
 /// The text is drawn with [`SelectableText`] ✓, so the reader can select it
@@ -33,16 +50,27 @@ use gpui_kit::*;
 ///
 /// The style is optional ✓: without one ✓ the text is drawn the way the table
 /// draws it ✓.
+///
+/// The text stands in the middle of the row ✓ — the table draws the cell as a
+/// plain box ✓, so the text would stick to the top of the row ✓.
 pub fn cell_text(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     style: Option<TextStyleRefinement>,
 ) -> AnyElement {
     let element = SelectableText::new(id, text);
-    match style {
-        Some(style) => element.text_style(style).into_any_element(),
-        None => element.into_any_element(),
-    }
+    let element = match style {
+        Some(style) => element.text_style(style),
+        None => element,
+    };
+    // The text cannot be styled on its own ✓, so it sits in a box ✓, and the
+    // box stands in the middle of the row ✓.
+    div()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(element)
+        .into_any_element()
 }
 
 /// One column of a table.

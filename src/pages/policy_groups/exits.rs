@@ -171,7 +171,11 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
 
 /// The tree of the exit groups and the table of what the picked one holds.
 fn tree_and_table(app: &App, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
-    let nodes = tree_table::exit_tree_nodes(&app.node_groups.groups, &app.node_groups.members);
+    let nodes = tree_table::exit_tree_nodes(
+        &app.node_groups.groups,
+        &app.node_groups.members,
+        &app.policy_groups.selections,
+    );
     let selection = tree_table::settled_selection(app.node_groups.tree_selected.as_deref(), &nodes);
     let rows = tree_table::rows_for_selection(
         selection.as_deref(),
@@ -267,6 +271,8 @@ fn tree_menu(
             let group = group.clone();
             move |_, window, cx| open_group_dialog(window, cx, Some(group.clone()))
         }))
+        // The group is tested as a group ✓.
+        .item(tree_table::test_group_item(&group_id))
         .item(
             PopupMenuItem::new(if enabled {
                 "禁用出口分组"
