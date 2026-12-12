@@ -756,24 +756,29 @@ impl TableDelegate for ServiceDelegate {
         // The id of the text ✓, so the selection can tell the cells apart ✓.
         let id = format!("unlock-check-cell-{row_ix}-{col_ix}");
         let content = match key {
-            // The country is written with the flag of it.
+            // The country is written with the flag of it ✓ — the flag and
+            // the name are a box of their own ✓, so the box stands in the
+            // middle of the row ✓.
             "country" => {
                 let flag = flags::flag(&text, cx);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(match flag {
-                        Some(image) => img(ImageSource::Render(image))
-                            .size(px(flags::WIDTH))
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
-                        None => div().size(px(flags::WIDTH)).into_any_element(),
-                    })
-                    .child(crate::pages::components::data_table::cell_text(
-                        id, text, None,
-                    ))
-                    .into_any_element()
+                crate::pages::components::data_table::cell(
+                    format!("{id}-flag"),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(match flag {
+                            Some(image) => img(ImageSource::Render(image))
+                                .size(px(flags::WIDTH))
+                                .object_fit(ObjectFit::Contain)
+                                .into_any_element(),
+                            None => div().size(px(flags::WIDTH)).into_any_element(),
+                        })
+                        .child(crate::pages::components::data_table::cell_text(
+                            id, text, None,
+                        ))
+                        .into_any_element(),
+                )
             }
             // The verdict is coloured, so it is seen at once.
             "status" => {

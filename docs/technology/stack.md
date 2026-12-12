@@ -10,6 +10,59 @@
 
 本文件是项目当前采用技术的事实清单。技术升级后，应更新本文件，不要仅依赖 `Cargo.toml` 推断用途和架构约束。
 
+## 开发工具与门禁
+
+### GitHub Actions（CI）
+
+- **名称与用途：** `.github/workflows/ci.yml` 跑项目的四道门禁 ✓（格式化 ✓、编译 ✓、测试 ✓、静态检查 ✓）。
+- **采用状态：** 已采用 ✓。
+- **版本策略：** 工作流固定在 `actions/checkout@v5` ✓、`dtolnay/rust-toolchain@master` ✓、
+  `Swatinem/rust-cache@v2` ✓；Rust 的通道与组件由根目录的 `rust-toolchain.toml` 决定 ✓。
+- **覆盖范围：** `push` 与 `pull_request` 都对 `main` 与 `dev` 触发 ✓；
+  门禁在 `macos-latest` 与 `windows-latest` 上**各跑一遍** ✓（矩阵并行 ✓，`fail-fast` 关掉 ✓）。
+- **采用理由：** 程序在 macOS 与 Windows 上都跑 ✓，跟系统说话的那部分代码在 `cfg` 后面 ✓，
+  只在一个平台上编译过就等于另一半没人检查 ✓。
+- **未选替代方案：** 只在 macOS 上跑 ✓（Windows 的代码一直没有反馈 ✓）；
+  拆成两个工作流文件 ✓（内容重复 ✓）。
+- **官方文档：** https://docs.github.com/actions
+- **验证命令：** 推送 `dev` 之后看两个矩阵作业的结果 ✓；本地先跑 `scripts/check.ps1` ✓。
+- **风险：** Windows 的 runner 跑在会话 0 里 ✓，页面测试要开窗 ✓ → 真跑不通时把 `cargo test`
+  挪回 macOS ✓，Windows 只留 `check` 与 `clippy` ✓。
+- **回退：** 把 `matrix` 去掉 ✓、把 `dev` 从 `branches` 里去掉 ✓。
+
+### 门禁脚本
+
+- **名称与用途：** `scripts/check.ps1`（Windows ✓）与 `scripts/check.sh`（macOS/Linux ✓）
+  是四道门禁的**唯一入口** ✓：依次跑 ✓、各自打印退出码 ✓、有一道没过就以非零码退出 ✓。
+- **采用状态：** 已采用 ✓；CI 跑的就是这两个脚本 ✓（本地与 CI 永远一致 ✓）。
+- **版本策略：** 只用 PowerShell 与 bash 自带的东西 ✓，不装新的依赖 ✓。
+- **适用模块：** 只有仓库根目录 ✓；不碰产品代码 ✓。
+- **采用理由：** 四道门禁每次都要手拼「先调 `vcvars64.bat` ✓，再逐条跑 cargo ✓」的长命令 ✓。
+- **未选替代方案：** `cargo xtask` ✓（要多一个 crate ✓）；justfile ✓（多一个工具 ✓）；
+  只在 CI 里写四条 cargo ✓（本地与 CI 会慢慢不一样 ✓）。
+- **验证命令：** `pwsh -NoProfile -File scripts\check.ps1` ✓；`bash scripts/check.sh` ✓。
+- **风险：** 找 `vcvars64.bat` 的方式会过时 ✓ → 先问 `vswhere.exe` ✓ 再扫常见目录 ✓，
+  找不到就明说 ✓，不猜 ✓。
+- **回退：** 删掉两个脚本 ✓，CI 改回直接写四条 cargo ✓。
+
+### 隔离验证工具
+
+- **名称与用途：** `scripts/verify/` 下的三个脚本 ✓：`prepare-appdata.ps1`（隔离的数据目录 ✓）、
+  `fake-core.ps1`（假内核 ✓）、`capture.ps1`（截图 ✓、点击 ✓、滚轮 ✓）。
+- **采用状态：** 已采用 ✓；只在手工验证时用 ✓，**不进 CI** ✓。
+- **版本策略：** 只用 PowerShell 与系统自带的 sqlite3 ✓；不新增依赖 ✓。
+- **适用模块：** 只有仓库根目录 ✓。
+- **采用理由：** 这些脚本原来放在 `target/` 下 ✓，一次清理就没了 ✓（本轮丢过两轮 ✓）。
+- **未选替代方案：** 写成 Rust 的集成测试 ✓（要驱动真的窗口 ✓，会把「手工看一眼」塞进 CI ✓，慢且脆 ✓）。
+- **官方文档：** 用法写在 `scripts/verify/README.md` ✓。
+- **验证命令：** `pwsh -NoProfile -File scripts\verify\prepare-appdata.ps1` ✓、
+  `pwsh -NoProfile -File scripts\verify\fake-core.ps1` ✓、
+  `pwsh -NoProfile -File scripts\verify\capture.ps1 -Action list` ✓。
+- **风险：** 假内核只过 TCP ✓，程序走的是本地套接字 ✓（ADR 0036 ✓）→ 副本的 `runtime.yaml`
+  里要去掉本地套接字 ✓、改用 `external-controller` ✓；程序改了设置会重写那个文件 ✓ →
+  重跑一次 `prepare-appdata.ps1` 即可 ✓。
+- **回退：** 删掉 `scripts/verify/` ✓，产品代码不受影响 ✓。
+
 ## 当前技术
 
 | 技术 | 状态 | 版本/策略 | 用途 | 使用边界 | 官方文档 |

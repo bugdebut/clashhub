@@ -9,7 +9,6 @@
 //! closed, and it follows the core, because the program draws every window
 //! again when a new sample of the traffic arrives.
 
-use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::StyledExt as _;
@@ -82,8 +81,6 @@ struct FloatingTarget {
     drag: Option<Task<()>>,
     /// Where the window was the last time it was moved, in points.
     last_position: Option<(f32, f32)>,
-    /// The task that reads the report of the address.
-    report: Option<Task<()>>,
     /// When the pointer was pressed on the window the last time, and where.
     last_press: Option<(Instant, Point<Pixels>)>,
 }
@@ -194,46 +191,19 @@ fn bounds(cx: &App) -> Bounds<Pixels> {
 
 /// Asks for the report of the address the machine goes out by.
 ///
-/// The site takes a while, so the report is asked on a thread of its own ✓.
-/// The window shows the score as soon as the report is there ✓.
+/// The report belongs to the program and not to the floating window, so the
+/// window does not read it of its own: it asks the program for it, and the
+/// program reads the report again when the node the machine goes out by
+/// changes.
+///
+/// A report that is already there is left alone: the program reads it again
+/// when it has to.
 fn refresh_report(cx: &mut App) {
     let state = cx.default_global::<CleanIpState>();
     if state.report.is_some() || state.loading {
         return;
     }
-    state.loading = true;
-    let (tx, rx) = channel::<Result<crate::features::cleanip::Report, String>>();
-    std::thread::spawn(move || {
-        let _ = tx.send(crate::features::cleanip::fetch());
-    });
-    let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
-        match rx.try_recv() {
-            Ok(result) => {
-                cx.update(|cx: &mut App| {
-                    let state = cx.default_global::<CleanIpState>();
-                    state.loading = false;
-                    match result {
-                        Ok(report) => {
-                            state.report = Some(report);
-                            state.error = None;
-                        }
-                        Err(error) => {
-                            state.error = Some(error);
-                        }
-                    }
-                    cx.refresh_windows();
-                });
-                break;
-            }
-            Err(_) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
-            }
-        }
-    });
-    // Dropping the task stops it, so it is kept.
-    cx.default_global::<FloatingTarget>().report = Some(task);
+    crate::features::cleanip::refresh(cx);
 }
 
 /// Whether the pointer was pressed a second time in a row.

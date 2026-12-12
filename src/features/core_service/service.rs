@@ -14,6 +14,18 @@ use std::path::{Path, PathBuf};
 
 use crate::features::core_manager;
 
+/// What the service does after it has answered ✓.
+///
+/// The service can be told to go away ✓: it stops the core it runs ✓ and then
+/// stops itself ✓, so nothing is left behind ✓ when the program quits ✓.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Afterwards {
+    /// The service keeps running ✓.
+    Stay,
+    /// The service stops itself ✓ once the answer is written ✓.
+    Stop,
+}
+
 /// The plist launchd needs to run the service ✓.
 #[cfg(target_os = "macos")]
 pub fn plist(binary: &Path, data_dir: &Path) -> String {
@@ -152,10 +164,32 @@ fn run_over_socket(data_dir: &Path) -> Result<(), String> {
         let Ok(stream) = stream else {
             continue;
         };
-        serve_one(stream, data_dir);
+        if serve_one(stream, data_dir) == Afterwards::Stop {
+            // The service was told to go away ✓: it leaves launchd first ✓
+            // (macOS ✓), so it is not started again ✓.
+            stop_the_service_itself();
+            break;
+        }
     }
     Ok(())
 }
+
+/// The service stops itself ✓.
+///
+/// On macOS the service is a daemon of launchd ✓, and launchd starts it again
+/// right away ✓ when it goes away ✓. The service takes itself out of launchd
+/// first ✓, so it really stays away ✓. It does not wait for the command ✓:
+/// launchd waits for the service to go away ✓, so waiting would be a deadlock ✓.
+#[cfg(target_os = "macos")]
+fn stop_the_service_itself() {
+    let _ = std::process::Command::new("launchctl")
+        .args(["bootout", &format!("system/{}", super::SERVICE_LABEL)])
+        .spawn();
+}
+
+/// The service stops itself ✓ (there is nothing to do but go away ✓).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stop_the_service_itself() {}
 
 /// Whether the one who connects may talk to the service.
 ///
@@ -185,18 +219,20 @@ fn may_talk(stream: &std::os::unix::net::UnixStream, data_dir: &Path) -> bool {
 
 /// Reads the command of one connection, does it and writes the answer back ✓.
 #[cfg(unix)]
-fn serve_one(mut stream: std::os::unix::net::UnixStream, data_dir: &Path) {
+fn serve_one(mut stream: std::os::unix::net::UnixStream, data_dir: &Path) -> Afterwards {
     if !may_talk(&stream, data_dir) {
         // Somebody else on this computer: the service does nothing for them.
         let _ = writeln!(stream, "错");
-        return;
+        return Afterwards::Stay;
     }
     let mut command = String::new();
     if BufReader::new(&mut stream).read_line(&mut command).is_err() {
-        return;
+        return Afterwards::Stay;
     }
     // The answer goes back over the same connection ✓.
-    let _ = writeln!(stream, "{}", answer_for(command.trim(), data_dir));
+    let (answer, afterwards) = answer_for(command.trim(), data_dir);
+    let _ = writeln!(stream, "{answer}");
+    afterwards
 }
 
 /// The security of the pipe the service listens on ✓.
@@ -315,7 +351,10 @@ fn pipe_security() -> Result<PipeSecurity, String> {
 /// after every answer ✗ is missing for a moment ✗, and a client that comes in
 /// that moment ✗ is turned away ✗.
 #[cfg(windows)]
-pub(super) fn serve(pipe: &str, mut reply: impl FnMut(&str) -> String) -> Result<(), String> {
+pub(super) fn serve(
+    pipe: &str,
+    mut reply: impl FnMut(&str) -> (String, Afterwards),
+) -> Result<(), String> {
     use std::os::windows::io::FromRawHandle;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_NO_DATA, ERROR_PIPE_CONNECTED};
@@ -376,7 +415,7 @@ pub(super) fn serve(pipe: &str, mut reply: impl FnMut(&str) -> String) -> Result
         let mut reader = BufReader::new(&file);
         let mut command = String::new();
         let _ = reader.read_line(&mut command);
-        let answer = reply(command.trim());
+        let (answer, afterwards) = reply(command.trim());
         let mut stream = reader.into_inner();
         let _ = writeln!(stream, "{answer}");
         let _ = stream.flush();
@@ -388,16 +427,28 @@ pub(super) fn serve(pipe: &str, mut reply: impl FnMut(&str) -> String) -> Result
             // The next client may connect once this one is disconnected ✓.
             let _ = DisconnectNamedPipe(pipe_handle);
         }
+        // The service was told to go away ✓: the answer is written ✓, so the
+        // client has it ✓, and the service stops itself ✓.
+        if afterwards == Afterwards::Stop {
+            return Ok(());
+        }
     }
 }
 
 /// Does what the command says and answers 好 ✓ (it worked ✓) or 错 ✓ (it did
 /// not ✓) ✓.
-fn answer_for(command: &str, data_dir: &Path) -> String {
+fn answer_for(command: &str, data_dir: &Path) -> (String, Afterwards) {
+    let mut afterwards = Afterwards::Stay;
     let result = match command {
         "start" => start_core(data_dir),
         "stop" => stop_core(data_dir),
         "restart" => stop_core(data_dir).and_then(|_| start_core(data_dir)),
+        "quit" => {
+            // The core goes first ✓, the service itself after it ✓: the answer
+            // says the core is stopped ✓, and the client may rely on it ✓.
+            afterwards = Afterwards::Stop;
+            stop_core(data_dir)
+        }
         #[cfg(target_os = "macos")]
         other => match other.strip_prefix("proxy ") {
             Some(json) => apply_proxy(json, data_dir),
@@ -406,14 +457,15 @@ fn answer_for(command: &str, data_dir: &Path) -> String {
         #[cfg(not(target_os = "macos"))]
         other => Err(format!("不知道的命令：{other}")),
     };
-    match result {
+    let answer = match result {
         Ok(()) => "好".to_string(),
         Err(error) => {
             // The reason goes into the log ✓, so it can be looked at ✓.
             report(&error);
             "错".to_string()
         }
-    }
+    };
+    (answer, afterwards)
 }
 
 /// Puts the system proxy on the system, the way the program asks ✓.

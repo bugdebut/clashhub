@@ -415,10 +415,10 @@ pub fn build_runtime(
         runtime.insert(Value::from(RULE_PROVIDERS), Value::Mapping(providers));
     }
 
-    // The core's RESTful interface listens on a local socket, so no network
-    // port has to be opened for it. The HTTP address of the controller is
-    // left out: the program talks to its core through the socket alone.
-    runtime.remove(Value::from("external-controller"));
+    // The program talks to its core through the local socket ✓, so the local
+    // socket is written here ✓. The address of the HTTP controller is the
+    // user's ✓: it is written as it is ✓, and the kernel opens the port the
+    // user asked for ✓.
     if let Some(local) = local_controller() {
         runtime.insert(local.0, local.1);
     }
@@ -1255,18 +1255,6 @@ pub fn regenerate(
         Ok(runtime) => {
             if let Err(error) = write_runtime(path, &runtime.value) {
                 return Err(format!("生成运行时配置失败：{error}"));
-            }
-            // The address of the controller is the program's own: the core is
-            // reached through the local socket. An address in the custom
-            // configuration is said out loud, so it is not ignored in silence.
-            if custom
-                .as_mapping()
-                .is_some_and(|mapping| mapping.contains_key(Value::from("external-controller")))
-            {
-                crate::features::logging::info(
-                    "core",
-                    "自定义配置里的 external-controller 已被忽略：程序只用本地套接字和内核说话，内核不开网络端口",
-                );
             }
             problems.extend(runtime.warnings);
             Ok(problems)
@@ -3474,17 +3462,40 @@ mod tests {
         );
     }
 
+    /// The address of the controller is the user's ✓, so the core takes it ✓:
+    /// an empty one ✓ leaves the port closed ✓, a filled one ✓ opens it ✓.
     #[test]
-    fn the_http_address_of_the_controller_is_not_written_into_the_runtime_config() {
+    fn the_core_takes_the_address_of_the_controller() {
+        let Ok(executable) = crate::features::core_manager::mihomo_path_on_this_machine() else {
+            return;
+        };
+        let data_dir = crate::features::core_manager::app_data_dir().unwrap();
+        for address in ["", "127.0.0.1:19099"] {
+            let custom = custom(&format!("external-controller: {address}\n"));
+            let runtime = build(&custom, &[]).unwrap();
+            let result = crate::features::core_check::check_with_core(
+                &executable,
+                &data_dir,
+                &runtime.value,
+            );
+            assert!(result.is_ok(), "the core refuses {address}: {result:?}");
+        }
+    }
+
+    /// The address of the controller is the user's ✓, so it is written into the
+    /// runtime configuration ✓ and the kernel opens the port ✓.
+    #[test]
+    fn the_address_of_the_controller_is_written_into_the_runtime_config() {
         let custom = custom("external-controller: 127.0.0.1:9090\n");
         let runtime = build(&custom, &[]).unwrap();
         let mapping = runtime.value.as_mapping().unwrap();
-        // The program talks to its core through the local socket ✓, so the
-        // core opens no network port ✓.
-        assert!(
-            !mapping.contains_key("external-controller"),
-            "the core opens no network port: {mapping:?}"
+        assert_eq!(
+            mapping.get("external-controller"),
+            Some(&Value::from("127.0.0.1:9090")),
+            "the user asked for this port: {mapping:?}"
         );
+        // The program talks to its core through the local socket ✓, so the
+        // local socket is written as well ✓.
         assert!(
             mapping.contains_key("external-controller-unix")
                 || mapping.contains_key("external-controller-pipe"),

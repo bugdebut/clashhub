@@ -762,11 +762,19 @@ impl TableDelegate for ProbeDelegate {
                 }),
             ),
             // The country of the address and the data centre are shown with
-            // the flag of the place they are in.
-            "loc" => place_view(&id, &text, None, cx),
+            // the flag of the place they are in ✓ — the flag and the name are
+            // a box of their own ✓, so the box stands in the middle of the
+            // row ✓.
+            "loc" => crate::pages::components::data_table::cell(
+                id.clone(),
+                place_view(&id, &text, None, cx),
+            ),
             "colo" => {
                 let country = exit_check::colo_country(&text).unwrap_or_default();
-                place_view(&id, &text, Some(country), cx)
+                crate::pages::components::data_table::cell(
+                    id.clone(),
+                    place_view(&id, &text, Some(country), cx),
+                )
             }
             // A site that answered is green, a site that did not is grey.
             "outcome" => {

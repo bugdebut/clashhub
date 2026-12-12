@@ -9,26 +9,28 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::base::plot::label::measure_text_width;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
 use gpui_kit::component::tree::{Tree, TreeItem, TreeState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
+use gpui_kit::TextStyleRefinement;
 use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::node_groups::{GroupKind, NodeGroup};
 use crate::features::node_latency::Latency;
-use crate::features::policy_groups::{PolicyGroup, PolicyMember, DEFAULT_GROUP_ID, DIRECT, REJECT};
+use crate::features::policy_groups::{
+    GroupSelection, PolicyGroup, PolicyMember, DEFAULT_GROUP_ID, DIRECT, REJECT,
+};
 use crate::features::subscription_manager::nodes::{protocol_label, NodeCaps, NodeEntry};
 use crate::pages::components::data_table::{
-    cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
+    cell, cell_text, ShellDelegate, TableColumn, TableControls, TableShell,
 };
 use crate::pages::components::icon_picker::group_icon_sized;
 use crate::pages::components::node_card::{delay_text, ClickAction};
@@ -57,11 +59,15 @@ pub fn exit_tree_id(group_id: &str) -> String {
 ///
 /// `group_nodes` holds the nodes of every exit group. The program works them
 /// out when the groups or the nodes change, so the page only reads them.
+///
+/// `selections` holds what the core says about every group ✓, so the tree can
+/// show which member a group points at ✓.
 pub fn policy_tree_nodes(
     policies: &[PolicyGroup],
     fallback: Option<&PolicyGroup>,
     exits: &[NodeGroup],
     group_nodes: &HashMap<String, Vec<String>>,
+    selections: &HashMap<String, GroupSelection>,
 ) -> Vec<TreeNode> {
     let built_in = policies.iter().find(|policy| policy.id == DEFAULT_GROUP_ID);
     let mut tree: Vec<TreeNode> = policies
@@ -73,12 +79,14 @@ pub fn policy_tree_nodes(
             kind: Some(policy.kind.label().to_string()),
             count: None,
             disabled: !policy.enabled,
+            current: current_of(selections, &policy.name),
             children: exit_children(
                 &policy.members,
                 &policy.id,
                 &policy_tree_id(&policy.id),
                 exits,
                 group_nodes,
+                selections,
             ),
         })
         .collect();
@@ -89,6 +97,7 @@ pub fn policy_tree_nodes(
             FALLBACK_ID,
             exits,
             group_nodes,
+            selections,
         );
         // The built-in group with the exit groups is one of its members ✓, so
         // it is a node of the tree of its own ✓.
@@ -107,6 +116,7 @@ pub fn policy_tree_nodes(
                         kind: Some(built_in.kind.label().to_string()),
                         count: None,
                         disabled: !built_in.enabled,
+                        current: current_of(selections, &built_in.name),
                         children: Vec::new(),
                     },
                 );
@@ -120,6 +130,7 @@ pub fn policy_tree_nodes(
             kind: Some(GroupKind::Select.label().to_string()),
             count: None,
             disabled: false,
+            current: current_of(selections, &fallback.name),
             children,
         });
     }
@@ -128,9 +139,13 @@ pub fn policy_tree_nodes(
 
 /// The tree of the exit groups: every group under one root that stands for all
 /// of them.
+///
+/// `selections` holds what the core says about every group ✓, so the tree can
+/// show which member a group points at ✓.
 pub fn exit_tree_nodes(
     exits: &[NodeGroup],
     group_nodes: &HashMap<String, Vec<String>>,
+    selections: &HashMap<String, GroupSelection>,
 ) -> Vec<TreeNode> {
     let mut tree = vec![TreeNode {
         id: EXIT_ALL_ID.to_string(),
@@ -139,12 +154,13 @@ pub fn exit_tree_nodes(
         kind: None,
         count: Some(exits.len()),
         disabled: false,
+        current: None,
         children: Vec::new(),
     }];
     tree.extend(
         exits
             .iter()
-            .map(|group| exit_node(group, None, group_nodes)),
+            .map(|group| exit_node(group, None, group_nodes, selections)),
     );
     tree
 }
@@ -239,6 +255,7 @@ fn exit_children(
     parent: &str,
     exits: &[NodeGroup],
     group_nodes: &HashMap<String, Vec<String>>,
+    selections: &HashMap<String, GroupSelection>,
 ) -> Vec<TreeNode> {
     members
         .iter()
@@ -250,7 +267,7 @@ fn exit_children(
             PolicyMember::Group { id } => exits
                 .iter()
                 .find(|group| group.id == *id)
-                .map(|group| exit_node(group, Some(parent), group_nodes)),
+                .map(|group| exit_node(group, Some(parent), group_nodes, selections)),
             // The single nodes are in the table, not in the tree.
             PolicyMember::Node { .. } => None,
         })
@@ -265,6 +282,7 @@ fn exit_node(
     group: &NodeGroup,
     parent: Option<&str>,
     group_nodes: &HashMap<String, Vec<String>>,
+    selections: &HashMap<String, GroupSelection>,
 ) -> TreeNode {
     let id = exit_tree_id(&group.id);
     TreeNode {
@@ -277,8 +295,28 @@ fn exit_node(
         kind: Some(group.kind.label().to_string()),
         count: Some(group_nodes.get(&group.id).map_or(0, Vec::len)),
         disabled: !group.enabled,
+        current: current_of(selections, &group.name),
         children: Vec::new(),
     }
+}
+
+/// The member a group points at, as the core says it.
+///
+/// The core says which member the group uses now ✓; when it says none ✓, the
+/// pinned member is shown instead ✓ — and marked as pinned ✓, so the user can
+/// tell the two apart ✓.
+fn current_of(selections: &HashMap<String, GroupSelection>, name: &str) -> Option<CurrentMember> {
+    let selection = selections.get(name)?;
+    if let Some(name) = selection.now.clone() {
+        return Some(CurrentMember {
+            name,
+            pinned: false,
+        });
+    }
+    selection
+        .fixed
+        .clone()
+        .map(|name| CurrentMember { name, pinned: true })
 }
 
 /// The rows of the members of a group, in the order they were picked.
@@ -501,6 +539,15 @@ pub fn can_drag(id: &str, _parent: &str) -> bool {
     !is_builtin_node(id)
 }
 
+/// The member a group points at, as the core says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentMember {
+    /// The name of the member the core knows.
+    pub name: String,
+    /// Whether the member is the pinned one, so the row can mark it.
+    pub pinned: bool,
+}
+
 /// One node of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeNode {
@@ -514,6 +561,8 @@ pub struct TreeNode {
     pub kind: Option<String>,
     /// A disabled group is still in the tree, but it is not used.
     pub disabled: bool,
+    /// The member the group points at, when the core says which one it is.
+    pub current: Option<CurrentMember>,
     pub children: Vec<TreeNode>,
 }
 
@@ -553,6 +602,78 @@ pub struct Owner {
     pub manual_nodes: bool,
 }
 
+/// What can be tested: an exit group or a single node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestTarget {
+    /// An exit group, by the id the program keeps it by.
+    ExitGroup(String),
+    /// A node, by the provider it belongs to and the name the core knows it by.
+    Node { provider: String, name: String },
+}
+
+/// Works out what a member of a group can be tested as.
+///
+/// A member that is an exit group is tested as a group ✓; a member that is a
+/// node is tested as that node ✓ — with the provider it belongs to ✓, so the
+/// core finds it ✓.
+pub fn test_target(app: &App, member: &str) -> Option<TestTarget> {
+    if let Some(group) = app
+        .node_groups
+        .groups
+        .iter()
+        .find(|group| group.name == member)
+    {
+        return Some(TestTarget::ExitGroup(group.id.clone()));
+    }
+    let node = app.nodes.iter().find(|node| node.runtime_name == member)?;
+    Some(TestTarget::Node {
+        provider: node.subscription.clone(),
+        name: node.runtime_name.clone(),
+    })
+}
+
+/// Tests what a target is ✓.
+fn run_test(target: TestTarget, app: &mut App, cx: &mut Context<App>) {
+    match target {
+        TestTarget::ExitGroup(id) => app.measure_group_latency(id, cx),
+        TestTarget::Node { provider, name } => app.measure_node_speed(provider, name, cx),
+    }
+}
+
+/// The item of the menu that tests what a group points at ✓.
+///
+/// The member the group points at is the one that is tested ✓: an exit group
+/// is tested as a group ✓, a node is tested as that node ✓.
+pub fn test_item(app: &App, group: &str) -> Option<PopupMenuItem> {
+    let member = app
+        .policy_groups
+        .selections
+        .get(group)
+        .and_then(|selection| selection.now.clone().or_else(|| selection.fixed.clone()))?;
+    let target = test_target(app, &member)?;
+    Some(
+        PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
+            let Some(app) = app_entity(window, cx) else {
+                return;
+            };
+            app.update(cx, |app, cx| run_test(target.clone(), app, cx));
+        }),
+    )
+}
+
+/// The item of the menu that tests an exit group ✓.
+pub fn test_group_item(group_id: &str) -> PopupMenuItem {
+    let group_id = group_id.to_string();
+    PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
+        let Some(app) = app_entity(window, cx) else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            app.measure_group_latency(group_id.clone(), cx)
+        });
+    })
+}
+
 /// How the rows of a table can be put into another order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowOrder {
@@ -575,6 +696,9 @@ pub struct RowDrag {
     pub label: String,
 }
 
+/// What the delay cell says while the node is being tested ✓.
+const TESTING_TEXT: &str = "测速中…";
+
 /// The columns of the table: the key, the name and the width.
 const COLUMNS: [(&str, &str, f32); 7] = [
     ("pick", "", 44.),
@@ -583,7 +707,7 @@ const COLUMNS: [(&str, &str, f32); 7] = [
     ("delay", "延迟", 100.),
     ("protocol", "协议", 100.),
     ("subscription", "订阅", 180.),
-    ("caps", "能力", 140.),
+    ("caps", "能力", 200.),
 ];
 
 /// The delegate of the table of the members.
@@ -605,8 +729,8 @@ pub struct MemberDelegate {
     caps: HashMap<String, NodeCaps>,
     /// The node that is being tested right now.
     testing: Option<String>,
-    /// The node every group points at, by the name of the group.
-    picked: HashMap<String, String>,
+    /// What the core says about every group, by the name of the group.
+    selections: HashMap<String, GroupSelection>,
     /// The member the group points at.
     active: Option<String>,
     /// The exit groups that are ticked for the batch action.
@@ -705,7 +829,7 @@ impl MemberDelegate {
             latency: HashMap::new(),
             caps: HashMap::new(),
             testing: None,
-            picked: HashMap::new(),
+            selections: HashMap::new(),
             active: None,
             ticked: Vec::new(),
             drag_over: None,
@@ -725,7 +849,7 @@ impl MemberDelegate {
         latency: &HashMap<String, Latency>,
         caps: &HashMap<String, NodeCaps>,
         testing: Option<&str>,
-        picked: &HashMap<String, String>,
+        selections: &HashMap<String, GroupSelection>,
         active: Option<&str>,
         ticked: &[String],
     ) -> bool {
@@ -737,7 +861,7 @@ impl MemberDelegate {
             && self.latency == *latency
             && self.caps == *caps
             && self.testing == testing
-            && self.picked == *picked
+            && self.selections == *selections
             && self.active == active
             && self.ticked == ticked
         {
@@ -749,7 +873,7 @@ impl MemberDelegate {
         self.latency = latency.clone();
         self.caps = caps.clone();
         self.testing = testing;
-        self.picked = picked.clone();
+        self.selections = selections.clone();
         self.active = active;
         self.ticked = ticked.to_vec();
         self.rebuild_rows();
@@ -848,7 +972,8 @@ impl MemberDelegate {
     fn delay_name_of(&self, row: &MemberRow) -> Option<String> {
         match row {
             MemberRow::Node { name, .. } => Some(name.clone()),
-            MemberRow::Group { name, .. } => self.picked.get(name).cloned(),
+            // The delay of a group is the delay of the node it points at.
+            MemberRow::Group { name, .. } => self.selections.get(name).and_then(|s| s.now.clone()),
             MemberRow::Core { .. } => None,
         }
     }
@@ -876,11 +1001,11 @@ impl MemberDelegate {
         };
         let rows = &self.rows;
         let latency = &self.latency;
-        let picked = &self.picked;
+        let selections = &self.selections;
         let delay = |row: &MemberRow| -> Option<u128> {
             let name = match row {
                 MemberRow::Node { name, .. } => Some(name.clone()),
-                MemberRow::Group { name, .. } => picked.get(name).cloned(),
+                MemberRow::Group { name, .. } => selections.get(name).and_then(|s| s.now.clone()),
                 MemberRow::Core { .. } => None,
             }?;
             match latency.get(&name) {
@@ -1068,9 +1193,13 @@ impl MemberDelegate {
     }
 
     /// The cell with the delay of the node the row shows.
+    ///
+    /// The delay is plain text ✓ — the colour of the bands says how fast the
+    /// node is ✓. A node that is being tested ✓ has no delay yet ✓, so the
+    /// cell says so ✓ instead of the delay ✓.
     fn delay_cell(
         &self,
-        id: &str,
+        id: String,
         row_ix: usize,
         cx: &mut Context<TableState<Self>>,
     ) -> AnyElement {
@@ -1080,44 +1209,25 @@ impl MemberDelegate {
         let Some(name) = self.delay_name_of(row) else {
             return div().into_any_element();
         };
-        let provider = match row {
-            MemberRow::Node { subscription, .. } => Some(subscription.clone()),
-            // The delay of a group is the delay of the node it points at; it is
-            // only read here.
-            _ => None,
-        };
         let latency = self.latency.get(&name).cloned().unwrap_or(Latency::Pending);
-        if self.testing.as_deref() == Some(name.as_str()) {
-            return div()
+        let testing = self.testing.as_deref() == Some(name.as_str());
+        let (text, color) = delay_of(&latency, testing, cx.theme());
+        let text_id = SharedString::from(format!("{id}-text"));
+        cell(
+            id,
+            div()
+                .w_full()
                 .flex()
                 .items_center()
+                // The delays are numbers ✓, so they line up on the right ✓.
                 .justify_end()
-                .w(px(64.))
-                .child(Spinner::new().with_size(Size::Small))
-                .into_any_element();
-        }
-        let (text, color) = delay_text(&latency, cx.theme());
-        let Some(provider) = provider else {
-            return div()
-                .text_sm()
-                .text_color(color)
-                .child(text)
-                .into_any_element();
-        };
-        Button::new(SharedString::from(format!("{id}-delay")))
-            .label(text)
-            .text_color(color)
-            .ghost()
-            .on_click(move |_, window, cx| {
-                // Testing a node must not make the group use it.
-                cx.stop_propagation();
-                if let Some(app) = app_entity(window, cx) {
-                    app.update(cx, |app, cx| {
-                        app.measure_node_speed(provider.clone(), name.clone(), cx)
-                    });
-                }
-            })
-            .into_any_element()
+                .child(
+                    SelectableText::new(text_id, text).text_style(TextStyleRefinement {
+                        color: Some(color),
+                        ..Default::default()
+                    }),
+                ),
+        )
     }
 
     /// The text a screen reader reads for the cell.
@@ -1144,11 +1254,23 @@ impl MemberDelegate {
                 MemberRow::Node { subscription, .. } => subscription.clone(),
                 _ => String::new(),
             },
-            "caps" => match row {
-                MemberRow::Node { name, .. } => self.caps_text(name),
-                _ => String::new(),
-            },
+            "caps" => self
+                .caps_name_of(row)
+                .map(|name| self.caps_text(&name))
+                .unwrap_or_default(),
             _ => String::new(),
+        }
+    }
+
+    /// The name of the node whose capabilities the row shows.
+    ///
+    /// A group shows the capabilities of the node it points at ✓ — the same
+    /// node whose delay it shows ✓.
+    fn caps_name_of(&self, row: &MemberRow) -> Option<String> {
+        match row {
+            MemberRow::Node { name, .. } => Some(name.clone()),
+            MemberRow::Group { .. } => self.delay_name_of(row),
+            MemberRow::Core { .. } => None,
         }
     }
 
@@ -1159,11 +1281,41 @@ impl MemberDelegate {
         if caps.udp {
             parts.push("UDP");
         }
+        if caps.uot {
+            parts.push("UOT");
+        }
         if caps.xudp {
             parts.push("XUDP");
         }
+        if caps.tfo {
+            parts.push("TFO");
+        }
+        if caps.mptcp {
+            parts.push("MPTCP");
+        }
+        if caps.smux {
+            parts.push("SMUX");
+        }
+        if caps.alive {
+            parts.push("存活");
+        }
         parts.join(" · ")
     }
+}
+
+/// The delay of a node, as it is written, and the colour it is written in ✓.
+///
+/// A node that is being tested ✓ has no delay yet ✓, so the cell says so ✓
+/// instead of the delay ✓.
+fn delay_of(
+    latency: &Latency,
+    testing: bool,
+    theme: &gpui_kit::component::Theme,
+) -> (String, Hsla) {
+    if testing {
+        return (TESTING_TEXT.to_string(), theme.muted_foreground);
+    }
+    delay_text(latency, theme)
 }
 
 /// The columns of the table of the members.
@@ -1232,7 +1384,7 @@ impl TableDelegate for MemberDelegate {
         self.sort_rows();
     }
 
-    /// The menu of a row: a node can be tested.
+    /// The menu of a row: a node can be tested, and so can a group.
     fn context_menu(
         &mut self,
         row_ix: usize,
@@ -1240,23 +1392,59 @@ impl TableDelegate for MemberDelegate {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let Some(MemberRow::Node {
-            name, subscription, ..
-        }) = self.row(row_ix)
-        else {
-            return menu;
-        };
-        let provider = subscription.clone();
-        let name = name.clone();
-        menu.item(
-            PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
-                if let Some(app) = app_entity(window, cx) {
-                    app.update(cx, |app, cx| {
-                        app.measure_node_speed(provider.clone(), name.clone(), cx)
-                    });
-                }
-            }),
-        )
+        match self.row(row_ix) {
+            Some(MemberRow::Node {
+                name, subscription, ..
+            }) => {
+                let provider = subscription.clone();
+                let name = name.clone();
+                menu.item(
+                    PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| {
+                                app.measure_node_speed(provider.clone(), name.clone(), cx)
+                            });
+                        }
+                    }),
+                )
+            }
+            Some(MemberRow::Group { id, name, .. }) => {
+                // An exit group is tested as a group ✓; the built-in policy
+                // group is tested through the member it points at ✓.
+                let id = id.clone();
+                let name = name.clone();
+                menu.item(
+                    PopupMenuItem::new("测试延迟").on_click(move |_, window, cx| {
+                        let Some(app) = app_entity(window, cx) else {
+                            return;
+                        };
+                        app.update(cx, |app, cx| {
+                            let target =
+                                if id == DEFAULT_GROUP_ID {
+                                    let member = app.policy_groups.selections.get(&name).and_then(
+                                        |selection| {
+                                            selection
+                                                .now
+                                                .clone()
+                                                .or_else(|| selection.fixed.clone())
+                                        },
+                                    );
+                                    match member {
+                                        Some(member) => test_target(app, &member),
+                                        None => None,
+                                    }
+                                } else {
+                                    Some(TestTarget::ExitGroup(id.clone()))
+                                };
+                            if let Some(target) = target {
+                                run_test(target, app, cx);
+                            }
+                        });
+                    }),
+                )
+            }
+            _ => menu,
+        }
     }
 
     fn render_td(
@@ -1268,14 +1456,16 @@ impl TableDelegate for MemberDelegate {
     ) -> impl IntoElement {
         let key = self.shell.key_at(col_ix);
         let id = format!("member-cell-{row_ix}-{col_ix}");
-        let cell: AnyElement = match key {
-            "pick" => self.pick_cell(&id, row_ix),
-            "name" => self.name_cell(&id, row_ix, cx),
+        let content: AnyElement = match key {
+            // The cells the program draws itself stand in the middle of the
+            // row ✓.
+            "pick" => cell(format!("{id}-cell"), self.pick_cell(&id, row_ix)),
+            "name" => cell(format!("{id}-cell"), self.name_cell(&id, row_ix, cx)),
             "kind" => match self.row(row_ix) {
                 Some(MemberRow::Group { kind, .. }) => cell_text(id, kind.clone(), None),
                 _ => div().into_any_element(),
             },
-            "delay" => self.delay_cell(&id, row_ix, cx),
+            "delay" => self.delay_cell(id.clone(), row_ix, cx),
             "protocol" => match self.row(row_ix) {
                 Some(MemberRow::Node { kind, .. }) => cell_text(id, protocol_label(kind), None),
                 _ => div().into_any_element(),
@@ -1287,11 +1477,12 @@ impl TableDelegate for MemberDelegate {
                 _ => div().into_any_element(),
             },
             "caps" => match self.row(row_ix) {
-                Some(MemberRow::Node { name, .. }) => {
-                    let text = self.caps_text(name);
-                    cell_text(id, text, None)
-                }
-                _ => div().into_any_element(),
+                // A group shows the capabilities of the node it points at ✓.
+                Some(row) => match self.caps_name_of(row) {
+                    Some(name) => cell_text(id, self.caps_text(&name), None),
+                    None => div().into_any_element(),
+                },
+                None => div().into_any_element(),
             },
             _ => div().into_any_element(),
         };
@@ -1299,9 +1490,14 @@ impl TableDelegate for MemberDelegate {
         // row can be dragged and dropped on. The tick box is not one: it is
         // clicked.
         if key == "pick" {
-            return cell;
+            return content;
         }
-        self.draggable(&format!("member-drag-{row_ix}-{col_ix}"), row_ix, cell, cx)
+        self.draggable(
+            &format!("member-drag-{row_ix}-{col_ix}"),
+            row_ix,
+            content,
+            cx,
+        )
     }
 
     /// The row: the line that shows where a dragged row goes sits on the edge
@@ -1477,8 +1673,21 @@ impl Render for MemberTable {
 /// What the menu of a node of the tree is built from.
 pub type TreeMenu = Rc<dyn Fn(&str, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// The icon and the count of every node of the tree, by its id.
-type NodeExtras = HashMap<String, (Option<String>, Option<usize>, Option<String>)>;
+/// What the tree draws next to the name of a node ✓.
+#[derive(Clone, Debug, Default)]
+struct NodeExtra {
+    /// The address of the icon of the group, if it has one.
+    icon: Option<String>,
+    /// How many nodes the group holds.
+    count: Option<usize>,
+    /// The type of the group.
+    kind: Option<String>,
+    /// The member the group points at.
+    current: Option<CurrentMember>,
+}
+
+/// The icon, the count and the current member of every node, by its id.
+type NodeExtras = HashMap<String, NodeExtra>;
 
 /// Where the lines of a row of the tree go.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1653,10 +1862,8 @@ impl Render for GroupTree {
         Tree::new(&self.state, move |ix, entry, _selected, _window, cx| {
             let item = entry.item();
             let id = item.id.to_string();
-            let (icon, count, kind) = extras
-                .get(item.id.as_ref())
-                .cloned()
-                .unwrap_or((None, None, None));
+            let extra = extras.get(item.id.as_ref()).cloned().unwrap_or_default();
+            let (icon, count, kind, current) = (extra.icon, extra.count, extra.kind, extra.current);
             // Where the lines of the levels above go, whether the node is the
             // last one of its parent, and who its parent is: all of it follows
             // the tree the page holds and was worked out before this row was
@@ -1743,6 +1950,22 @@ impl Render for GroupTree {
                 None => div().size(px(18.)).into_any_element(),
             });
             row = row.child(div().text_sm().truncate().child(item.label.clone()));
+            // The member the group points at ✓: the one the core uses now ✓,
+            // or the pinned one ✓ — which is marked as pinned ✓.
+            if let Some(current) = current {
+                let text = if current.pinned {
+                    format!("固定 · {}", current.name)
+                } else {
+                    format!("· {}", current.name)
+                };
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(text),
+                );
+            }
             if let Some(count) = count {
                 row = row.child(
                     div()
@@ -1942,7 +2165,7 @@ pub fn member_panel(
     let active = owner
         .as_ref()
         .and_then(|owner| app.policy_groups.selections.get(&owner.name))
-        .map(String::as_str);
+        .and_then(|selection| selection.now.as_deref());
     table.update(cx, |table, cx| {
         // The table is only drawn again when its rows changed.
         if table.delegate_mut().set_rows(
@@ -2009,13 +2232,18 @@ fn all_ids(nodes: &[TreeNode]) -> Vec<String> {
     ids
 }
 
-/// The icon and the count of every node, by its id.
+/// The icon, the count and the current member of every node, by its id.
 fn extras_of(nodes: &[TreeNode]) -> NodeExtras {
     let mut extras = HashMap::new();
     for node in nodes {
         extras.insert(
             node.id.clone(),
-            (node.icon.clone(), node.count, node.kind.clone()),
+            NodeExtra {
+                icon: node.icon.clone(),
+                count: node.count,
+                kind: node.kind.clone(),
+                current: node.current.clone(),
+            },
         );
         extras.extend(extras_of(&node.children));
     }
@@ -2036,14 +2264,14 @@ mod tests {
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
         can_drag, exit_tree_nodes, place_of, pointer_is_over, policy_tree_nodes,
-        rows_for_selection, settled_selection, tree_layout, tree_move, MemberDelegate, MemberRow,
-        Owner, RowOrder, TreeMove, TreeNode, EXIT_ALL_ID, FALLBACK_ID,
+        rows_for_selection, settled_selection, tree_layout, tree_move, CurrentMember,
+        MemberDelegate, MemberRow, Owner, RowOrder, TreeMove, TreeNode, EXIT_ALL_ID, FALLBACK_ID,
     };
     use crate::features::node_groups::{self, GroupKind, NodeGroup};
     use crate::features::policy_groups::{
-        PolicyGroup, PolicyMember, DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME,
+        GroupSelection, PolicyGroup, PolicyMember, DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME,
     };
-    use crate::features::subscription_manager::nodes::NodeEntry;
+    use crate::features::subscription_manager::nodes::{NodeCaps, NodeEntry};
     use crate::pages::components::data_table::ShellDelegate as _;
     use gpui_kit::component::table::ColumnSort;
     use gpui_kit::{px, size, Bounds, Point};
@@ -2159,7 +2387,13 @@ mod tests {
     #[test]
     fn the_policy_tree_holds_the_built_in_group_first_and_the_fallback_last() {
         let (policies, fallback, exits, members, _) = the_groups();
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         assert_eq!(
             ids(&tree),
             [
@@ -2173,7 +2407,13 @@ mod tests {
     #[test]
     fn the_policy_tree_stops_at_the_exit_groups() {
         let (policies, fallback, exits, members, _) = the_groups();
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         // The single node is not in the tree, and the built-in group is not
         // repeated under the group that holds it.
         assert_eq!(
@@ -2196,7 +2436,13 @@ mod tests {
     fn the_policy_tree_leaves_out_members_that_are_gone() {
         let (mut policies, fallback, exits, members, _) = the_groups();
         policies[1].members = vec![group_member("gone"), node_member("gone")];
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         assert!(tree[1].children.is_empty());
     }
 
@@ -2210,7 +2456,13 @@ mod tests {
             },
             group_member("g1"),
         ];
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         assert_eq!(
             ids(&tree[0].children),
             [format!("exit:g1@policy:{DEFAULT_GROUP_ID}")]
@@ -2246,7 +2498,7 @@ mod tests {
     #[test]
     fn the_exit_tree_lists_every_group_under_one_root() {
         let (_, _, exits, members, _) = the_groups();
-        let tree = exit_tree_nodes(&exits, &members);
+        let tree = exit_tree_nodes(&exits, &members, &Default::default());
         assert_eq!(
             ids(&tree),
             [
@@ -2402,7 +2654,13 @@ mod tests {
     #[test]
     fn a_selection_that_is_gone_falls_back_to_the_first_root() {
         let (policies, fallback, exits, members, _) = the_groups();
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         assert_eq!(
             settled_selection(Some("policy:gone"), &tree),
             Some(format!("policy:{DEFAULT_GROUP_ID}"))
@@ -2416,7 +2674,13 @@ mod tests {
     #[test]
     fn a_selection_that_is_there_is_kept() {
         let (policies, fallback, exits, members, _) = the_groups();
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         let under_the_built_in = format!("exit:g1@policy:{DEFAULT_GROUP_ID}");
         assert_eq!(
             settled_selection(Some(&under_the_built_in), &tree),
@@ -2542,7 +2806,7 @@ mod tests {
         );
         assert_eq!(rows, vec![node_row("01")]);
         // And the tree counts them the same way.
-        let tree = exit_tree_nodes(&exits, &members);
+        let tree = exit_tree_nodes(&exits, &members, &Default::default());
         assert_eq!(tree[2].count, Some(1));
     }
 
@@ -2652,7 +2916,13 @@ mod tests {
     #[test]
     fn the_lines_of_the_tree_follow_the_siblings() {
         let (policies, fallback, exits, members, _) = the_groups();
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         let layout = tree_layout(&tree);
         // A root: no parent and no line above it.
         let media = &layout["policy:p-media"];
@@ -2737,7 +3007,13 @@ mod tests {
         // A node row has no type.
         assert!(rows.iter().any(|row| matches!(row, MemberRow::Node { .. })));
         // The node of the tree carries it too.
-        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members);
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
         let under_media = tree[1]
             .children
             .iter()
@@ -2745,7 +3021,9 @@ mod tests {
             .expect("the exit group is under 媒体");
         assert_eq!(under_media.kind.as_deref(), Some(exits[0].kind.label()));
         // 「全部分组」 stands for no group.
-        assert!(exit_tree_nodes(&exits, &members)[0].kind.is_none());
+        assert!(exit_tree_nodes(&exits, &members, &Default::default())[0]
+            .kind
+            .is_none());
     }
     /// The place a dragged row takes: before or after the row it is over ✓.
     #[test]
@@ -2891,5 +3169,132 @@ mod tests {
                 "没有可勾选的行时不应有全选框"
             );
         });
+    }
+
+    /// The tree shows the member a group points at ✓: the one the core uses
+    /// now ✓, or the pinned one ✓ — which is marked as pinned ✓.
+    #[test]
+    fn the_tree_shows_the_member_a_group_points_at() {
+        let (policies, fallback, exits, members, _) = the_groups();
+        let mut selections = HashMap::new();
+        selections.insert(
+            "媒体".to_string(),
+            GroupSelection {
+                now: Some("香港".to_string()),
+                ..Default::default()
+            },
+        );
+        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members, &selections);
+        assert_eq!(
+            tree[1].current,
+            Some(CurrentMember {
+                name: "香港".to_string(),
+                pinned: false
+            })
+        );
+        // A group that points at nothing shows the member that is pinned ✓.
+        selections.insert(
+            "媒体".to_string(),
+            GroupSelection {
+                now: None,
+                fixed: Some("日本 02".to_string()),
+                ..Default::default()
+            },
+        );
+        let tree = policy_tree_nodes(&policies, Some(&fallback), &exits, &members, &selections);
+        assert_eq!(
+            tree[1].current,
+            Some(CurrentMember {
+                name: "日本 02".to_string(),
+                pinned: true
+            })
+        );
+        // A group the core says nothing about shows nothing ✓.
+        let tree = policy_tree_nodes(
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &Default::default(),
+        );
+        assert_eq!(tree[1].current, None);
+    }
+
+    /// The tree of the exit groups shows the member of every group too ✓.
+    #[test]
+    fn the_exit_tree_shows_the_member_of_every_group() {
+        let (_, _, exits, members, _) = the_groups();
+        let mut selections = HashMap::new();
+        selections.insert(
+            "香港".to_string(),
+            GroupSelection {
+                now: Some("01".to_string()),
+                ..Default::default()
+            },
+        );
+        let tree = exit_tree_nodes(&exits, &members, &selections);
+        assert_eq!(
+            tree[1].current,
+            Some(CurrentMember {
+                name: "01".to_string(),
+                pinned: false
+            })
+        );
+        // The group the core says nothing about shows nothing ✓.
+        assert_eq!(tree[2].current, None);
+    }
+
+    /// The row of a group shows the delay of the node the group points at ✓,
+    /// and what that node can carry ✓.
+    #[test]
+    fn the_row_of_a_group_shows_what_its_member_can_do() {
+        let (policies, fallback, exits, members, nodes) = the_groups();
+        let rows = rows_for_selection(
+            Some("policy:p-media"),
+            &policies,
+            Some(&fallback),
+            &exits,
+            &members,
+            &nodes,
+        );
+        let mut selections = HashMap::new();
+        selections.insert(
+            "香港".to_string(),
+            GroupSelection {
+                now: Some("01".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut caps = HashMap::new();
+        caps.insert(
+            "01".to_string(),
+            NodeCaps {
+                udp: true,
+                uot: true,
+                alive: true,
+                ..Default::default()
+            },
+        );
+        let mut delegate = MemberDelegate::new();
+        delegate.set_rows(
+            &rows,
+            Some(Owner {
+                name: "媒体".to_string(),
+                kind: GroupKind::Select,
+                manual_nodes: false,
+            }),
+            RowOrder::Members {
+                group_id: "p-media".to_string(),
+            },
+            &Default::default(),
+            &caps,
+            None,
+            &selections,
+            None,
+            &[],
+        );
+        // The group is the second row ✓.
+        assert_eq!(delegate.delay_name_of(&rows[1]), Some("01".to_string()));
+        assert_eq!(delegate.caps_text("01"), "UDP · UOT · 存活");
     }
 }

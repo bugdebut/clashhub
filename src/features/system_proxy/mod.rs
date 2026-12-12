@@ -210,12 +210,20 @@ fn is_what_is_wanted(
 }
 
 /// The command the service knows for the system proxy.
+///
+/// Only macOS has the service ✓, so the other systems only name it in the
+/// tests ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const PROXY_COMMAND: &str = "proxy";
 
 /// What the program wants the system proxy to be.
 ///
 /// The request travels to the service, which has the rights to put it on the
 /// system; the program itself never asks for a password.
+///
+/// Only macOS has the service ✓, so the other systems only use it in the
+/// tests ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProxyRequest {
     /// Whether the proxy is on.
@@ -239,6 +247,7 @@ impl ProxyRequest {
     /// somewhere else would send the traffic of the whole machine to somebody
     /// else, and the service asks the user for nothing. The PAC file has to be
     /// the one of the program, in its data directory.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn is_safe(&self, data_dir: &std::path::Path) -> Result<(), String> {
         let loopback = self.host == "localhost"
             || self
@@ -275,6 +284,7 @@ impl ProxyRequest {
 /// service while the TUN is on ✓. The service does it ✓: it runs as root ✓, is
 /// always there ✓, and looks every minute ✓ — the guard of the program watches
 /// the proxy ✓, which is another thing ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DnsRequest {
     /// The DNS servers, in the order the system is told to ask them.
@@ -286,6 +296,7 @@ impl DnsRequest {
     ///
     /// Only addresses are taken: a name would have to be looked up first, and
     /// who answers that is not known here.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn is_safe(&self) -> Result<(), String> {
         if self.servers.is_empty() {
             return Err("没有 DNS 服务器".to_string());
@@ -300,6 +311,10 @@ impl DnsRequest {
 }
 
 /// The DNS servers of a setting, one after another.
+///
+/// Only macOS has the service ✓, so the other systems only use it in the
+/// tests ✓.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn dns_list(text: &str) -> Vec<String> {
     text.split([',', '\n', ' '])
         .map(str::trim)

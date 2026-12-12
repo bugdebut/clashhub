@@ -102,7 +102,7 @@ pub fn render(page: Page, app: &App, window: &mut Window, cx: &mut Context<App>)
         Page::Subscriptions => subscriptions::render(app, window, cx),
         Page::Nodes => nodes::render(app, window, cx),
         Page::PolicyGroups => policy_groups::render(app, window, cx),
-        Page::Connections => connections::render(window, cx),
+        Page::Connections => connections::render(app, window, cx),
         Page::Logs => logs::render(app, window, cx),
         Page::Tests => tests::render(app, window, cx),
         Page::Settings => settings::render(app, window, cx),

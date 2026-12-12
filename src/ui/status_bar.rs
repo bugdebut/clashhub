@@ -7,7 +7,7 @@ use crate::features::application_config::ApplicationSettings;
 use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::StatsReader;
 use crate::features::mihomo_config::MihomoSettings;
-use crate::pages::components::core_charts;
+use crate::pages::components::{cleanip_report, core_charts};
 use crate::pages::Page;
 
 /// Region ID: shell.status_bar
@@ -16,6 +16,19 @@ use crate::pages::Page;
 /// The height of the status bar. The workspace takes the room that is left
 /// after the menu bar and the status bar.
 pub const HEIGHT: f32 = 28.;
+
+/// The width of the block of the score.
+///
+/// The block is as wide as its longest text ("IP 评分 检测中…"), so the bar
+/// keeps its place when the numbers change ✓.
+const SCORE_WIDTH: f32 = 96.;
+
+/// The width of the block of the memory ("内核占用 1023.9 GB").
+const MEMORY_WIDTH: f32 = 128.;
+
+/// The width of the block of the speed
+/// ("上传 1023.9 MB/s · 下载 1023.9 MB/s").
+const TRAFFIC_WIDTH: f32 = 208.;
 
 /// The status bar: the switches of the two things that decide where the
 /// traffic goes, and what the machine is doing right now.
@@ -30,10 +43,50 @@ pub fn render(_current_page: Page, cx: &mut Context<App>) -> Div {
     let cleanip = cx.default_global::<CleanIpState>().clone();
     let stats = cx.default_global::<StatsReader>().state.clone();
     let theme = cx.theme();
-    let score = match cleanip.report.as_ref().and_then(|report| report.score) {
+    // The score of the address, in the colour of the score ✓. Without a
+    // score the text keeps the quiet colour of the bar ✓.
+    let score = cleanip.report.as_ref().and_then(|report| report.score);
+    let score_text = match score {
         Some(score) => format!("IP 评分 {score}"),
         None if cleanip.loading => "IP 评分 检测中…".to_string(),
         None => "IP 评分 未检测".to_string(),
+    };
+    let score_color = match score {
+        Some(score) => cleanip_report::score_color(score, cx),
+        None => theme.muted_foreground,
+    };
+    // The speed of the traffic, in two halves: the upload and the download,
+    // each in the colour of its line on the chart ✓.
+    let traffic = match core_charts::traffic_parts(&stats) {
+        Some((up, down)) => div()
+            .id("status-traffic")
+            .w(px(TRAFFIC_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(
+                div()
+                    .text_color(core_charts::upload_color(cx))
+                    .truncate()
+                    .child(up),
+            )
+            .child(div().truncate().child(" · "))
+            .child(
+                div()
+                    .text_color(core_charts::download_color(cx))
+                    .truncate()
+                    .child(down),
+            ),
+        // The core cannot be reached: the bar says why, in the quiet colour ✓.
+        None => div()
+            .id("status-traffic")
+            .w(px(TRAFFIC_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(div().truncate().child(core_charts::traffic_text(&stats))),
     };
 
     div()
@@ -67,17 +120,30 @@ pub fn render(_current_page: Page, cx: &mut Context<App>) -> Div {
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(div().id("status-ip-score").child(score))
+                // Every block has a width of its own ✓, and its text sits
+                // on the right of it ✓, so the bar does not move when the
+                // numbers change ✓.
                 .child(
                     div()
-                        .id("status-memory")
-                        .child(core_charts::memory_text(&stats)),
+                        .id("status-ip-score")
+                        .w(px(SCORE_WIDTH))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(div().text_color(score_color).truncate().child(score_text)),
                 )
                 .child(
                     div()
-                        .id("status-traffic")
-                        .child(core_charts::traffic_text(&stats)),
-                ),
+                        .id("status-memory")
+                        .w(px(MEMORY_WIDTH))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(div().truncate().child(core_charts::memory_text(&stats))),
+                )
+                .child(traffic),
         )
 }
 
