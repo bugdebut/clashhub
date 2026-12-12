@@ -80,17 +80,21 @@ rustc --version
 ## Quality gates
 
 ```bash
-cargo fmt --check
-cargo check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+scripts/check.sh                                  # macOS and Linux
+pwsh -NoProfile -File scripts\check.ps1          # Windows
 ```
+
+Both scripts run the four checks of the project — the formatting, the compiler, the tests and the linter — one after another and print the exit code of every one of them, so a single run shows every problem. The Windows script prepares the MSVC environment by itself, because the tests link binaries.
 
 Do not claim a command passed unless it was actually run.
 
-The workflow `.github/workflows/ci.yml` runs the same four checks on macOS for every push to `main` and for every pull request, so a change that is green there is green on every machine.
+The workflow `.github/workflows/ci.yml` runs the same two scripts on macOS and on Windows for every push to `main` and to `dev` and for every pull request towards them, so a change that is green there is green on every machine. The two platforms run in parallel; the packaging workflow still runs on `main` only.
 
 The tests of the pages live in `src/pages/render_tests.rs`: they draw the program in a window without a screen (the GPUI Kit test support, a development dependency with the `test-support` feature) and simulate the clicks, so the tests say what the user sees and what the user can do. The state of the program is built without the machine (no core, no subscription database, no files), so a test never touches the files of the developer.
+
+## Looking at the program without your own data
+
+`scripts/verify/` holds the tools for an isolated run: a copy of the application data directory with the automatic starts turned off, a fake core that answers with the data of the subscription database, and a script that takes the picture of a window, clicks in it and scrolls it. `scripts/verify/README.md` says how to use them.
 
 ## Checking for a new version of the program
 

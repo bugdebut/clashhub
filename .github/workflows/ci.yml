@@ -1,24 +1,39 @@
 name: CI
 
 # The workflow runs the four checks of the project: the formatting, the
-# compiler, the tests and the linter. They are the same ones the README names,
-# so a change that passes here passes on every machine.
+# compiler, the tests and the linter. They are the same ones the README names
+# and the same ones scripts/check.sh and scripts/check.ps1 run, so a change
+# that passes here passes on every machine.
+#
+# The program is a desktop program for macOS and for Windows, and the parts
+# that speak to the system sit behind cfg, so both platforms have to compile
+# and pass the tests. The two jobs run in parallel: the wall clock stays the
+# same and the coverage doubles.
+#
+# The checks run for every push to main and to dev, and for every pull request
+# towards them. The packaging workflow (.github/workflows/build.yml) still
+# runs on main only: a release build of every platform on every push is too
+# much.
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
 
 jobs:
   checks:
-    name: fmt · check · test · clippy
-    # The program is a desktop program for macOS, so the checks run on macOS:
-    # the parts of the code that speak to the system are only built there.
-    runs-on: macos-latest
+    name: ${{ matrix.os }} · fmt · check · test · clippy
+    strategy:
+      # Both platforms have to pass, so one failing platform does not cancel
+      # the other one: the report of the second one is worth reading too.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
 
     steps:
@@ -39,14 +54,14 @@ jobs:
         with:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: The formatting is the same everywhere
-        run: cargo fmt --check
-
-      - name: The code compiles
-        run: cargo check --all-targets
-
-      - name: The tests pass
-        run: cargo test
-
-      - name: The linter has nothing to say
-        run: cargo clippy --all-targets --all-features -- -D warnings
+      # The script of the platform runs the same four checks the developer
+      # runs locally. The Windows one prepares the MSVC environment by
+      # itself, because the tests link binaries.
+      - name: Run the four checks
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+          else
+            bash scripts/check.sh
+          fi

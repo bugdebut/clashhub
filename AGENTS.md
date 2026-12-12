@@ -16,7 +16,7 @@ For every non-trivial request, complete these phases in order:
 1. **规划**: restate goal, acceptance criteria, affected page/region IDs, modules, tests, and risks. Save `docs/plans/<short-task-name>.md`.
 2. **设计**: decide component boundaries, state ownership, page navigation, data flow, error/empty states, and test strategy. Save/update `docs/designs/<short-task-name>.md` for UI or architectural changes.
 3. **编码**: implement the smallest coherent change in the owning module.
-4. **测试**: run `cargo fmt --check`, `cargo check`, relevant `cargo test`, and `cargo clippy --all-targets --all-features -- -D warnings` where practical. Report actual outcomes.
+4. **测试**: run the gate script of the platform — `scripts/check.ps1` on Windows, `scripts/check.sh` on macOS and Linux. It runs `cargo fmt --check`, `cargo check --all-targets`, `cargo test` and `cargo clippy --all-targets --all-features -- -D warnings`, and prints the exit code of every check. Report the real exit codes; a check that did not run is `未运行`.
 5. **文档**: update README, architecture, `docs/ui-map.md`, and `ui-regions.json` when affected.
 
 Tiny typo-only changes may keep phases brief, but all five phases must be considered.
