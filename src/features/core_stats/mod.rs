@@ -15,6 +15,7 @@
 pub mod connections;
 pub mod traffic;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -49,11 +50,23 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// long enough to see a pattern, short enough to draw.
 pub const MAX_SAMPLES: usize = 120;
 
+/// How many connections that are gone are kept.
+///
+/// The list of the closed connections is only there to be looked at, so a few
+/// hundred of them are enough; the oldest ones are dropped when there are
+/// more.
+pub const MAX_CLOSED_CONNECTIONS: usize = 500;
+
 /// The state of the connections of the core.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectionsState {
     /// The active connections, newest first.
     pub connections: Vec<Connection>,
+    /// The connections that are gone, newest first.
+    ///
+    /// The core only reports the connections that are open, so a connection
+    /// that is not in the snapshot any more is closed.
+    pub closed: Vec<Connection>,
     /// How much was downloaded since the core started.
     pub download_total: u64,
     /// How much was uploaded since the core started.
@@ -74,6 +87,29 @@ impl ConnectionsState {
     pub fn apply(&mut self, snapshot: Snapshot) {
         let mut connections = snapshot.connections;
         connections.sort_by(|left, right| right.start.cmp(&left.start));
+
+        // The core only reports the connections that are open, so every
+        // connection that is not in the new snapshot any more is closed.
+        let open: HashSet<&str> = connections
+            .iter()
+            .map(|connection| connection.id.as_str())
+            .collect();
+        let gone: Vec<Connection> = self
+            .connections
+            .iter()
+            .filter(|connection| !open.contains(connection.id.as_str()))
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            self.closed.extend(gone);
+            // The newest closed connection is first, the same way the active
+            // ones are.
+            self.closed
+                .sort_by(|left, right| right.start.cmp(&left.start));
+            // The oldest ones are dropped when there are too many.
+            self.closed.truncate(MAX_CLOSED_CONNECTIONS);
+        }
+
         self.connections = connections;
         self.download_total = snapshot.download_total;
         self.upload_total = snapshot.upload_total;
@@ -671,7 +707,7 @@ fn wait_before_retry(stop: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionsState, StatsState, MAX_SAMPLES};
+    use super::{ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS, MAX_SAMPLES};
     use crate::features::core_stats::connections::Snapshot;
     use crate::features::core_stats::traffic::{Memory, Traffic};
 
@@ -699,6 +735,53 @@ mod tests {
             .map(|connection| connection.start.as_str())
             .collect();
         assert_eq!(starts, vec!["2026-11-10T09:30:00Z", "2026-11-10T09:00:00Z"]);
+    }
+
+    /// The core only reports the connections that are open, so a connection
+    /// that is not in the snapshot any more is closed.
+    #[test]
+    fn a_connection_that_is_gone_is_closed() {
+        let mut state = ConnectionsState::default();
+        state.apply(Snapshot {
+            connections: vec![
+                connection("2026-11-10T09:00:00Z"),
+                connection("2026-11-10T09:30:00Z"),
+            ],
+            ..Default::default()
+        });
+        state.apply(Snapshot {
+            connections: vec![connection("2026-11-10T09:30:00Z")],
+            ..Default::default()
+        });
+        assert_eq!(state.connections.len(), 1, "the open one stays");
+        assert_eq!(state.closed.len(), 1, "the one that is gone is closed");
+        assert_eq!(state.closed[0].id, "2026-11-10T09:00:00Z");
+    }
+
+    /// The list of the closed connections does not grow for ever: the oldest
+    /// ones are dropped when there are too many.
+    #[test]
+    fn the_oldest_closed_connections_are_dropped() {
+        let mut state = ConnectionsState::default();
+        let connections: Vec<_> = (0..MAX_CLOSED_CONNECTIONS + 10)
+            .map(|number| connection(&format!("{number:06}")))
+            .collect();
+        state.apply(Snapshot {
+            connections,
+            ..Default::default()
+        });
+        state.apply(Snapshot::default());
+        assert_eq!(state.closed.len(), MAX_CLOSED_CONNECTIONS);
+        assert_eq!(
+            state.closed.first().unwrap().id,
+            "000509",
+            "the newest is first"
+        );
+        assert_eq!(
+            state.closed.last().unwrap().id,
+            "000010",
+            "the oldest are gone"
+        );
     }
 
     #[test]

@@ -299,10 +299,24 @@ pub const PROGRAM_LOG_TAB: usize = 0;
 /// The tab of the log page that shows the live log of the core.
 pub const CORE_LOG_TAB: usize = 1;
 
+/// The tab of the connections page that shows the connections that are open.
+pub const ACTIVE_CONNECTIONS_TAB: usize = 0;
+
+/// The tab of the connections page that shows the connections that are gone.
+pub const CLOSED_CONNECTIONS_TAB: usize = 1;
+
 /// The state of the tests page.
 #[derive(Clone, Debug, Default)]
 pub struct TestsState {
     /// Which tab is shown: 0 is the exit check.
+    pub tab: usize,
+}
+
+/// The state of the connections page.
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionsPageState {
+    /// Which tab is shown: 0 is the connections that are open, 1 is the ones
+    /// that are gone.
     pub tab: usize,
 }
 
@@ -335,6 +349,8 @@ pub struct App {
     pub routing_rules: RoutingRulesState,
     /// The saved configurations of the policy.
     pub policy_presets: PolicyPresetsState,
+    /// The state of the connections page.
+    pub connections: ConnectionsPageState,
     /// The CleanIP report of the address the machine goes out by.
     /// The state of the log page.
     pub logs: LogsState,
@@ -535,6 +551,7 @@ impl App {
             policy_groups: PolicyGroupsState::default(),
             routing_rules: RoutingRulesState::default(),
             policy_presets: PolicyPresetsState::default(),
+            connections: ConnectionsPageState::default(),
             logs: LogsState {
                 program: if with_the_machine {
                     logging::read_log_file(logging::APP_LOG_NAME)
@@ -917,6 +934,15 @@ impl App {
     /// Switches to another tab of the tests page.
     pub fn select_test_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.tests.tab = tab;
+        cx.notify();
+    }
+
+    /// Switches to another tab of the connections page.
+    ///
+    /// The first tab shows the connections that are open, the second one the
+    /// connections that are gone.
+    pub fn select_connections_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.connections.tab = tab;
         cx.notify();
     }
 
