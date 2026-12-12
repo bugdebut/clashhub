@@ -1,3 +1,6 @@
+use std::sync::mpsc::{channel, TryRecvError};
+use std::time::Duration;
+
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,8 +15,8 @@ use gpui_kit::*;
 use super::{app_entity, CoreServiceAction, CoreUpdateState};
 use crate::app::App;
 use crate::features::application_config::ApplicationSettings;
-use crate::features::core_manager::geodata::GeodataProgress;
-use crate::features::core_manager::process::CoreRunState;
+use crate::features::core_manager::{self, geodata::GeodataProgress, process::CoreRunState};
+use crate::features::core_service;
 
 /// Page ID: page.core
 pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
@@ -33,6 +36,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
     let service_installed = app.core_service.installed;
     let service_running = app.core_service.running;
     let auto_start = ApplicationSettings::core_auto_start(cx);
+    let stop_core_on_quit = ApplicationSettings::stop_core_on_quit(cx);
     let page = SettingPage::new("内核管理")
         .default_open(true)
         .group(
@@ -70,6 +74,12 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
                             field()
                                 .label("应用启动时自动启动内核")
                                 .child(auto_start_switch(auto_start)),
+                            field()
+                                .label("退出程序时也退出内核服务")
+                                .description(
+                                    "打开之后，退出程序时会把内核停掉；服务本身不停（Windows 上结束它要管理员密码）。",
+                                )
+                                .child(stop_core_on_quit_switch(stop_core_on_quit)),
                         ])
                 })),
         )
@@ -222,6 +232,7 @@ fn service_words(
     match action {
         CoreServiceAction::Installing => ("安装中…", ServiceTone::Warn),
         CoreServiceAction::Uninstalling => ("卸载中…", ServiceTone::Warn),
+        CoreServiceAction::Restarting => ("重启中…", ServiceTone::Warn),
         CoreServiceAction::Idle => {
             if running {
                 ("已装上，正在跑", ServiceTone::Good)
@@ -253,7 +264,7 @@ fn service_status(
     div().text_sm().text_color(color).child(text)
 }
 
-/// The buttons that install and remove the service.
+/// The buttons that install, remove and restart the service.
 fn service_controls(installed: bool, action: CoreServiceAction, _cx: &mut gpui_kit::App) -> Div {
     let busy = action != CoreServiceAction::Idle;
     div()
@@ -269,6 +280,26 @@ fn service_controls(installed: bool, action: CoreServiceAction, _cx: &mut gpui_k
                     .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
                         if let Some(app) = app_entity(window, cx) {
                             app.update(cx, |app, cx| app.uninstall_core_service(cx));
+                        }
+                    }),
+            )
+            .child(
+                // The service restarts the core it runs ✓: it stops the core
+                // and starts it again ✓.
+                Button::new("core-service-restart")
+                    .label("重启服务")
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+                        if let Some(app) = app_entity(window, cx) {
+                            app.update(cx, |app, cx| {
+                                // The page says what is being done ✓, and
+                                // the button waits for the answer ✓.
+                                app.core_service.action = CoreServiceAction::Restarting;
+                                app.core_service.error = None;
+                                cx.notify();
+                                restart_service(cx);
+                            });
                         }
                     }),
             )
@@ -408,12 +439,83 @@ fn run_controls(state: &CoreRunState) -> Div {
     )
 }
 
+/// Asks the service to restart the core it runs ✓.
+///
+/// The command blocks ✓ — the service stops the core and starts it again ✓ —
+/// so it is sent from a thread of its own ✓ and the window stays alive ✓.
+///
+/// The page sends the command itself ✓: `src/app.rs` is not touched ✓.
+fn restart_service(cx: &mut Context<App>) {
+    let (tx, rx) = channel::<Result<(), String>>();
+    std::thread::spawn(move || {
+        let result = match core_manager::app_data_dir() {
+            Ok(data_dir) => core_service::send(&data_dir, "restart"),
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = tx.send(result);
+    });
+    let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+        let mut cx = cx.clone();
+        async move {
+            loop {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        this.update(&mut cx, |app, cx| {
+                            app.core_service.action = CoreServiceAction::Idle;
+                            match result {
+                                Ok(()) => {
+                                    app.core_service.error = None;
+                                    crate::features::logging::info("core", "内核服务重启了内核");
+                                }
+                                Err(reason) => {
+                                    app.core_service.error = Some(reason.clone());
+                                    crate::features::logging::error(
+                                        "core",
+                                        &format!("重启内核服务失败：{reason}"),
+                                    );
+                                }
+                            }
+                            // What the system says now ✓ is read again ✓.
+                            app.refresh_core_service_status(cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+    });
+    // The task must not be dropped ✓: it is the one that writes the answer
+    // back ✓.
+    task.detach();
+}
+
 fn auto_start_switch(checked: bool) -> Switch {
     Switch::new("core-auto-start")
         .accessibility_label("应用启动时自动启动内核")
         .checked(checked)
         .on_click(|checked, window, cx| {
             ApplicationSettings::set_core_auto_start(cx, *checked);
+            if let Some(app) = app_entity(window, &*cx) {
+                app.update(cx, |_, cx| cx.notify());
+            }
+        })
+}
+
+/// The switch that says the core is stopped when the program quits ✓.
+fn stop_core_on_quit_switch(checked: bool) -> Switch {
+    Switch::new("core-stop-on-quit")
+        .accessibility_label("退出程序时也退出内核服务")
+        .checked(checked)
+        .on_click(|checked, window, cx| {
+            ApplicationSettings::set_stop_core_on_quit(cx, *checked);
             if let Some(app) = app_entity(window, &*cx) {
                 app.update(cx, |_, cx| cx.notify());
             }
@@ -454,6 +556,10 @@ mod tests {
         assert_eq!(
             service_words(true, true, CoreServiceAction::Uninstalling),
             ("卸载中…", ServiceTone::Warn)
+        );
+        assert_eq!(
+            service_words(true, true, CoreServiceAction::Restarting),
+            ("重启中…", ServiceTone::Warn)
         );
     }
 

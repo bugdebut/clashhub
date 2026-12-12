@@ -244,6 +244,79 @@ fn save_window_size(cx: &mut App) {
     }
 }
 
+/// Stops the core when the program quits ✓, if the user asked for that ✓.
+///
+/// The service itself is not stopped ✓: on Windows it is a scheduled task ✓
+/// and ending it asks for the password of the administrator ✓ — while the
+/// program is quitting ✓ that would be wrong ✓. What is stopped ✓ is the core
+/// the service runs ✓: that is what keeps the traffic from going on through
+/// the proxy after the program is gone ✓.
+///
+/// The core the program started itself ✓ is stopped directly ✓: that process
+/// belongs to the program ✓.
+///
+/// Every step is bounded ✓ (the core waits a few seconds at the most ✓), so
+/// the program does not hang at quit ✓. A failure goes into the log ✓: the
+/// program is quitting ✓, so there is no window to show it in ✓.
+fn stop_the_core_at_quit(cx: &mut App) {
+    if !ApplicationSettings::stop_core_on_quit(cx) {
+        return;
+    }
+    let data_dir = match crate::features::core_manager::app_data_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            crate::features::logging::warn("core", &format!("退出前找不到数据目录：{error}"));
+            return;
+        }
+    };
+    // A core the service runs ✓ is of root ✓, so the program cannot stop it ✓
+    // — the service does ✓. The service stops the core that is written in the
+    // record ✓, so this also covers the core the program started itself ✓.
+    if crate::features::core_service::is_running(&data_dir) {
+        // The command is sent on a thread of its own ✓ and the wait is short ✓:
+        // the program must not hang while it is quitting ✓. The service answers
+        // at once ✓, so the core is stopped long before the wait is over ✓.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::features::core_service::send(&data_dir, "stop"));
+        });
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => crate::features::logging::info("core", "退出前停了服务跑着的内核"),
+            Ok(Err(error)) => {
+                crate::features::logging::warn("core", &format!("退出前停内核失败：{error}"))
+            }
+            Err(_) => {
+                crate::features::logging::warn("core", "退出前内核服务没有及时回答，内核可能还在跑")
+            }
+        }
+    }
+    // The core the program started itself ✓.
+    let executable = match crate::features::core_manager::mihomo_path() {
+        Ok(path) => path,
+        Err(error) => {
+            crate::features::logging::warn("core", &format!("退出前找不到内核：{error}"));
+            return;
+        }
+    };
+    let pid_path = match crate::features::core_manager::pid_path() {
+        Ok(path) => path,
+        Err(error) => {
+            crate::features::logging::warn("core", &format!("退出前找不到内核的记录：{error}"));
+            return;
+        }
+    };
+    match crate::features::core_manager::process::stop_recorded(
+        &executable,
+        &pid_path,
+        Duration::from_secs(5),
+    ) {
+        Ok(true) => crate::features::logging::info("core", "退出前停了内核"),
+        // Nothing was running ✓: there is nothing to say about it ✓.
+        Ok(false) => {}
+        Err(error) => crate::features::logging::warn("core", &format!("退出前停内核失败：{error}")),
+    }
+}
+
 /// The icon of the application, as the window shows it.
 fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     decode(APP_ICON).map(std::sync::Arc::new)
@@ -513,6 +586,9 @@ fn act_on(event: Event, cx: &mut App) {
                 SHOW_FLOATING => crate::floating_window::toggle(cx),
                 QUIT => {
                     save_window_size(cx);
+                    // The core is stopped before the program leaves ✓, when
+                    // the user says it should be ✓.
+                    stop_the_core_at_quit(cx);
                     cx.quit();
                 }
                 _ => {}

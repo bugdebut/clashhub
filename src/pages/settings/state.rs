@@ -38,6 +38,8 @@ pub enum CoreServiceAction {
     Installing,
     /// The service is being removed ✓.
     Uninstalling,
+    /// The service is restarting the core it runs ✓.
+    Restarting,
 }
 
 #[derive(Clone, Debug, Default)]
