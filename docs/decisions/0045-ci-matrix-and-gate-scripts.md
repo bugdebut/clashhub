@@ -70,9 +70,13 @@
 ## 验证
 
 - `pwsh -NoProfile -File scripts\check.ps1` ✓：本机实跑 ✓，四道门禁各自的退出码见完成报告 ✓。
-- `bash scripts/check.sh` ✓：**未运行** ✓（本机是 Windows ✓，没有 bash 与 macOS ✓）→ 由 CI 验证 ✓。
+- `bash scripts/check.sh` ✓：本机是 Windows ✓，在 Git Bash 上实跑 ✓ → 四道门禁全过 ✓；
+  **macOS 与 Linux 上未运行** ✓ → 由 CI 验证 ✓。
 - `scripts/verify/` ✓：本机实跑一遍假内核与隔离 APPDATA ✓，结果见完成报告 ✓。
-- CI 的两个矩阵作业：**未运行** ✓（推 `dev` 之后才有 ✓，推送需要用户本人输入 ssh 口令 ✓）。
+- **CI 的两个矩阵作业都成功了** ✓：`dev` 上的第一次矩阵运行 ✓（运行号 10 ✓，提交 `64dab45` ✓）→
+  `macos-latest` ✓ 与 `windows-latest` ✓ 两个作业**都成功** ✓（整个运行 23 分 5 秒 ✓）。
+  → **会话 0 开窗的担心没有出现** ✓：Windows 的 runner 上 `cargo test`（759 个测试 ✓）跑通了 ✓，
+  预案（把 `cargo test` 挪回 macOS ✓）**不用动用** ✓。
 
 ## 关联
 
