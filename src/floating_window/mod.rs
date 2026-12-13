@@ -29,11 +29,11 @@ mod other;
 mod windows;
 
 #[cfg(target_os = "macos")]
-use self::mac::{put_back_on_screen, raise, remove_shadow, Drag};
+use self::mac::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use self::other::{put_back_on_screen, raise, remove_shadow, Drag};
+use self::other::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
 #[cfg(target_os = "windows")]
-use self::windows::{put_back_on_screen, raise, remove_shadow, Drag};
+use self::windows::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
 
 /// The width of the floating window.
 ///
@@ -214,9 +214,17 @@ fn keep_on_screen(cx: &mut App) {
     if !is_open(cx) {
         return;
     }
-    if put_back_on_screen() {
-        crate::features::logging::info("float", "浮窗不在屏幕上了，放回去了");
+    // What the system says about the window ✓: whether it was minimized ✓,
+    // whether it is on the screen ✓, and whether the program itself is
+    // hidden ✓.
+    let Some((miniaturized, visible, app_hidden)) = state_of_the_floating_window() else {
+        return;
+    };
+    if !has_to_be_put_back(miniaturized, visible, app_hidden) {
+        return;
     }
+    put_back_on_screen(miniaturized);
+    crate::features::logging::info("float", "浮窗不在屏幕上了，放回去了");
 }
 
 /// Whether the floating window has to be put back on the screen.

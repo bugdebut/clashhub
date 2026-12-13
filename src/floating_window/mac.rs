@@ -98,26 +98,30 @@ pub fn raise() {
     window.setLevel(LEVEL);
 }
 
-/// Puts the floating window back on the screen when it is not there.
+/// What the system says about the floating window.
 ///
-/// The window is found by its title ✓. A window the system minimized ✓ or
-/// hid ✓ is put back ✓; a program the user hid on purpose ✓ (`Cmd-H` ✓) is
-/// left alone ✓.
+/// Gives three things ✓: whether the system minimized it ✓, whether it is
+/// on the screen ✓, and whether the program itself is hidden ✓.
+/// Nothing is there when the window of the system is not ✓.
+pub fn state_of_the_floating_window() -> Option<(bool, bool, bool)> {
+    let mtm = MainThreadMarker::new()?;
+    let window = find_window()?;
+    Some((
+        window.isMiniaturized(),
+        window.isVisible(),
+        NSApp(mtm).isHidden(),
+    ))
+}
+
+/// Puts the floating window back on the screen.
 ///
-/// Says whether the window had to be put back ✓.
-pub fn put_back_on_screen() -> bool {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
-    };
+/// A window the system minimized ✓ goes back to where it was ✓; a window
+/// that was hidden ✓ comes back to the screen ✓, whatever the program is
+/// doing at this moment ✓.
+pub fn put_back_on_screen(miniaturized: bool) {
     let Some(window) = find_window() else {
-        return false;
+        return;
     };
-    let app = NSApp(mtm);
-    let miniaturized = window.isMiniaturized();
-    let visible = window.isVisible();
-    if !crate::floating_window::has_to_be_put_back(miniaturized, visible, app.isHidden()) {
-        return false;
-    }
     if miniaturized {
         // The system minimized it: it goes back to where it was.
         window.deminiaturize(None);
@@ -125,7 +129,6 @@ pub fn put_back_on_screen() -> bool {
     // It was hidden: it comes back to the screen, whatever the program is
     // doing at this moment.
     window.orderFrontRegardless();
-    true
 }
 
 /// Takes the shadow away from the window.
