@@ -29,11 +29,11 @@ mod other;
 mod windows;
 
 #[cfg(target_os = "macos")]
-use self::mac::{raise, remove_shadow, Drag};
+use self::mac::{put_back_on_screen, raise, remove_shadow, Drag};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use self::other::{raise, remove_shadow, Drag};
+use self::other::{put_back_on_screen, raise, remove_shadow, Drag};
 #[cfg(target_os = "windows")]
-use self::windows::{raise, remove_shadow, Drag};
+use self::windows::{put_back_on_screen, raise, remove_shadow, Drag};
 
 /// The width of the floating window.
 ///
@@ -65,6 +65,12 @@ pub const WINDOW_TITLE: &str = "ClashHub floating status";
 const RATE_FONT: &str = "Verdana";
 /// How often the window asks where the pointer is while it is dragged.
 const DRAG_INTERVAL: Duration = Duration::from_millis(16);
+/// How often the floating window is looked at.
+///
+/// The window is a note on the desktop ✓: it stays on the screen ✓, whatever
+/// the main window does ✓. The system can hide a window on its own ✓, so the
+/// program looks once a second ✓ and puts it back if it is gone ✓.
+const WATCH_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// The floating window and the drag of it.
 #[derive(Default)]
@@ -79,6 +85,11 @@ struct FloatingTarget {
     dragging: bool,
     /// The task that moves the window while the pointer is down.
     drag: Option<Task<()>>,
+    /// The task that looks at the window once a second.
+    ///
+    /// It belongs to the window: it is dropped when the window is closed ✓,
+    /// and dropping it stops it ✓.
+    watch: Option<Task<()>>,
     /// Where the window was the last time it was moved, in points.
     last_position: Option<(f32, f32)>,
     /// When the pointer was pressed on the window the last time, and where.
@@ -107,6 +118,8 @@ pub fn close(cx: &mut App) {
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    // The task that looks at the window is dropped ✓, so it stops ✓.
+    cx.default_global::<FloatingTarget>().watch = None;
     crate::app::sync_core_stats(cx);
 }
 
@@ -135,6 +148,9 @@ pub fn open(cx: &mut App) {
         show: true,
         is_resizable: false,
         is_movable: false,
+        // The window is a note on the desktop ✓: it is not minimized ✓,
+        // so it never goes into the place of the minimized windows ✓.
+        is_minimizable: false,
         ..WindowOptions::default()
     };
     cx.default_global::<FloatingTarget>().opening = true;
@@ -157,6 +173,9 @@ pub fn open(cx: &mut App) {
             // The floating window is a note on the desktop: no shadow, and
             // nothing behind it but the desktop itself ✓.
             remove_shadow();
+            // The window is looked at from now on ✓, so it is put back if
+            // the system takes it away ✓.
+            start_watch(cx);
             // The score of the address is asked for when the window opens ✓.
             refresh_report(cx);
             crate::app::sync_core_stats(cx);
@@ -167,6 +186,50 @@ pub fn open(cx: &mut App) {
         }),
     })
     .detach();
+}
+
+/// Looks at the floating window once a second.
+///
+/// The window is a note on the desktop ✓: it stays on the screen ✓,
+/// whatever the main window does ✓ — the main window can be minimized ✓
+/// and closed ✓, and the note stays ✓. The system can hide a window of its
+/// own accord ✓, so the program looks once a second ✓ and puts it back if
+/// it is gone ✓.
+///
+/// The task belongs to the window ✓: closing the window drops it ✓, and
+/// dropping it stops it ✓.
+fn start_watch(cx: &mut App) {
+    let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
+        cx.background_executor().timer(WATCH_INTERVAL).await;
+        cx.update(keep_on_screen);
+    });
+    cx.default_global::<FloatingTarget>().watch = Some(task);
+}
+
+/// Puts the floating window back on the screen if it is not there.
+///
+/// A window the user closed ✓ is not put back ✓, and a program the user hid
+/// on purpose ✓ (`Cmd-H` ✓) is left alone ✓.
+fn keep_on_screen(cx: &mut App) {
+    if !is_open(cx) {
+        return;
+    }
+    if put_back_on_screen() {
+        crate::features::logging::info("float", "浮窗不在屏幕上了，放回去了");
+    }
+}
+
+/// Whether the floating window has to be put back on the screen.
+///
+/// The window is a note on the desktop ✓, so it has to stay there ✓.
+/// The system can minimize it ✓ or hide it ✓, and then it is put back ✓.
+/// A program the user hid on purpose ✓ (`Cmd-H` ✓) is left alone ✓:
+/// the user asked for that ✓.
+pub fn has_to_be_put_back(miniaturized: bool, visible: bool, app_hidden: bool) -> bool {
+    if app_hidden {
+        return false;
+    }
+    miniaturized || !visible
 }
 
 /// Where the floating window goes: where the user left it, or the top right
@@ -416,5 +479,35 @@ fn stop_drag(cx: &mut App) {
     cx.default_global::<FloatingTarget>().drag = None;
     if let Some((x, y)) = cx.default_global::<FloatingTarget>().last_position {
         ApplicationSettings::set_floating_window_position(cx, x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_to_be_put_back;
+
+    /// A window the system minimized ✓ is put back ✓.
+    #[test]
+    fn a_minimized_window_is_put_back() {
+        assert!(has_to_be_put_back(true, false, false));
+    }
+
+    /// A window that is not on the screen ✓ is put back ✓.
+    #[test]
+    fn a_hidden_window_is_put_back() {
+        assert!(has_to_be_put_back(false, false, false));
+    }
+
+    /// A program the user hid on purpose ✓ is left alone ✓.
+    #[test]
+    fn a_program_the_user_hid_is_left_alone() {
+        assert!(!has_to_be_put_back(false, false, true));
+        assert!(!has_to_be_put_back(true, false, true));
+    }
+
+    /// A window that is on the screen ✓ is left alone ✓.
+    #[test]
+    fn a_window_on_the_screen_is_left_alone() {
+        assert!(!has_to_be_put_back(false, true, false));
     }
 }

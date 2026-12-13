@@ -103,6 +103,14 @@ fn cursor_position() -> Option<(i32, i32)> {
 /// here ✓.
 pub fn raise() {}
 
+/// Puts the floating window back on the screen when it is not there.
+///
+/// The window of a popup is always above the other windows ✓ and is not
+/// minimized with the main window ✓, so there is nothing to do here ✓.
+pub fn put_back_on_screen() -> bool {
+    false
+}
+
 /// Takes the shadow and the blurry backdrop away from the window.
 ///
 /// The floating window is a note on the desktop, so it has neither ✓.

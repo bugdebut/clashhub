@@ -5,8 +5,26 @@
 //! nothing else uses ✓.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApp, NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow};
+use objc2_app_kit::{NSApp, NSEvent, NSScreen, NSWindow, NSWindowLevel};
 use objc2_foundation::{MainThreadMarker, NSPoint};
+
+/// The level the Dock draws at.
+///
+/// The system does not name this number any more ✓ — the constant of the
+/// Dock is deprecated ✓ — but the Dock is still drawn at this level ✓, and
+/// the place where the minimized windows are drawn ✓ is drawn there too ✓.
+const DOCK_LEVEL: NSWindowLevel = 20;
+
+/// The level of the floating window.
+///
+/// The window is a note on the desktop ✓, so it is above the ordinary windows ✓.
+/// It is also above the Dock ✓: the Dock has a level of its own ✓, and the
+/// place where the minimized windows are drawn ✓ — the place a window goes to
+/// when it is minimized ✓ — is drawn there ✓. A note below that level ✓
+/// would be covered by the Dock exactly when the main window is minimized ✓.
+///
+/// The menu bar is above it ✓ (24 ✓), so the note never lies over it ✓.
+pub const LEVEL: NSWindowLevel = DOCK_LEVEL + 1;
 
 /// The drag of the window.
 pub struct Drag {
@@ -71,12 +89,43 @@ fn screen_height() -> f64 {
 /// Puts the window above the other programs.
 ///
 /// The window of the framework is an ordinary window, so it is lifted to
-/// the level of the floating windows ✓.
+/// the level of the note ✓ — above the Dock ✓, so the place of the minimized
+/// windows ✓ cannot cover it ✓.
 pub fn raise() {
     let Some(window) = find_window() else {
         return;
     };
-    window.setLevel(NSFloatingWindowLevel);
+    window.setLevel(LEVEL);
+}
+
+/// Puts the floating window back on the screen when it is not there.
+///
+/// The window is found by its title ✓. A window the system minimized ✓ or
+/// hid ✓ is put back ✓; a program the user hid on purpose ✓ (`Cmd-H` ✓) is
+/// left alone ✓.
+///
+/// Says whether the window had to be put back ✓.
+pub fn put_back_on_screen() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(window) = find_window() else {
+        return false;
+    };
+    let app = NSApp(mtm);
+    let miniaturized = window.isMiniaturized();
+    let visible = window.isVisible();
+    if !crate::floating_window::has_to_be_put_back(miniaturized, visible, app.isHidden()) {
+        return false;
+    }
+    if miniaturized {
+        // The system minimized it: it goes back to where it was.
+        window.deminiaturize(None);
+    }
+    // It was hidden: it comes back to the screen, whatever the program is
+    // doing at this moment.
+    window.orderFrontRegardless();
+    true
 }
 
 /// Takes the shadow away from the window.
@@ -88,4 +137,20 @@ pub fn remove_shadow() {
         return;
     };
     window.setHasShadow(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSMainMenuWindowLevel;
+
+    use super::{DOCK_LEVEL, LEVEL};
+
+    /// The note is above the Dock ✓, so the place where the minimized
+    /// windows are drawn ✓ cannot cover it ✓, and below the menu bar ✓, so
+    /// it never lies over the menu bar ✓.
+    #[test]
+    fn the_level_of_the_floating_window_is_above_the_dock() {
+        const { assert!(LEVEL > DOCK_LEVEL) };
+        assert!(LEVEL < NSMainMenuWindowLevel);
+    }
 }
