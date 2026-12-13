@@ -47,9 +47,13 @@ const QUIT: &str = "quit";
 /// picture — a pass of Auto Layout, a redraw, a CoreAnimation commit, and the
 /// snapshot the menu bar keeps of the item — and not the drawing itself.
 ///
-/// The samples of the core keep coming once a second; the icon follows them at
-/// most this often, so the number on it is at most this old.
-const SPEED_INTERVAL: Duration = Duration::from_secs(2);
+/// The samples of the core come once a second, and the icon follows them as
+/// often as that: the number on it is never older than one sample, so the two
+/// lines it shows are the ones the floating window shows. Waiting twice as
+/// long costs about half of the drawings, but then the number on the icon is a
+/// second behind the one in the floating window every other second; that is
+/// why it is one second again (`docs/plans/menu-bar-speed-every-second.md`).
+const SPEED_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The main window of the application and the icon that keeps it alive.
 #[derive(Default)]
@@ -823,7 +827,22 @@ fn open_main_window_and(cx: &mut App, mark_report: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel};
+    use super::{
+        initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel,
+        SPEED_INTERVAL,
+    };
+
+    /// The icon follows every sample of the core.
+    ///
+    /// The samples come once a second, so the number on the icon is never a
+    /// sample behind the one in the floating window. This is a decision and
+    /// not an accident: the icon is drawn again only when its two lines
+    /// change, so a machine whose speeds stay inside one line pays nothing
+    /// for the shorter wait.
+    #[test]
+    fn the_icon_follows_every_sample() {
+        assert_eq!(SPEED_INTERVAL, std::time::Duration::from_secs(1));
+    }
 
     /// The icon is drawn for the first time, when the two lines change, and
     /// not more often than the interval allows.
