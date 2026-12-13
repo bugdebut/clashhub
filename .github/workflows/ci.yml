@@ -32,7 +32,11 @@ jobs:
       # the other one: the report of the second one is worth reading too.
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # `macos-latest` points at the newest arm64 image, and that pool was
+        # out of machines for hours on 2026-12-14: every job waited fifteen
+        # minutes and was then cancelled without ever being picked up. The
+        # image of macOS 15 is a pool of its own, so the checks go there.
+        os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
 

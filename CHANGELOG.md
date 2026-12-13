@@ -6,6 +6,10 @@ trailer.
 
 ## Unreleased
 
+- **CI 的 macOS 作业换了个 runner 标签** ✓：`macos-latest` 指向最新的 arm64 镜像 ✓，那个池子在
+  2026-12-14 连续几次都没有机器 ✓（每次排满 15 分钟被取消 ✓，注解是 `The job was not acquired by
+  Runner of type hosted even after multiple attempts` ✓），所以试试 macOS 15 那个池子 ✓。
+
 - **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
   这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是
   `The job was not acquired by Runner of type hosted even after multiple attempts` ✓，
