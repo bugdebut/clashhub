@@ -87,7 +87,8 @@ struct Window {
     panel: Retained<NSPanel>,
     /// What the layers of this window have been told, so nothing is told twice.
     painted: Option<Labels>,
-    background: Retained<CALayer>,
+    /// The rounded plate the other layers are on.
+    plate: Retained<CALayer>,
     square: Retained<CALayer>,
     score: Retained<CATextLayer>,
     up: Retained<CATextLayer>,
@@ -155,7 +156,12 @@ pub fn open(
     panel.setFloatingPanel(true);
     panel.setLevel(LEVEL);
     panel.setOpaque(false);
-    panel.setBackgroundColor(None);
+    // The window draws everything it shows, and the corners are where it draws
+    // nothing — so the window itself must have no colour at all. Leaving the
+    // colour empty (nil) does not mean transparent here: the window falls back
+    // to the colour of the theme, which in the dark one is nearly black, and
+    // that is what showed as four dark wedges where the corners are round.
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.setHasShadow(false);
     // A click on the note does not take the focus from the window the user is
     // working in.
@@ -179,33 +185,46 @@ pub fn open(
         ]
     };
     view.setWantsLayer(true);
-    let Some(background) = view.layer() else {
+    let Some(root) = view.layer() else {
         return Err("浮窗的视图没有图层".to_string());
     };
     let content: &NSView = &view;
     panel.setContentView(Some(content));
     let scale = panel.backingScaleFactor();
-    background.setContentsScale(scale);
-    background.setCornerRadius(CORNER);
-    background.setMasksToBounds(true);
+    root.setContentsScale(scale);
+
+    // The rounded plate is a layer of its own, and not the layer of the view:
+    // that layer is where AppKit keeps the picture of the window, and a window
+    // whose corners are rounded by it is given a picture with the corners
+    // filled in — the four corners then show as dark wedges. A layer of its
+    // own is rounded and there is nothing behind it but the desktop.
+    let plate = CALayer::new();
+    plate.setContentsScale(scale);
+    plate.setCornerRadius(CORNER);
+    plate.setMasksToBounds(true);
+    plate.setFrame(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(WIDTH as f64, HEIGHT as f64),
+    ));
+    root.addSublayer(&plate);
 
     let square = CALayer::new();
     square.setContentsScale(scale);
     square.setCornerRadius(SQUARE_CORNER);
-    background.addSublayer(&square);
+    plate.addSublayer(&square);
 
     // SAFETY: these are strings the system hands out, and they are never
     // written to.
     let (center, left) = unsafe { (kCAAlignmentCenter, kCAAlignmentLeft) };
-    let score = text_layer(&background, scale, SCORE_FONT_SIZE, center);
-    let up = text_layer(&background, scale, RATE_FONT_SIZE, left);
-    let down = text_layer(&background, scale, RATE_FONT_SIZE, left);
+    let score = text_layer(&plate, scale, SCORE_FONT_SIZE, center);
+    let up = text_layer(&plate, scale, RATE_FONT_SIZE, left);
+    let down = text_layer(&plate, scale, RATE_FONT_SIZE, left);
     place_the_layers(&square, &score, &up, &down);
 
     let window = Window {
         panel,
         painted: None,
-        background,
+        plate,
         square,
         score,
         up,
@@ -217,6 +236,14 @@ pub fn open(
     WINDOW.with(|window| {
         if let Some(window) = window.borrow().as_ref() {
             window.panel.orderFrontRegardless();
+            // The system gives a window a shadow and a colour of its own when
+            // it is shown the first time, whatever it was told before: both
+            // are taken away again here, after the window is on the screen.
+            window.panel.setOpaque(false);
+            window
+                .panel
+                .setBackgroundColor(Some(&NSColor::clearColor()));
+            window.panel.setHasShadow(false);
         }
     });
     Ok(())
@@ -257,7 +284,7 @@ pub fn paint(labels: &Labels) {
             .as_ref()
             .is_none_or(|painted| painted.look != labels.look);
         if look_changed {
-            set_background(&window.background, labels.look.background);
+            set_background(&window.plate, labels.look.background);
             set_background(&window.square, labels.look.square);
             set_color(&window.score, labels.look.score);
             set_color(&window.up, labels.look.up);
