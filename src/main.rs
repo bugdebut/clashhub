@@ -171,7 +171,16 @@ fn watch_the_main_thread(cx: &mut App) {
                 text.truncate(800);
                 text.push('…');
             }
-            features::logging::warn("hang", &text);
+            // The program is idle most of the time ✓ (it waits for the core
+            // and for the site ✓), and a gap in that idle time is not a hang
+            // the user could feel ✓. It is written down as it is ✓, but it
+            // is not a warning ✓: only a hang while the program is being
+            // used is one ✓.
+            if incident.during_active_use {
+                features::logging::warn("hang", &text);
+            } else {
+                features::logging::info("hang", &text);
+            }
         }
     });
     if let Err(error) = started {
