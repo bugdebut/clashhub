@@ -19,7 +19,7 @@
 1. `Cargo.toml` 与 `Cargo.lock` 里都是 `0.3.1` ✓。
 2. 门禁四道全绿 ✓（`scripts/check.sh` 每道都打印退出码 ✓，全为 0 ✓）。
 3. `CHANGELOG.md` 的 `Unreleased` 里有关于这次版本号的条目 ✓。
-4. 推到 `origin/dev`，CI 的 **Windows 那道**这次要过（结果记在下面的「验证」里）。
+4. 推到 `origin/dev` ✓，CI 的 **Windows 那道**这次要过 ✓（结果记在下面的「验证」里 ✓）。
 5. 本机跑的那份也变成 0.3.1 ✓（重新打包 ✓、装上 ✓、重启 ✓，日志里写着
    「程序启动（版本 0.3.1）」✓）。
 
@@ -61,4 +61,8 @@ Windows 那道 19 分 46 秒时失败 ✓）。所以 0.3.1 除了改版本号 �
   「程序启动（版本 0.3.1）」✓，浮窗仍是 `layer=21 bounds=128x46` ✓，没有新的崩溃报告 ✓，
   跑内核服务的那个进程（44193）全程没动 ✓。
 - **Windows 门禁**：本机验不了 ✗ —— 交叉编译卡在 `ring` 缺 Windows 的头文件 ✗，只能靠 CI。
-- **CI**：推送之后补。
+- **CI**（运行 `49136338247`）：**Windows 那道 success** ✓ —— 这就是 0.3.1 要修的那道 ✓；
+  **macOS 那道没跑起来** ✗ —— 注解原文是 `The job was not acquired by Runner of type hosted
+  even after multiple attempts` ✓，GitHub 的 macOS 托管机没有容量 ✓，停在排队上被取消 ✓，
+  不是代码问题 ✓。已用 `gh run rerun --job` 重跑一次 ✓，仍在排队 ✓。
+  本机 macOS 四道门禁全 0 ✓，上一轮 macOS 那道也是过的 ✓（运行 `49133248529` ✓，6 分 24 秒 ✓）。

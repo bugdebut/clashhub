@@ -6,6 +6,11 @@ trailer.
 
 ## Unreleased
 
+- **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
+  这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是
+  `The job was not acquired by Runner of type hosted even after multiple attempts` ✓，
+  GitHub 的 macOS 托管机没有容量 ✓，停在排队上被取消 ✓，不是代码问题 ✓；已重跑一次 ✓，仍在排队 ✓。
+
 - **菜单栏测速回到每秒** ✓（你拍板 ✓）：浮窗与菜单栏显示的是同一份样本 ✓，浮窗每个样本都画 ✓、
   菜单栏最多两秒画一次 ✓，两边数字因此经常差一拍 ✓。现在 `SPEED_INTERVAL` 从 2 秒改成 1 秒 ✓，
   另外三道门不动 ✓（熄屏不画 ✓、两行字没变不画 ✓、1 KB/s 以下写 `0B` ✓）；空转时文字恒为
