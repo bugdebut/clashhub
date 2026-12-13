@@ -12,7 +12,6 @@
 //! So the program reads it, and reads it again when the node the machine goes
 //! out by changes — even while the main window is closed.
 
-use std::sync::mpsc::{channel, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// The SVG of the report.
@@ -166,7 +165,11 @@ pub fn refresh(cx: &mut gpui_kit::App) {
         state.error = None;
     }
     crate::features::logging::info("cleanip", "读取出口地址报告");
-    let (tx, rx) = channel::<Result<Report, String>>();
+    // The report is read on a thread of its own ✓, and the answer is waited
+    // for ✓ instead of being looked for every now and then ✓: looking for it
+    // would wake the program up again and again ✓ while nothing has changed
+    // ✓, and every wake-up makes the windows draw again ✓.
+    let (tx, rx) = futures::channel::oneshot::channel::<Result<Report, String>>();
     std::thread::spawn(move || {
         let result = fetch();
         // The icon of the site is fetched as well, so the link to the site
@@ -174,44 +177,39 @@ pub fn refresh(cx: &mut gpui_kit::App) {
         let _ = download_favicon();
         let _ = tx.send(result);
     });
-    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| loop {
-        match rx.try_recv() {
-            Ok(result) => {
-                cx.update(|cx: &mut gpui_kit::App| {
-                    let state = cx.default_global::<CleanIpState>();
-                    state.loading = false;
-                    match result {
-                        Ok(report) => {
-                            // The flag of the place is a picture inside the
-                            // report, so it is kept on its own.
-                            state.flag =
-                                report.flag.as_deref().and_then(|flag| save_flag(flag).ok());
-                            state.report = Some(report);
-                            state.error = None;
-                            state.fetched_at = Some(Instant::now());
-                        }
-                        Err(error) => {
-                            crate::features::logging::warn(
-                                "cleanip",
-                                &format!("读取出口地址报告失败：{error}"),
-                            );
-                            state.error = Some(error);
-                        }
-                    }
-                    // Every window shows the report: the status bar of the
-                    // main window, the panel of the menu bar icon and the
-                    // floating window.
-                    cx.refresh_windows();
-                });
-                break;
+    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+        let Ok(result) = rx.await else {
+            // The thread is gone without an answer: nothing is read any more.
+            cx.update(|cx: &mut gpui_kit::App| {
+                cx.default_global::<CleanIpState>().loading = false;
+            });
+            return;
+        };
+        cx.update(|cx: &mut gpui_kit::App| {
+            let state = cx.default_global::<CleanIpState>();
+            state.loading = false;
+            match result {
+                Ok(report) => {
+                    // The flag of the place is a picture inside the
+                    // report, so it is kept on its own.
+                    state.flag = report.flag.as_deref().and_then(|flag| save_flag(flag).ok());
+                    state.report = Some(report);
+                    state.error = None;
+                    state.fetched_at = Some(Instant::now());
+                }
+                Err(error) => {
+                    crate::features::logging::warn(
+                        "cleanip",
+                        &format!("读取出口地址报告失败：{error}"),
+                    );
+                    state.error = Some(error);
+                }
             }
-            Err(TryRecvError::Empty) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-            }
-            Err(TryRecvError::Disconnected) => break,
-        }
+            // Every window shows the report: the status bar of the
+            // main window, the panel of the menu bar icon and the
+            // floating window.
+            cx.refresh_windows();
+        });
     });
     // Dropping the task stops it, so it is kept.
     cx.default_global::<CleanIpReader>().task = Some(task);
@@ -228,14 +226,14 @@ pub fn start_watch(cx: &mut gpui_kit::App) {
         let cx = cx.clone();
         // The exit the core has right now is remembered at once, so the first
         // look is not taken for a change of the exit.
-        let exit = read_exit(&cx).await;
+        let exit = read_exit().await;
         cx.update(|cx: &mut gpui_kit::App| {
             cx.default_global::<CleanIpReader>().remember_exit(exit);
         });
         loop {
             cx.background_executor().timer(WATCH_INTERVAL).await;
             // The core is asked on a thread of its own: the request blocks.
-            let exit = read_exit(&cx).await;
+            let exit = read_exit().await;
             let (changed, age) = cx.update(|cx: &mut gpui_kit::App| {
                 let reader = cx.default_global::<CleanIpReader>();
                 let changed = reader.remember_exit(exit);
@@ -266,9 +264,12 @@ pub fn needs_a_new_report(exit_changed: bool, age: Option<Duration>) -> bool {
 /// Reads the exit of the core, on a thread of its own.
 ///
 /// The request to the core blocks, so it does not belong on the thread that
-/// draws the windows.
-async fn read_exit(cx: &gpui_kit::AsyncApp) -> Option<String> {
-    let (tx, rx) = channel::<Option<String>>();
+/// draws the windows. The answer is waited for ✓ instead of being looked for
+/// every now and then ✓: looking for it would wake the program up twenty
+/// times a second ✓ while the answer is not there yet ✓, and every wake-up
+/// makes the windows draw again ✓.
+async fn read_exit() -> Option<String> {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
     std::thread::spawn(move || {
         let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
             let _ = tx.send(None);
@@ -276,17 +277,7 @@ async fn read_exit(cx: &gpui_kit::AsyncApp) -> Option<String> {
         };
         let _ = tx.send(exit_of_the_core(&config_path));
     });
-    loop {
-        match rx.try_recv() {
-            Ok(exit) => return exit,
-            Err(TryRecvError::Empty) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
-            Err(TryRecvError::Disconnected) => return None,
-        }
-    }
+    rx.await.ok().flatten()
 }
 
 /// The exit of the core: the members every group points at.
