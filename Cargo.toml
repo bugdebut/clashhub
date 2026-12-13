@@ -81,6 +81,15 @@ objc2-foundation = "0.3"
 # way it is dragged around. The crate is already in the tree through the tray
 # icon, so no new crate is pulled in.
 objc2-app-kit = "0.3"
+# The layers the floating window of macOS is drawn out of: a new string in a
+# layer costs about a tenth of a millisecond, where a new picture of the
+# framework costs six. The crate is already in the tree through objc2-app-kit.
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CATextLayer",
+    "CATransaction",
+] }
 
 [target.'cfg(unix)'.dependencies]
 # The local time, so the log shows the time of the day and the rotation by

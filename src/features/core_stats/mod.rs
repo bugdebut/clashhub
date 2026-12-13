@@ -544,6 +544,11 @@ pub fn carry(
             if !changed {
                 continue;
             }
+            // The floating window of macOS is a window of the system: writing
+            // the two numbers into it costs about a tenth of a millisecond, so
+            // it follows every sample instead of waiting for the picture the
+            // windows of the framework are given below.
+            cx.update(crate::floating_window::paint_the_numbers);
             let now = std::time::Instant::now();
             // The main window and the panel draw the traffic as a curve; the
             // floating window and the icon of the menu bar write two numbers.
