@@ -86,13 +86,16 @@ pub fn grade_text(report: &Report) -> String {
 ///
 /// Clicking it opens the site of the report.
 pub fn site_brand(cx: &mut gpui_kit::App) -> impl IntoElement {
-    let icon = match cleanip::cached_favicon() {
-        Some(path) => img(path)
-            .size(px(14.0))
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        None => div().size(px(14.0)).into_any_element(),
-    };
+    // The icon of the site is drawn at the size it is shown in ✓, not at the
+    // size the file says it is ✓.
+    let icon =
+        match cleanip::cached_favicon().and_then(|path| cleanip::drawn_picture(&path, 14., cx)) {
+            Some(image) => img(ImageSource::Render(image))
+                .size(px(14.0))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().size(px(14.0)).into_any_element(),
+        };
     div()
         .id(SharedString::from("cleanip-site"))
         .flex()
