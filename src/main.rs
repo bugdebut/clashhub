@@ -11,6 +11,10 @@ mod memory;
 mod menu_bar_speed;
 mod pages;
 mod panel;
+// Only macOS has a screen that can be off while the program runs; the other
+// systems answer "awake" and the answer is not used there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod screen;
 mod timed;
 mod tray;
 mod ui;
