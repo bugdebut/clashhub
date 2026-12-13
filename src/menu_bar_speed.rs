@@ -127,11 +127,18 @@ pub fn render(labels: &(String, String)) -> Option<RgbaImage> {
 ///
 /// It is never longer than four characters, so the icon of the menu bar keeps
 /// its width when the speed changes.
+///
+/// Everything below a kilobyte a second is `0B`. A machine that is doing
+/// nothing still has the heartbeat of its own programs going through the core,
+/// and those few hundred bytes a second change every second — the icon would
+/// then be drawn again every second for a number nobody reads, and drawing it
+/// is what costs. What the icon answers is whether the connection is doing
+/// something and how much; under a kilobyte a second it does nothing.
 fn compact(bytes: u64) -> String {
-    let value = bytes as f64;
-    if value < 1000.0 {
-        return format!("{}B", bytes);
+    if bytes < 1024 {
+        return "0B".to_string();
     }
+    let value = bytes as f64;
     let kilo = value / 1024.0;
     if kilo < 1000.0 {
         return with_letter(kilo, "K");
@@ -382,10 +389,15 @@ mod tests {
     }
 
     /// The speed says how big it is.
+    ///
+    /// Below a kilobyte a second it says nothing: that is the heartbeat of a
+    /// machine that is idle, and saying it would cost a drawing every second.
     #[test]
     fn the_speed_is_readable() {
         assert_eq!(compact(0), "0B");
-        assert_eq!(compact(999), "999B");
+        assert_eq!(compact(1), "0B");
+        assert_eq!(compact(999), "0B");
+        assert_eq!(compact(1023), "0B");
         assert_eq!(compact(1024), "1.0K");
         assert_eq!(compact(1024 * 100), "100K");
         assert_eq!(compact(1024 * 1024), "1.0M");
