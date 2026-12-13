@@ -14,9 +14,14 @@
 //! is written once a sample. Everywhere else it is a window of the framework
 //! (`gpui_window.rs`).
 
+// The colours and the font of the theme are only read by the window of the
+// system on macOS; everywhere else the window of the framework reads them
+// itself.
+#[cfg(target_os = "macos")]
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+#[cfg(target_os = "macos")]
 use crate::features::application_config::ApplicationSettings;
 
 #[cfg(not(target_os = "macos"))]

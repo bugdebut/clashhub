@@ -12,8 +12,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::{
-    place_in, refresh_report, EMPTY_SQUARE_ALPHA, GAP, HEIGHT, PADDING, RATE_FONT, SIDE_GAP,
-    SQUARE_ALPHA, WIDTH, WINDOW_TITLE,
+    place_in, refresh_report, EMPTY_SQUARE_ALPHA, GAP, HEIGHT, PADDING, RATE_FONT, SQUARE_ALPHA,
+    WIDTH, WINDOW_TITLE,
 };
 use crate::features::application_config::ApplicationSettings;
 use crate::features::cleanip::CleanIpState;
