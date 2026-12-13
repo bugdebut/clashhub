@@ -494,8 +494,28 @@ fn read_stream(
 ///
 /// The two streams send a sample a second each; the windows are repainted at
 /// most once a second, so they follow the samples without drawing twice for
-/// every second.
+/// every second. This is the interval while a window draws the traffic as a
+/// curve.
 const REPAINT: Duration = Duration::from_millis(1000);
+
+/// How often the windows are repainted when nothing in them draws a curve.
+///
+/// A new picture costs the system several milliseconds whatever is in it. On
+/// this machine a floating window that writes two numbers costs about six
+/// milliseconds per picture, and the size of the window hardly matters — the
+/// price is the new picture, not the drawing. The floating window and the icon
+/// of the menu bar only write numbers, so they are given a picture less often;
+/// the numbers they show are at most this old.
+const REPAINT_SLOW: Duration = Duration::from_millis(2000);
+
+/// How often the windows are repainted right now.
+fn repaint_interval(drawn_as_a_curve: bool) -> Duration {
+    if drawn_as_a_curve {
+        REPAINT
+    } else {
+        REPAINT_SLOW
+    }
+}
 
 /// Carries what the reader sends into the state of the program.
 ///
@@ -525,7 +545,12 @@ pub fn carry(
                 continue;
             }
             let now = std::time::Instant::now();
-            let due = last_paint.is_none_or(|last| now.duration_since(last) >= REPAINT);
+            // The main window and the panel draw the traffic as a curve; the
+            // floating window and the icon of the menu bar write two numbers.
+            let drawn_as_a_curve = cx.update(crate::app::traffic_is_drawn_as_a_curve);
+            let due = last_paint.is_none_or(|last| {
+                now.saturating_duration_since(last) >= repaint_interval(drawn_as_a_curve)
+            });
             if due {
                 last_paint = Some(now);
                 cx.update(|cx| {
@@ -707,7 +732,10 @@ fn wait_before_retry(stop: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS, MAX_SAMPLES};
+    use super::{
+        repaint_interval, ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS, MAX_SAMPLES,
+        REPAINT, REPAINT_SLOW,
+    };
     use crate::features::core_stats::connections::Snapshot;
     use crate::features::core_stats::traffic::{Memory, Traffic};
 
@@ -824,6 +852,15 @@ mod tests {
         assert!(state.running);
         assert!(state.error.is_none());
         assert!(!state.apply(super::StatsEvent::Connected));
+    }
+
+    /// A curve gets a picture every second; two numbers are given one every
+    /// other second, because a new picture is paid for whatever it shows.
+    #[test]
+    fn the_curve_gets_a_picture_more_often_than_two_numbers() {
+        assert_eq!(repaint_interval(true), REPAINT);
+        assert_eq!(repaint_interval(false), REPAINT_SLOW);
+        assert!(REPAINT_SLOW > REPAINT);
     }
 
     /// The samples keep coming when there is no window at all: the speed on
