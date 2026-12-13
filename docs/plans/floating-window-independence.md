@@ -75,6 +75,8 @@
   本机验过 ✓：把「其它平台」那条路临时切到 macOS 上编译 ✓，
   `clippy --all-targets --all-features -- -D warnings` 退出码 0 ✓。
   （Windows 目标没法在 macOS 上交叉检查 ✓：`ring` 要 Windows SDK 的头文件 ✓。）
+- 修好之后 **Windows 的门禁过了** ✓（CI 运行号 49080251519 ✓）：
+  Windows 那一道 12m59s ✓ 通过 ✓，macOS 那一道 1m16s ✓ 通过 ✓。
 
 
 - 隔离实例里量过 ✓：浮窗的层级是 **21** ✓（以前是 3 ✓）✓ —— 在 Dock 之上 ✓。
