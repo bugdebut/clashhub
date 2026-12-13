@@ -103,6 +103,20 @@ fn cursor_position() -> Option<(i32, i32)> {
 /// here ✓.
 pub fn raise() {}
 
+/// What the system says about the floating window.
+///
+/// The window of a popup is always above the other windows ✓ and is not
+/// minimized with the main window ✓, so there is nothing to ask about ✓.
+pub fn state_of_the_floating_window() -> Option<(bool, bool, bool)> {
+    None
+}
+
+/// Puts the floating window back on the screen when it is not there.
+///
+/// The window of a popup is always above the other windows ✓ and is not
+/// minimized with the main window ✓, so there is nothing to do here ✓.
+pub fn put_back_on_screen(_miniaturized: bool) {}
+
 /// Takes the shadow and the blurry backdrop away from the window.
 ///
 /// The floating window is a note on the desktop, so it has neither ✓.

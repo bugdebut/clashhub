@@ -328,6 +328,10 @@ fn report_view(
         .collect::<Vec<_>>()
         .join(" · ");
 
+    // The flag is drawn at the size it is shown in ✓, not at the size the
+    // file says it is ✓ (that one is 640 by 480 pixels ✓).
+    let flag_picture = flag.and_then(|path| crate::features::cleanip::drawn_picture(path, 14., cx));
+
     div()
         .id(SharedString::from("panel-report"))
         .flex()
@@ -370,8 +374,8 @@ fn report_view(
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .children(flag.map(|path| {
-                            img(path)
+                        .children(flag_picture.map(|image| {
+                            img(ImageSource::Render(image))
                                 .size(px(14.))
                                 .object_fit(ObjectFit::Contain)
                                 .into_any_element()

@@ -12,8 +12,12 @@
 //! So the program reads it, and reads it again when the node the machine goes
 //! out by changes — even while the main window is closed.
 
-use std::sync::mpsc::{channel, TryRecvError};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use gpui_kit::{App, DevicePixels, RenderImage, Size, SvgSize};
 
 /// The SVG of the report.
 pub const REPORT_URL: &str = "https://cleanip.io/c/RPor.svg";
@@ -95,6 +99,60 @@ impl CleanIpState {
 
 impl gpui_kit::Global for CleanIpState {}
 
+/// The pictures of the SVG files of the report that were drawn.
+///
+/// The flag of the place and the icon of the site are SVG files ✓, and the
+/// framework draws an SVG file at the size the file says it is ✓: the flag of
+/// the place is 640 by 480 pixels in the file ✓, so drawing it as it is takes
+/// a texture of about five megabytes ✓ — for a picture that is shown sixteen
+/// pixels wide ✓. So the files are drawn here ✓, at the size they are shown
+/// in ✓, and the picture is kept ✓.
+///
+/// The pictures belong to the program and not to a window ✓: the panel of the
+/// menu bar icon and the floating window show them ✓, and those are there
+/// while the main window is closed ✓.
+#[derive(Default)]
+pub struct DrawnPictures {
+    drawn: HashMap<String, Option<Arc<RenderImage>>>,
+}
+
+impl gpui_kit::Global for DrawnPictures {}
+
+/// The picture of an SVG file, drawn at `size` points.
+///
+/// The picture is drawn twice the size it is shown in ✓, so it is sharp on a
+/// screen with more pixels ✓. The same file at the same size is drawn once ✓.
+pub fn drawn_picture(path: &Path, size: f32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = format!("{}@{size}", path.display());
+    if let Some(image) = cx
+        .default_global::<DrawnPictures>()
+        .drawn
+        .get(&key)
+        .cloned()
+    {
+        return image;
+    }
+    let image = draw_picture(path, size, cx);
+    cx.default_global::<DrawnPictures>()
+        .drawn
+        .insert(key, image.clone());
+    image
+}
+
+/// Draws an SVG file at the size it is shown in.
+fn draw_picture(path: &Path, size: f32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let bytes = std::fs::read(path).ok()?;
+    let renderer = cx.svg_renderer();
+    let parsed = renderer.parse_svg(&bytes).ok()?;
+    // The height is left to the renderer ✓: it follows the shape of the
+    // picture ✓.
+    let size = Size {
+        width: DevicePixels::from((size * 2.) as i32),
+        height: DevicePixels::from(1),
+    };
+    renderer.render_parsed(&parsed, SvgSize::Size(size)).ok()
+}
+
 /// The reader of the report, shared by the whole program.
 ///
 /// The report belongs to the program and not to a window: the main window can
@@ -166,7 +224,11 @@ pub fn refresh(cx: &mut gpui_kit::App) {
         state.error = None;
     }
     crate::features::logging::info("cleanip", "读取出口地址报告");
-    let (tx, rx) = channel::<Result<Report, String>>();
+    // The report is read on a thread of its own ✓, and the answer is waited
+    // for ✓ instead of being looked for every now and then ✓: looking for it
+    // would wake the program up again and again ✓ while nothing has changed
+    // ✓, and every wake-up makes the windows draw again ✓.
+    let (tx, rx) = futures::channel::oneshot::channel::<Result<Report, String>>();
     std::thread::spawn(move || {
         let result = fetch();
         // The icon of the site is fetched as well, so the link to the site
@@ -174,44 +236,39 @@ pub fn refresh(cx: &mut gpui_kit::App) {
         let _ = download_favicon();
         let _ = tx.send(result);
     });
-    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| loop {
-        match rx.try_recv() {
-            Ok(result) => {
-                cx.update(|cx: &mut gpui_kit::App| {
-                    let state = cx.default_global::<CleanIpState>();
-                    state.loading = false;
-                    match result {
-                        Ok(report) => {
-                            // The flag of the place is a picture inside the
-                            // report, so it is kept on its own.
-                            state.flag =
-                                report.flag.as_deref().and_then(|flag| save_flag(flag).ok());
-                            state.report = Some(report);
-                            state.error = None;
-                            state.fetched_at = Some(Instant::now());
-                        }
-                        Err(error) => {
-                            crate::features::logging::warn(
-                                "cleanip",
-                                &format!("读取出口地址报告失败：{error}"),
-                            );
-                            state.error = Some(error);
-                        }
-                    }
-                    // Every window shows the report: the status bar of the
-                    // main window, the panel of the menu bar icon and the
-                    // floating window.
-                    cx.refresh_windows();
-                });
-                break;
+    let task = cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+        let Ok(result) = rx.await else {
+            // The thread is gone without an answer: nothing is read any more.
+            cx.update(|cx: &mut gpui_kit::App| {
+                cx.default_global::<CleanIpState>().loading = false;
+            });
+            return;
+        };
+        cx.update(|cx: &mut gpui_kit::App| {
+            let state = cx.default_global::<CleanIpState>();
+            state.loading = false;
+            match result {
+                Ok(report) => {
+                    // The flag of the place is a picture inside the
+                    // report, so it is kept on its own.
+                    state.flag = report.flag.as_deref().and_then(|flag| save_flag(flag).ok());
+                    state.report = Some(report);
+                    state.error = None;
+                    state.fetched_at = Some(Instant::now());
+                }
+                Err(error) => {
+                    crate::features::logging::warn(
+                        "cleanip",
+                        &format!("读取出口地址报告失败：{error}"),
+                    );
+                    state.error = Some(error);
+                }
             }
-            Err(TryRecvError::Empty) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-            }
-            Err(TryRecvError::Disconnected) => break,
-        }
+            // Every window shows the report: the status bar of the
+            // main window, the panel of the menu bar icon and the
+            // floating window.
+            cx.refresh_windows();
+        });
     });
     // Dropping the task stops it, so it is kept.
     cx.default_global::<CleanIpReader>().task = Some(task);
@@ -228,14 +285,14 @@ pub fn start_watch(cx: &mut gpui_kit::App) {
         let cx = cx.clone();
         // The exit the core has right now is remembered at once, so the first
         // look is not taken for a change of the exit.
-        let exit = read_exit(&cx).await;
+        let exit = read_exit().await;
         cx.update(|cx: &mut gpui_kit::App| {
             cx.default_global::<CleanIpReader>().remember_exit(exit);
         });
         loop {
             cx.background_executor().timer(WATCH_INTERVAL).await;
             // The core is asked on a thread of its own: the request blocks.
-            let exit = read_exit(&cx).await;
+            let exit = read_exit().await;
             let (changed, age) = cx.update(|cx: &mut gpui_kit::App| {
                 let reader = cx.default_global::<CleanIpReader>();
                 let changed = reader.remember_exit(exit);
@@ -266,9 +323,12 @@ pub fn needs_a_new_report(exit_changed: bool, age: Option<Duration>) -> bool {
 /// Reads the exit of the core, on a thread of its own.
 ///
 /// The request to the core blocks, so it does not belong on the thread that
-/// draws the windows.
-async fn read_exit(cx: &gpui_kit::AsyncApp) -> Option<String> {
-    let (tx, rx) = channel::<Option<String>>();
+/// draws the windows. The answer is waited for ✓ instead of being looked for
+/// every now and then ✓: looking for it would wake the program up twenty
+/// times a second ✓ while the answer is not there yet ✓, and every wake-up
+/// makes the windows draw again ✓.
+async fn read_exit() -> Option<String> {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
     std::thread::spawn(move || {
         let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
             let _ = tx.send(None);
@@ -276,17 +336,7 @@ async fn read_exit(cx: &gpui_kit::AsyncApp) -> Option<String> {
         };
         let _ = tx.send(exit_of_the_core(&config_path));
     });
-    loop {
-        match rx.try_recv() {
-            Ok(exit) => return exit,
-            Err(TryRecvError::Empty) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
-            Err(TryRecvError::Disconnected) => return None,
-        }
-    }
+    rx.await.ok().flatten()
 }
 
 /// The exit of the core: the members every group points at.
@@ -788,6 +838,109 @@ mod tests {
 
         let exit = exit_of_the_core(&path).expect("the exit of the core");
         assert_eq!(exit, "自动选择=香港 01\n默认节点=日本 02");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The picture of an SVG file is drawn at the size it is shown in ✓, and
+    /// not at the size the file says it is ✓.
+    ///
+    /// The flag of the place is 640 by 480 pixels in the file ✓, and it is
+    /// shown sixteen pixels wide ✓: drawn as the file says it is, it would
+    /// take a texture of about five megabytes ✓.
+    #[gpui_kit::test]
+    fn a_picture_is_drawn_at_the_size_it_is_shown_in(cx: &mut gpui_kit::TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-cleanip-picture-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("flag.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480"><rect width="640" height="480" fill="#EC1B2E"/></svg>"##,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let image = super::drawn_picture(&path, 16., cx).expect("the picture of the flag");
+            let size = image.size(0);
+            // Twice the size it is shown in ✓, so it is sharp on a screen with
+            // more pixels ✓.
+            assert_eq!(
+                size.width.0, 32,
+                "the picture is not as wide as it should be"
+            );
+            // The shape of the file is kept ✓.
+            assert_eq!(size.height.0, 24, "the picture does not keep the shape");
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the framework would do with the same file ✓: it draws it at the
+    /// size the file says it is ✓ — 1280 by 960 pixels for this flag ✓,
+    /// about five megabytes ✓.
+    #[gpui_kit::test]
+    fn the_framework_draws_the_file_at_the_size_of_the_file(cx: &mut gpui_kit::TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-cleanip-framework-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("flag.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480"><rect width="640" height="480" fill="#EC1B2E"/></svg>"##,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let bytes = std::fs::read(&path).unwrap();
+            let renderer = cx.svg_renderer();
+            let image = renderer
+                .render_single_frame(&bytes, 1.0)
+                .expect("the picture of the flag");
+            let size = image.size(0);
+            assert_eq!(size.width.0, 1280, "the file is drawn as big as it is");
+            assert_eq!(size.height.0, 960, "the file is drawn as big as it is");
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The same file at the same size is drawn once ✓, and a file that is
+    /// not there has no picture ✓.
+    #[gpui_kit::test]
+    fn a_picture_is_drawn_once(cx: &mut gpui_kit::TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-cleanip-picture-once-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("flag.svg");
+        std::fs::write(
+            &path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480"><rect width="640" height="480" fill="#EC1B2E"/></svg>"##,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let first = super::drawn_picture(&path, 16., cx).expect("the picture of the flag");
+            let second = super::drawn_picture(&path, 16., cx).expect("the picture of the flag");
+            assert!(
+                std::sync::Arc::ptr_eq(&first, &second),
+                "the picture is drawn again"
+            );
+            // A file that is not there has no picture ✓.
+            assert!(super::drawn_picture(&root.join("nothing.svg"), 16., cx).is_none());
+        });
 
         let _ = std::fs::remove_dir_all(&root);
     }

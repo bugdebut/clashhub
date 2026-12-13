@@ -160,14 +160,77 @@ struct DelayBody {
     delay: u64,
 }
 
+/// The stamp of a file: when it was written and how long it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    /// When the file was written.
+    modified: Option<std::time::SystemTime>,
+    /// How long the file was.
+    length: u64,
+}
+
+/// The controller that was read out of a file, and the stamp of that file.
+#[derive(Clone, Debug)]
+struct CachedController {
+    /// The file the controller was read from.
+    path: std::path::PathBuf,
+    /// The stamp of the file when it was read.
+    stamp: FileStamp,
+    /// What the file said.
+    controller: Result<Controller, String>,
+}
+
+/// The controller of the file that was read last.
+///
+/// The running configuration is big — the nodes and the rules of every
+/// subscription are in it — and reading it into a tree of values costs
+/// megabytes. The program asks for it over and over (every time it wants to
+/// talk to its core), and the file hardly ever changes: so the last answer is
+/// kept ✓, and the file is read again only when it is a different one ✓.
+static CONTROLLER_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CachedController>>> =
+    std::sync::OnceLock::new();
+
+/// The stamp of a file, or `None` when the file cannot be read at all.
+fn stamp_of(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: metadata.modified().ok(),
+        length: metadata.len(),
+    })
+}
+
 /// Reads the controller address and secret from `runtime.yaml`.
 ///
 /// The address defaults to `127.0.0.1:9090`, mihomo's own default. A wildcard
 /// listen address (`0.0.0.0` or `::`) is reached through loopback instead.
+///
+/// The file is read into a tree of values only when it is a different one than
+/// the last time ✓: the program asks for the controller again and again ✓,
+/// and the file hardly ever changes ✓.
 pub fn read_controller(path: &Path) -> Result<Controller, String> {
+    let stamp = stamp_of(path);
+    let mut cache = CONTROLLER_CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let (Some(stamp), Some(cached)) = (stamp, cache.as_ref()) {
+        if cached.path == path && cached.stamp == stamp {
+            return cached.controller.clone();
+        }
+    }
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("无法读取运行时配置：{error}"))?;
-    controller_from_str(&text)
+    let controller = controller_from_str(&text);
+    // Only a file that could be stamped is kept ✓: a file that is written
+    // while it is read is read again the next time ✓.
+    if let Some(stamp) = stamp {
+        *cache = Some(CachedController {
+            path: path.to_path_buf(),
+            stamp,
+            controller: controller.clone(),
+        });
+    }
+    controller
 }
 
 pub fn controller_from_str(text: &str) -> Result<Controller, String> {
@@ -637,19 +700,87 @@ pub fn fetch_proxies(controller: &Controller) -> Result<Vec<CoreProxy>, DelayErr
 /// reads.
 pub type Selections = std::collections::HashMap<String, String>;
 
+/// The answer of `GET /proxies`, as far as the members of the groups go.
+///
+/// The core answers with every proxy it knows, and every proxy carries its
+/// members and its history — but the exit of the machine is only the member
+/// every group points at. So the answer is read on its own ✓: the other
+/// fields are skipped on the way ✓, and nothing of them is kept ✓.
+#[derive(Debug, PartialEq, Eq)]
+struct SelectionAnswer {
+    /// The member every group points at.
+    selections: Selections,
+}
+
+/// One proxy of the core, as far as the member it points at goes.
+///
+/// The fields the core writes that are not read here are skipped by serde
+/// itself ✓, and a skipped field is not put into memory ✓.
+#[derive(Deserialize)]
+struct SelectionBody {
+    /// The member the group points at right now.
+    #[serde(default)]
+    now: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for SelectionAnswer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(SelectionVisitor)
+    }
+}
+
+/// Reads the map of proxies of the answer of `GET /proxies`.
+struct SelectionVisitor;
+
+impl<'de> serde::de::Visitor<'de> for SelectionVisitor {
+    type Value = SelectionAnswer;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a map of proxies")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<SelectionAnswer, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut selections = Selections::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if name == "proxies" {
+                // The core puts the proxies under a key of its own ✓.
+                let inner = map.next_value::<std::collections::HashMap<String, SelectionBody>>()?;
+                for (name, body) in inner {
+                    if let Some(now) = body.now {
+                        selections.insert(name, now);
+                    }
+                }
+            } else {
+                // A plain map of proxies is read as well ✓.
+                let body = map.next_value::<SelectionBody>()?;
+                if let Some(now) = body.now {
+                    selections.insert(name, now);
+                }
+            }
+        }
+        Ok(SelectionAnswer { selections })
+    }
+}
+
 /// Parses the body of `GET /proxies`.
 ///
 /// The core answers with the proxies under a `proxies` key ✓; a plain map of
 /// proxies is read as well ✓. Only the groups are of interest ✓, so the
 /// proxies that point at nothing (a node) are left out ✓.
+///
+/// The answer is read on its own ✓: the members of every group and the
+/// history of every node are skipped ✓ instead of being put into memory ✓ and
+/// thrown away again ✓.
 pub fn parse_selections(body: &str) -> Result<Selections, DelayError> {
-    let mut selections = Selections::new();
-    for proxy in parse_proxies(body)? {
-        if let Some(now) = proxy.now {
-            selections.insert(proxy.name, now);
-        }
-    }
-    Ok(selections)
+    let answer: SelectionAnswer =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(answer.selections)
 }
 
 /// Reads the member every group of the running core points at.
@@ -1207,6 +1338,82 @@ mod tests {
     fn an_answer_that_is_not_a_map_of_proxies_is_an_error() {
         assert!(parse_selections("not json").is_err());
         assert!(parse_selections("[1, 2, 3]").is_err());
+    }
+
+    /// The narrow road reads the members of the groups out of the answer of
+    /// the core ✓, and it reads the same ones the wide road reads ✓.
+    #[test]
+    fn the_narrow_road_reads_the_same_members_as_the_wide_one() {
+        let body = r#"{"proxies":{
+            "AI": {"type":"URLTest","now":"HK 01","all":["HK 01","HK 02"],
+                    "history":[{"time":"2024-01-01T00:00:00Z","delay":66}]},
+            "HK 01": {"type":"Vless","udp":true},
+            "DIRECT": {"type":"Direct"}
+        }}"#;
+        let wide: Selections = parse_proxies(body)
+            .unwrap()
+            .into_iter()
+            .filter_map(|proxy| proxy.now.map(|now| (proxy.name, now)))
+            .collect();
+        assert_eq!(parse_selections(body).unwrap(), wide);
+        assert_eq!(wide.len(), 1);
+        assert_eq!(wide.get("AI"), Some(&"HK 01".to_string()));
+    }
+
+    /// The narrow road does not keep the members of the groups ✓, so the
+    /// answer of a group with a thousand members is read as cheaply as the
+    /// answer of a group with one ✓.
+    #[test]
+    fn the_narrow_road_does_not_keep_the_members_of_the_groups() {
+        let members: Vec<String> = (0..1000).map(|number| format!("node {number}")).collect();
+        let body = format!(
+            r#"{{"proxies":{{"AI":{{"type":"Selector","now":"node 0","all":[{}]}}}}}}"#,
+            members
+                .iter()
+                .map(|member| format!("\"{member}\""))
+                .collect::<Vec<String>>()
+                .join(",")
+        );
+        let selections = parse_selections(&body).unwrap();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections.get("AI"), Some(&"node 0".to_string()));
+    }
+
+    /// The running configuration is read once ✓: the same file gives the same
+    /// controller ✓, and a file that is written again is read again ✓.
+    #[test]
+    fn the_running_configuration_is_read_once() {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-controller-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("runtime.yaml");
+        std::fs::write(
+            &path,
+            "external-controller: 127.0.0.1:9090\nsecret: first\n",
+        )
+        .unwrap();
+        let first = read_controller(&path).unwrap();
+        assert_eq!(first.secret, "first");
+        assert_eq!(first.base.as_str(), "http://127.0.0.1:9090/");
+
+        // The same file gives the same controller ✓.
+        let again = read_controller(&path).unwrap();
+        assert_eq!(again, first);
+
+        // The file is written again ✓: the controller follows it ✓.
+        std::fs::write(
+            &path,
+            "external-controller: 127.0.0.1:9091\nsecret: second one\n",
+        )
+        .unwrap();
+        let second = read_controller(&path).unwrap();
+        assert_eq!(second.secret, "second one");
+        assert_eq!(second.base.as_str(), "http://127.0.0.1:9091/");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

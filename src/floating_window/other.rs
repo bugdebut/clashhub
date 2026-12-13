@@ -23,3 +23,13 @@ pub fn raise() {}
 
 /// Takes the shadow away from the window: there is no shadow here.
 pub fn remove_shadow() {}
+
+/// What the system says about the floating window: there is no window of
+/// the system here to ask.
+pub fn state_of_the_floating_window() -> Option<(bool, bool, bool)> {
+    None
+}
+
+/// Puts the floating window back on the screen: there is no window of the
+/// system here to put back.
+pub fn put_back_on_screen(_miniaturized: bool) {}
