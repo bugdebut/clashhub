@@ -6,6 +6,9 @@ trailer.
 
 ## Unreleased
 
+- 版本号改成 **0.3.1** ✓：程序各处显示的版本都读 `Cargo.toml` ✓（关于页 ✓、启动日志 ✓、
+  检查更新 ✓），打包脚本也是从那儿读 ✓，所以只改了这一处 ✓；本机装上的那份也重新打包换上了 ✓。
+
 - **Windows 上的门禁修好了** ✓：把 macOS 专用的那套从 `mod.rs` 挪进 `gpui_window.rs` 之后 ✓，
   `mod.rs` 里有两个导入 ✓、`gpui_window.rs` 里有一个常量 ✓ 只有 macOS 用得上 ✓，Windows 上
   `clippy -D warnings` 因此报「未使用导入」✓ 而失败 ✓（CI 运行 49133248529 ✓：macOS 那道
