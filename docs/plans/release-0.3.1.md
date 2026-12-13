@@ -64,5 +64,9 @@ Windows 那道 19 分 46 秒时失败 ✓）。所以 0.3.1 除了改版本号 �
 - **CI**（运行 `49136338247`）：**Windows 那道 success** ✓ —— 这就是 0.3.1 要修的那道 ✓；
   **macOS 那道没跑起来** ✗ —— 注解原文是 `The job was not acquired by Runner of type hosted
   even after multiple attempts` ✓，GitHub 的 macOS 托管机没有容量 ✓，停在排队上被取消 ✓，
-  不是代码问题 ✓。已用 `gh run rerun --job` 重跑一次 ✓，仍在排队 ✓。
+  不是代码问题 ✓。用 `gh run rerun --job` 重跑了一次 ✓（attempt 2 ✓），**又被同样地取消** ✗ ——
+  那 15 分钟仍然卡在排队上 ✓。之后运行 `49141516402`（含菜单栏那两笔 ✓）里 **Windows 也是
+  success** ✓，macOS 到写这段时还排在队里 ✓。所以 **Windows 这道已经证明修好了** ✓；
+  macOS 这道只能等 GitHub 给机器 ✓（上一轮它跑过 ✓，6 分 24 秒 ✓），代码本身在本机四道门禁
+  全 0 ✓。
   本机 macOS 四道门禁全 0 ✓，上一轮 macOS 那道也是过的 ✓（运行 `49133248529` ✓，6 分 24 秒 ✓）。

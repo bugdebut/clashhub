@@ -9,7 +9,10 @@ trailer.
 - **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
   这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是
   `The job was not acquired by Runner of type hosted even after multiple attempts` ✓，
-  GitHub 的 macOS 托管机没有容量 ✓，停在排队上被取消 ✓，不是代码问题 ✓；已重跑一次 ✓，仍在排队 ✓。
+  GitHub 的 macOS 托管机没有容量 ✓，停在排队上被取消 ✓，不是代码问题 ✓；重跑了一次 ✓，
+  **又被同样地取消** ✗（15 分钟仍卡在排队 ✓）。之后那次运行 ✓（含菜单栏回到每秒的两笔 ✓）里
+  **Windows 也是 success** ✓，macOS 还在排队 ✓ —— Windows 这道已经证明修好了 ✓，
+  macOS 只能等 GitHub 给机器 ✓（本机四道门禁全 0 ✓，上一轮 macOS 跑过 ✓）。
 
 - **菜单栏测速回到每秒** ✓（你拍板 ✓）：浮窗与菜单栏显示的是同一份样本 ✓，浮窗每个样本都画 ✓、
   菜单栏最多两秒画一次 ✓，两边数字因此经常差一拍 ✓。现在 `SPEED_INTERVAL` 从 2 秒改成 1 秒 ✓，
