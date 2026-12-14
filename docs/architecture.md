@@ -116,3 +116,21 @@ app.rs ──────────► runtime_config
 5. When a page grows, use a directory: `src/pages/projects/{mod.rs, components/, state.rs, tests.rs}` (or equivalent Rust module layout).
 6. Prefer explicit data flow over hidden globals; avoid circular dependencies.
 7. Prefer documented GPUI Kit components for common controls.
+
+## The site
+
+`website/` is the site for the people who use the program, not for the people who change it: one page
+per screen, with pictures of the program. It is built from the official
+[nuxt-ui-templates/docs](https://github.com/nuxt-ui-templates/docs) template, and `.github/workflows/docs.yml`
+publishes the newest build to GitHub Pages on every version tag (ADR 0047).
+
+- `website/content/`: the pages, in Chinese, one Markdown file per page; the numbered folders give the
+  order of the sidebar.
+- `website/app/`: the shell, the header, and `components/content/Shot.vue` — the MDC component a page
+  writes as `::shot{name="nodes"}` to put a picture of the program in the text. It joins the address
+  itself, because the site is served below `/<repository>/` and a written-out `/shots/x.png` would 404.
+- `website/public/shots/`: the pictures. They are taken from a copy of the program pointed at a data
+  directory of its own, with a made-up subscription and made-up nodes — never from a real one, because
+  the repository is public and a picture stays with the tag it was committed under.
+- The site is not part of the four Rust checks: no Rust code builds it, and `pnpm generate` is the only
+  thing that has to pass for it. `docs/technology/stack.md` holds the versions and the risks.

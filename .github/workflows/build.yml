@@ -12,9 +12,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# The release is written ✓, so the workflow may write the repository.
+# The release is written ✓, so the workflow may write the repository ✓. The
+# site workflow is asked for by name at the end of the release job ✓, so that
+# one needs the rights to start a workflow ✓.
 permissions:
   contents: write
+  actions: write
 
 jobs:
   windows:
@@ -189,3 +192,15 @@ jobs:
               --title "ClashHub ${tag#v}" \
               --notes "由 GitHub Actions 自动构建：Windows x86_64 与 ARM64 的 zip、macOS 的 dmg（打开后把 ClashHub 拖进 Applications）。"
           fi
+
+      # A tag made with the token of the run does not start another workflow ✓
+      # (GitHub keeps workflows from calling each other in a loop ✓), so the
+      # site of the version is asked for by name here ✓. A tag pushed by a
+      # person starts that workflow by itself ✓ and this step is then just
+      # another build of the same site ✓.
+      - name: Ask for the site of the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The branch this run comes from ✓: the workflow has to exist there ✓,
+        # which it does, because this very file is committed on it ✓.
+        run: gh workflow run docs.yml --ref "${{ github.ref_name }}"

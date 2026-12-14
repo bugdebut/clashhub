@@ -36,3 +36,16 @@
 # Python 的字节码缓存（构建产物）
 __pycache__/
 *.pyc
+
+# 仓库里自带的工具链与隔离的截图环境（Node、pnpm、假订阅、假数据目录）
+# 都是下载回来的东西，不进仓库 ✓
+/.tools
+
+# 站点（website/）的依赖与构建产物
+/website/node_modules
+/website/.nuxt
+/website/.output
+/website/.data
+/website/.env
+/website/.nitro
+/website/.cache

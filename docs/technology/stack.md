@@ -66,10 +66,41 @@
   重跑一次 `prepare-appdata.ps1` 即可 ✓。
 - **回退：** 删掉 `scripts/verify/` ✓，产品代码不受影响 ✓。
 
+### 文档站（website/）
+
+- **名称与用途：** `website/` 是给使用者看的中文介绍站 ✓（功能页 ✓、截图 ✓、常见问题 ✓），
+  由 `.github/workflows/docs.yml` 在发版时构建成静态文件 ✓ 并发到 GitHub Pages ✓。
+- **采用状态：** 已采用 ✓（2026-12-14，ADR 0047）✓；只在 `website/` 与那个工作流里用 ✓，
+  **不进 Rust 的四道门禁** ✓。
+- **版本策略：** Node 固定 **22（LTS）** ✓（工作流里写死 ✓）；pnpm 由 `website/package.json` 的
+  `packageManager` 决定 ✓；Nuxt / Nuxt UI / Nuxt Content 用 `^` 的范围 ✓ +
+  `pnpm-lock.yaml` 锁死 ✓，CI 用 `--frozen-lockfile` ✓（锁文件与 `package.json` 不一致就失败 ✓）。
+- **适用模块：** 只有 `website/` ✓、`.github/workflows/docs.yml` ✓、
+  `.github/workflows/build.yml` 里那一步「按名字叫 docs」✓。
+- **采用理由：** 要求就是用官方 `nuxt-ui-templates/docs` 模板 ✓；它自带侧栏 ✓、目录 ✓、
+  搜索 ✓、明暗 ✓，内容是一堆 Markdown ✓，写中文不用碰组件 ✓。
+- **未选替代方案：** VitePress ✓（要另起一套主题 ✓）；手写静态 HTML ✓（侧栏与搜索自己写 ✓）；
+  每个 tag 一份站点 ✓（产物越攒越多 ✓，见 ADR 0047）✓。
+- **官方文档：** https://nuxt.com/templates/nuxt-ui-docs ✓、https://ui.nuxt.com/ ✓、
+  https://content.nuxt.com/ ✓、https://docs.github.com/pages ✓。
+- **验证命令：** `cd website` → `pnpm install --frozen-lockfile` →
+  `$env:NUXT_APP_BASE_URL='/clashhub/'; pnpm generate` ✓（产物 `.output/public` ✓）；
+  本机预览用它自己的 `.tools/shots/serve-site.js` ✓（按 `/clashhub/` 前缀挂出来 ✓）。
+- **风险：** ① `@nuxt/content` v3 的构建期依赖 `better-sqlite3` 是原生模块 ✓ ——
+  Node 22 与 26 都有预编译包 ✓，其他版本可能要现编 ✓；
+  ② 构建要联网取 Public Sans（`@nuxt/fonts` ✓，取一次打进产物 ✓）；
+  ③ 依赖树很大（约 800 个包 ✓）→ 只放在 `website/node_modules` ✓、已进 `.gitignore` ✓；
+  ④ Pages 要在仓库设置里手动选一次 **GitHub Actions** ✓，否则工作流失败在 `configure-pages` ✓。
+- **回退：** 删掉 `website/` ✓ 与 `.github/workflows/docs.yml` ✓、
+  去掉 `.gitignore` 里那几行 ✓、删掉本节与 ADR 0047 ✓；Rust 侧零改动 ✓。
+
 ## 当前技术
 
 | 技术 | 状态 | 版本/策略 | 用途 | 使用边界 | 官方文档 |
 |---|---|---|---|---|---|
+| Node.js（站点构建） | 已采用（2026-12-14，ADR 0047） | 固定 `22`（LTS）；只在 `website/` 与 `docs.yml` 里用 | 构建文档站：`pnpm generate` 产出静态文件 | `website/` 与 `.github/workflows/docs.yml`；不进 Rust 门禁 | https://nodejs.org/ |
+| pnpm（站点构建） | 已采用（2026-12-14，ADR 0047） | 版本由 `website/package.json` 的 `packageManager` 定；`pnpm-lock.yaml` 入库 | 装依赖与跑 npm 脚本；CI 用 `--frozen-lockfile` | 同左 | https://pnpm.io/ |
+| Nuxt / Nuxt UI / Nuxt Content（文档站） | 已采用（2026-12-14，ADR 0047） | Nuxt 4、Nuxt UI 4、Nuxt Content 3（`^` 范围 + 锁文件） | 文档站的框架、组件与 Markdown 内容集合 | `website/`；模板来自 nuxt-ui-templates/docs（MIT） | https://ui.nuxt.com/、https://content.nuxt.com/ |
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
 | GPUI Kit | 已采用 | `0.13.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
