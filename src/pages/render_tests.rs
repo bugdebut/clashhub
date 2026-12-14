@@ -265,6 +265,74 @@ fn the_about_page_shows_the_version_and_the_button(cx: &mut TestAppContext) {
     });
 }
 
+/// The head of the connections page offers to close every connection ✓.
+///
+/// Nothing is connected to a core in the test ✓, so the button is greyed out
+/// ✓: there is nothing for it to close ✓.
+#[gpui_kit::test]
+fn the_connections_page_offers_to_close_every_connection(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Connections);
+    draw(cx, window, |window, _cx| {
+        let button = window
+            .try_find_by_label("断开全部连接")
+            .expect("the head of the page has the button");
+        assert!(button.visible(), "the button is not drawn");
+        assert_eq!(
+            button.disabled(),
+            Some(true),
+            "there is no core whose connections could be closed"
+        );
+    });
+}
+
+/// The button that closes every connection is only on the tab of the
+/// connections that are open ✓.
+///
+/// A connection that is gone cannot be closed ✓, so the other tab has no
+/// button ✓.
+#[gpui_kit::test]
+fn the_button_that_closes_every_connection_is_only_on_the_open_tab(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Connections);
+    draw(cx, window, |window, cx| {
+        let id = id_of(window, "已关闭连接");
+        window.click(id, cx);
+    });
+    draw(cx, window, |window, _cx| {
+        assert!(
+            window.try_find_by_label("断开全部连接").is_none(),
+            "a connection that is gone cannot be closed"
+        );
+    });
+}
+
+/// A core that is there makes the button available ✓.
+///
+/// The button acts on the table of connections of the core ✓, so it is only
+/// offered once the program is talking to the core ✓.
+#[gpui_kit::test]
+fn the_connections_page_closes_every_connection_once_a_core_is_there(cx: &mut TestAppContext) {
+    cx.update(init);
+    // The core is there ✓, the way the reader of the connections says it ✓.
+    cx.update(|cx| {
+        cx.default_global::<crate::features::core_stats::ConnectionsReader>()
+            .state
+            .running = true;
+    });
+    let (window, _app) = open(cx, Page::Connections);
+    draw(cx, window, |window, _cx| {
+        let button = window
+            .try_find_by_label("断开全部连接")
+            .expect("the head of the page has the button");
+        assert_ne!(
+            button.disabled(),
+            Some(true),
+            "the core is there to be told"
+        );
+    });
+}
+
 /// The switch of the start at boot says where it works ✓.
 ///
 /// On Windows and macOS the program writes a login item ✓, so the switch works

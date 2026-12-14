@@ -12,13 +12,15 @@ use std::cmp::Ordering;
 
 use gpui_kit::base::plot::label::measure_text_width;
 use gpui_kit::base::{ScrollbarMode, StyledExt as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{App, ACTIVE_CONNECTIONS_TAB, CLOSED_CONNECTIONS_TAB};
+use crate::app::{App, ConnectionsPageState, ACTIVE_CONNECTIONS_TAB, CLOSED_CONNECTIONS_TAB};
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::{ConnectionsReader, ConnectionsState};
 use crate::pages::components::data_table::{
@@ -56,7 +58,7 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .flex_col()
         .child(page_header(&state, tab, cx))
         .child(tab_bar(app, cx))
-        .child(table(window, &state, tab, cx))
+        .child(table(window, &state, tab, &app.connections, cx))
 }
 
 /// The tabs that switch between the connections that are open and the ones
@@ -115,32 +117,62 @@ fn page_header(state: &ConnectionsState, tab: usize, cx: &mut Context<App>) -> D
                 .child("内核当前的活动连接和已经关闭的连接；默认按建立时间倒序，最新的在最上面。"),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .id("connections-status")
-                        .aria_label("连接状态")
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(totals),
-                ),
+            div().flex().items_center().justify_between().gap_3().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("connections-status")
+                            .aria_label("连接状态")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(status),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(totals),
+                    ),
+            ),
         )
+}
+
+/// The button that asks the core to close every connection ✓.
+///
+/// It sits next to the filter of the table ✓, on the tab of the connections
+/// that are open ✓: those are the ones it acts on ✓, and the page says
+/// nothing about what came of it ✓ — the rows that are gone are what the
+/// click did ✓.
+///
+/// The button is not taken twice while the answer of the core is on its way
+/// ✓, and not at all while the core is not connected ✓: there is nothing to
+/// close then ✓.
+fn close_all_button(page: &ConnectionsPageState, running: bool) -> Button {
+    let closing = page.closing;
+    Button::new("connections-close-all")
+        .label("断开全部连接")
+        .disabled(closing || !running)
+        .on_click(|_, window: &mut Window, cx: &mut gpui_kit::App| {
+            if let Some(app) = app_entity(window, cx) {
+                app.update(cx, |app, cx| app.close_all_connections(cx));
+            }
+        })
 }
 
 /// The table of the connections.
 ///
 /// The table only draws the rows that are on the screen, so a core with
 /// hundreds of connections costs the same as one with ten.
-fn table(window: &mut Window, state: &ConnectionsState, tab: usize, cx: &mut Context<App>) -> Div {
+fn table(
+    window: &mut Window,
+    state: &ConnectionsState,
+    tab: usize,
+    page: &ConnectionsPageState,
+    cx: &mut Context<App>,
+) -> Div {
     // The table keeps its own state — the scroll position, the order of the
     // columns and the widths of them — so it is kept in the window and not
     // made anew every frame.
@@ -185,7 +217,20 @@ fn table(window: &mut Window, state: &ConnectionsState, tab: usize, cx: &mut Con
         .gap_3()
         // The filter sits above the table with room to breathe, so the two
         // do not read as one block.
-        .child(div().mb_4().child(controls))
+        .child(
+            div()
+                .mb_4()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(controls)
+                // The connections that are open are the ones the button acts
+                // on ✓, so it only shows on that tab ✓, right next to the
+                // filter ✓.
+                .when(tab == ACTIVE_CONNECTIONS_TAB, |this| {
+                    this.child(close_all_button(page, state.running))
+                }),
+        )
         // The table takes the room that is left, so its last rows are never
         // covered by the status bar.
         .child(

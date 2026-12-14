@@ -318,6 +318,12 @@ pub struct ConnectionsPageState {
     /// Which tab is shown: 0 is the connections that are open, 1 is the ones
     /// that are gone.
     pub tab: usize,
+    /// Whether the program is asking the core to close every connection ✓.
+    ///
+    /// The answer of the core takes a moment ✓, so the button is not taken
+    /// twice ✓. The page says nothing about what came of it ✓: the rows that
+    /// are gone are the answer ✓.
+    pub closing: bool,
 }
 
 /// The state of the log page.
@@ -389,6 +395,8 @@ pub struct App {
     _app_update_task: Option<Task<()>>,
     /// The task that downloads a new version of the program ✓.
     _app_install_task: Option<Task<()>>,
+    /// The task that asks the core to close every connection ✓.
+    _close_all_connections_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     /// The task that reads the state of the service in the background.
@@ -578,6 +586,7 @@ impl App {
             _runtime_task: None,
             _app_update_task: None,
             _app_install_task: None,
+            _close_all_connections_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _core_service_status_task: None,
@@ -3565,6 +3574,60 @@ impl App {
                 crate::features::logging::warn("connections", &format!("断开连接失败：{error}"));
             }
         });
+    }
+
+    /// Asks the core to close every connection it has ✓.
+    ///
+    /// One request does it ✓: `DELETE /connections` makes the core walk its
+    /// own table of connections ✓, so the program does not send one request
+    /// per row ✓ — and a connection the program has not seen in a snapshot
+    /// yet is closed as well ✓. What is opened afterwards is matched by the
+    /// rules again ✓.
+    ///
+    /// The work happens on a thread of its own ✓, because the answer of the
+    /// core takes a moment ✓. The page says nothing about what came of it ✓ —
+    /// the rows that are gone are the answer ✓ — and why it could not be done
+    /// goes into the log ✓.
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+        if self.connections.closing {
+            return;
+        }
+        self.connections.closing = true;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(mihomo_controller::close_all_connections_now());
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let result = loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                };
+                this.update(&mut cx, |app, cx| {
+                    app.connections.closing = false;
+                    if let Err(error) = result {
+                        crate::features::logging::warn(
+                            "connections",
+                            &format!("断开全部连接失败：{error}"),
+                        );
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._close_all_connections_task = Some(task);
     }
 
     /// The members of a policy group, in the order the user picked them.
