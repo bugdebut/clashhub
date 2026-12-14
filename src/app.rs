@@ -387,6 +387,8 @@ pub struct App {
     _runtime_task: Option<Task<()>>,
     /// The task that looks for a new version of the program ✓.
     _app_update_task: Option<Task<()>>,
+    /// The task that downloads a new version of the program ✓.
+    _app_install_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     /// The task that reads the state of the service in the background.
@@ -575,6 +577,7 @@ impl App {
             _subscription_round_task: None,
             _runtime_task: None,
             _app_update_task: None,
+            _app_install_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _core_service_status_task: None,
@@ -1781,11 +1784,13 @@ impl App {
         let current = env!("CARGO_PKG_VERSION").to_string();
         self.app_update.checking = true;
         self.app_update.message = None;
+        self.app_update.release = None;
+        self.app_update.stage = app_update::UpdateStage::Idle;
         cx.notify();
 
-        let (tx, rx) = channel::<Result<String, String>>();
+        let (tx, rx) = channel::<Result<app_update::Release, String>>();
         std::thread::spawn(move || {
-            let _ = tx.send(app_update::fetch_latest_tag(&repository));
+            let _ = tx.send(app_update::fetch_latest_release(&repository));
         });
 
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
@@ -1804,10 +1809,11 @@ impl App {
                 };
                 this.update(&mut cx, |app, cx| {
                     app.app_update.checking = false;
-                    app.app_update.available = None;
+                    app.app_update.release = None;
                     app.app_update.message = Some(match result {
-                        Ok(tag) if core_manager::is_newer_version(&tag, &current) => {
-                            app.app_update.available = Some(tag.clone());
+                        Ok(release) if app_update::is_newer(&release.tag_name, &current) => {
+                            let tag = release.tag_name.clone();
+                            app.app_update.release = Some(release);
                             format!("有新版本：{tag}")
                         }
                         Ok(_) => format!("已经是最新了（{current}）"),
@@ -1821,6 +1827,124 @@ impl App {
             }
         });
         self._app_update_task = Some(task);
+    }
+
+    /// Downloads the new version of the program and puts it in place of this
+    /// one.
+    ///
+    /// The download runs on a thread of its own, and the page says how far it
+    /// has come. On Windows the program is replaced and started again, so this
+    /// one quits; on macOS the disk image is opened and the user moves the
+    /// program into place.
+    pub fn install_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.app_update.stage.is_running() {
+            return;
+        }
+        let Some(release) = self.app_update.release.clone() else {
+            return;
+        };
+        let platform = app_update::TargetPlatform::current();
+        let (plan, asset) = app_update::plan_for(&release.assets, platform);
+        let Some(asset) = asset else {
+            let app_update::UpdatePlan::Unavailable(reason) = plan else {
+                return;
+            };
+            self.app_update.stage = app_update::UpdateStage::Failed { message: reason };
+            cx.notify();
+            return;
+        };
+
+        let version = release.tag_name.clone();
+        let progress = Arc::new(RwLock::new(app_update::UpdateProgress::default()));
+        let progress_for_task = Arc::clone(&progress);
+        self.app_update.stage = app_update::UpdateStage::Running(Default::default());
+        cx.notify();
+
+        let (tx, rx) =
+            channel::<Result<app_update::install::Applied, app_update::install::InstallError>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(app_update::install::apply(&asset, &plan, progress));
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let mut last = app_update::UpdateProgress::default();
+                loop {
+                    if let Ok(progress) = progress_for_task.read() {
+                        if *progress != last {
+                            last = progress.clone();
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage =
+                                    app_update::UpdateStage::Running(last.clone());
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }
+
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            let mut restart = false;
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage = match result {
+                                    Ok(app_update::install::Applied::Replaced { verified }) => {
+                                        restart = true;
+                                        app_update::UpdateStage::Done {
+                                            version: version.clone(),
+                                            message: if verified {
+                                                format!("已更新到 {version}，程序正在用新版本重启")
+                                            } else {
+                                                format!(
+                                                    "已更新到 {version}（这个版本没有校验和可对），程序正在用新版本重启"
+                                                )
+                                            },
+                                        }
+                                    }
+                                    Ok(app_update::install::Applied::ImageOpened { path }) => {
+                                        app_update::UpdateStage::Done {
+                                            version: version.clone(),
+                                            message: format!(
+                                                "已下载 {version} 并打开镜像：把 ClashHub 拖进「应用程序」就装好了（{}）",
+                                                path.display()
+                                            ),
+                                        }
+                                    }
+                                    Err(error) => app_update::UpdateStage::Failed {
+                                        message: error.to_string(),
+                                    },
+                                };
+                                cx.notify();
+                                if restart {
+                                    // The new program is already started:
+                                    // this one goes away, so the core and
+                                    // the windows are not run twice.
+                                    cx.quit();
+                                }
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage = app_update::UpdateStage::Failed {
+                                    message: "下载任务意外中断，请重试".to_string(),
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._app_install_task = Some(task);
     }
 
     /// Opens the PAC file of the system proxy in the editor of the system.

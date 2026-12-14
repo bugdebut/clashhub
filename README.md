@@ -41,7 +41,7 @@ scripts/build-macos-app.sh --debug    # debug build
 open dist/ClashHub.app
 ```
 
-The script writes `dist/ClashHub.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears. It needs `cargo` (Rust via <https://rustup.rs>) and the command line tools of Xcode (`xcode-select --install`).
+The script writes `dist/ClashHub.app` with the CatHead icon (`src/icon/macos/CatHead.icns`) in `Contents/Resources` and an `Info.plist` that names it (`CFBundleIconFile`). `open` hands the bundle to LaunchServices, so no terminal window appears. It then writes `dist/ClashHub-<version>-macos-<arch>.dmg`, the image that is published: it holds the bundle next to a shortcut of `/Applications`, so the program is installed by dragging it there. The image is made after the ad-hoc signature, because the signature covers the bundle and not the image. It needs `cargo` (Rust via <https://rustup.rs>) and the command line tools of Xcode (`xcode-select --install`).
 
 Windows:
 
@@ -98,7 +98,7 @@ The tests of the pages live in `src/pages/render_tests.rs`: they draw the progra
 
 ## Checking for a new version of the program
 
-The About page has a 检查更新 button. It asks GitHub for the newest release of the repository the program configuration names (`update-repository` in `application.yaml`, `clashhub/clashhub` by default) and says out loud whether there is a newer version; when there is one, a button opens the page of the releases. The request runs on a thread of its own, so the interface does not wait for the network, and a network that does not answer is not an error: the page then says that nothing was found.
+The About page has a 检查更新 button. It asks GitHub for the newest release of the repository the program configuration names (`update-repository` in `application.yaml`, `bugdebut/clashhub` by default) and says out loud whether there is a newer version, comparing the numbers the way the core page does. When there is one, 下载并安装 downloads the file of the release that fits this computer — the name of the asset carries the system and the processor (`ClashHub-<version>-windows-<arch>.zip`, `ClashHub-<version>-macos-<arch>.dmg`) — checks it against the SHA-256 the release publishes, and installs it: on Windows the program is put in place of itself, which works because a running executable can be renamed, and it is started again; on macOS the disk image is downloaded and opened, and the program is installed by dragging it to `/Applications`, because a bundle that is replaced in place loses its signature. The replaced program is kept beside the new one until the next start and deleted then. A release that has no file for this computer says so and offers the page of the releases. The request runs on a thread of its own, so the interface does not wait for the network, and a network that does not answer is not an error: the page then says that nothing was found.
 
 ## Application data
 

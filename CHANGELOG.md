@@ -6,6 +6,31 @@ trailer.
 
 ## Unreleased
 
+- **程序自身的升级现在能装了** ✓：关于页的「检查更新」原来只到「告诉你有新版本」为止 ✓（拿到 tag ✓，
+  给一个 releases 网页链接 ✓），而且默认配置指向的仓库 `clashhub/clashhub` ✓ **在 GitHub 上不存在** ✓
+  （`GET /repos/clashhub/clashhub` → 404 ✓），所以连「有新版本」都说不出 ✓ —— 本机 12:29 点一次 ✓，
+  页面显示「没查到新版本（可能没有网，或仓库里还没有发布）」✓，与网络无关 ✓。现在：默认仓库改成
+  `bugdebut/clashhub` ✓（实际发布的地方 ✓，仍可由 `update-repository` 改到别的仓库 ✓）；检查时读整个
+  release ✓（含资产清单 ✓）；按「系统 + 架构 + 扩展名」挑本平台的文件 ✓（`ClashHub-<版本>-windows-<架构>.zip` ✓、
+  `ClashHub-<版本>-macos-<架构>.dmg` ✓，`aarch64`/`arm64` 视为同一个 ✓）；下载到数据目录的 `updates/` ✓
+  （先写 `<名字>.part` ✓，下完才改成正式名字 ✓，断在中途的半个文件不会被当成安装包 ✓）；
+  用发布页给的 SHA-256 `digest` 对一遍 ✓（`ring` ✓，已随 rustls 在树里 ✓，不多编译一份 ✓），
+  对不上就删掉并说清楚 ✓；**没有 digest 的版本明说「没有校验和可对」✓，不谎称校验过** ✓。
+  Windows 上换掉自己再重启 ✓：运行中的 exe 先改名成 `.old` ✓（Windows 允许改名 ✓、不允许删除 ✓），
+  新的顶上 ✓，第二步失败就把 `.old` 改回来 ✓，`.old` 留到下次启动再删 ✓；macOS 上下 dmg 并打开镜像 ✓，
+  让用户拖进「应用程序」✓ —— 原地换 bundle 会破坏签名 ✓，所以不做 ✓；没有本平台文件的版本说清原因 ✓
+  并给发行页 ✓。关于页的按钮从「检查更新」扩到「检查更新 ✓ / 下载并安装 <版本> ✓ / 去看 ✓」，
+  下载过程中写「下载中 x / y MB ✓」「校验下载的文件… ✓」「安装中… ✓」。
+  测试：挑资产 ✓（用 v0.3.1 真实资产名 ✓）、digest 对/不对/没有 ✓、从 zip 里取 `ClashHub.exe` ✓、
+  换名 ✓、换名失败回滚 ✓、清理 `.old` ✓。
+
+- **macOS 的发布产物改成 dmg** ✓：`scripts/build-macos-app.sh` 在 ad-hoc 签名之后打
+  `dist/ClashHub-<版本>-macos-<架构>.dmg` ✓（里面是 `ClashHub.app` 和指向 `/Applications` 的软链接 ✓，
+  拖一下就能装 ✓；先签名后打镜像 ✓，因为签名覆盖的是 bundle 而不是镜像 ✓）；
+  `.github/workflows/build.yml` 的 macos 作业改成上传 dmg ✓（artifact 里同时留 `.app` ✓，方便排查 ✓），
+  发布说明同步改成 dmg ✓，不再发 zip ✓。**本机是 Windows ✓，`hdiutil` 跑不了 ✓，
+  这条只做到 `bash -n` 语法检查 ✓ 与参数逐条核对 ✓，镜像能不能挂载、CI 能不能出 dmg 都**没验证** ✓。
+
 - **内核更新在真机上跑通了** ✓：本机（Windows ✓、TUN 开着 ✓、内核由服务以 SYSTEM 跑着 ✓）从
   `v1.19.34` 更到 `v1.19.35` ✓ —— `before: Ok("v1.19.34"), running=true` ✓ →
   `installed v1.19.35 (stopped_core=true)` ✓ → `running again: true` ✓ → `after: v1.19.35` ✓，

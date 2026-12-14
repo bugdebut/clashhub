@@ -59,6 +59,9 @@ tiny-skia = "0.12"
 tray-icon = { version = "0.26", default-features = false }
 flate2 = "1.0"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
+# 升级时把下载回来的安装包和发布页给的 SHA-256 对一下。`ring` 已经通过 rustls
+# 在树里（TLS 握手用），写在这里只是为了让 `ring::digest` 能直接用，不多编译一份。
+ring = "0.17"
 
 [profile.dev]
 opt-level = 1

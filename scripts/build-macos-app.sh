@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Builds the macOS application bundle.
+# Builds the macOS application bundle and the disk image it is handed out in.
 #
 # The bundle is what makes the application show its own icon and start without
 # a terminal window: the icon comes from the `Info.plist` of the bundle, and
 # `open` hands the application to LaunchServices instead of a shell.
+#
+# The disk image is what is published: `dist/ClashHub-<版本>-macos-<架构>.dmg`,
+# with the bundle next to a shortcut of `/Applications`.
 #
 # The script checks what it needs before it builds, and says what to install
 # when something is missing.
@@ -101,6 +104,28 @@ elif ! codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1; then
     echo "    签名失败，程序仍可在本机运行。"
 fi
 
+# The disk image is what is handed out: opening it shows the application next
+# to a shortcut of `/Applications`, so the program is installed by dragging it
+# there. The image is made after the signature, because the signature covers
+# the bundle and not the image.
+echo "==> 打包 dmg"
+command -v hdiutil >/dev/null 2>&1 ||
+    missing "hdiutil" "它是 macOS 自带的命令；这个脚本要在 macOS 上跑"
+ARCH="$(uname -m)"
+DMG="$DIST/$APP_NAME-$VERSION-macos-$ARCH.dmg"
+STAGE="$DIST/dmg-stage"
+rm -f "$DMG"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/$APP_NAME.app"
+ln -s /Applications "$STAGE/Applications"
+# A volume of the same name that is still mounted holds the name the new
+# image wants.
+hdiutil detach "/Volumes/$APP_NAME" >/dev/null 2>&1 || true
+hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+rm -rf "$STAGE"
+
 echo "==> 完成"
-echo "    $APP"
-echo "    启动（不带终端窗口）： open \"$APP\""
+echo "    $DMG"
+echo "    装到系统里：双击镜像，把 $APP_NAME 拖到 Applications 上。"
+echo "    本机试跑（不带终端窗口）： open \"$APP\""

@@ -79,6 +79,9 @@ fn main() {
             std::process::exit(1);
         }
     }
+    // The program that an update replaced cannot be deleted while it runs ✓,
+    // so it is deleted the next time the program starts ✓.
+    features::app_update::install::clean_leftover();
     application().with_assets(AppAssets).run(|cx| {
         init(cx);
         features::application_config::init(cx);
