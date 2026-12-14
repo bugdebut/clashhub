@@ -88,7 +88,8 @@ fn main() {
         // The interfaces of the computer, for the settings of the core.
         features::network_interfaces::init(cx);
         features::mihomo_config::init(cx);
-        features::icons::init(cx);
+        // The icon set of the pages is read when the main window opens, and
+        // forgotten when it closes: while the window is closed nothing shows it.
         // The system proxy is watched by the program and not by a window, so
         // it keeps pointing at the core while the main window is closed.
         features::system_proxy::start_guard(cx);

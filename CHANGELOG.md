@@ -6,6 +6,30 @@ trailer.
 
 ## Unreleased
 
+- **开着菜单栏测速与浮窗时的内存复查** ✓：在 release 构建（1.0.0）上把三种状态量了一遍 ✓ —— 两个开关都关、
+  没有主窗口 25 MB ✓；两个开关都开、没有主窗口（带持续流量、亮屏 10 分钟）**28–33 MB，不单调上涨** ✓，
+  IOAccelerator 11–15 MB 恒定 ✓，逐秒重画路径不泄漏 ✓（开关本身只多 4–8 MB ✓）。主窗口开过（1536×1103 /
+  1409 @2x）是 **145–235 MB** ✓，其中 IOSurface 66–100 MB 是 Metal 层 3 个 drawable（每个约 27–34 MB）✓；
+  **关窗后不回落** ✓：单次约 60–67 MB ✓（IOAccelerator 约 20 MB、Malloc Small 19 MB ✓），反复开关时
+  IOAccelerator 每轮涨约 5 MB ✓（20→25→30→36 ✓，在 Metal 驱动私有共享堆里 ✓），8 轮后残留 55–60 MB
+  左右 ✓（上一版跑了 15 小时的进程是 131 MB ✓，日志里 `Accessibility activated` 4 次对应主窗口被打开过 ✓）。
+  归因实验：反复开关 GPUI 的**小面板**（与本应用页面无关）也落约 10 MB、每轮约 +1 MB ✓，指向 gpui-fast 的
+  进程级缓存与 GPU 堆 ✓；已排除动态纹理 ✓、实例缓冲池 ✓、profiler 的 4 MB 有界环 ✓、挂窗的
+  `bounds_observer` 订阅 ✓（不持窗口 ✓）、`leaks` 只报零星 AppKit/字体小对象 ✓、`Malloc Small` 跨轮稳定
+  ✓。gpui-fast 没有释放窗口 GPU 堆的公开接口 ✓（没有 `hide_window` 也没有清缓存 API ✓），0.1.22→0.1.23
+  的差异里 `metal_atlas` / `metal_renderer` / `tile_cache` / `window.rs` 都没有相应改动 ✓；不改依赖、
+  不关窗即重启进程的前提下，应用层无法把这块还回去 ✓。
+  **程序这边做的**：`src/main.rs` 启动期不再读图标集 ✓ —— 原来启动读一次、开主窗口再读一次 ✓，静默常驻
+  则一直持有一份只有图标选择器用的 309 KB JSON 解析结果 ✓；现在只在 `tray::open_main_window_and` 开窗时
+  读 ✓、关窗由 `forget_window_caches` 清空 ✓（菜单栏图标、浮窗、面板都不读它 ✓）。静默常驻实测：改动前
+  8 秒 31 MB / 38 秒 26 MB / 60 秒流量后 27 MB ✓，改动后 8 秒 26 MB / 38 秒 25 MB / 45 秒流量后 27 MB
+  （Malloc Small 8.0–8.3 MB ✓）—— 量级一致、略低 ✓，确定的收益是启动不再解析两遍 ✓。**没有降刷新率** ✓
+  （菜单栏测速与浮窗仍是每秒 ✓）。验收里「关窗后回落到 40 MB 以内」与「反复开关不累积」**未达成** ✓，
+  原因在框架 ✓（`docs/plans/menu-bar-speed-floating-memory.md` 有完整实测与归因 ✓）；1.0.0 下只复测了后台
+  基线 ✓，开窗残留没有在 1.0.0 下重新量 ✓；诊断用临时补丁已全部回滚 ✓。
+  四道门禁退出码都是 0 ✓：**824 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；规划与设计分别写在
+  `docs/plans/menu-bar-speed-floating-memory.md` ✓、`docs/designs/menu-bar-speed-floating-memory.md` ✓，
+  `docs/architecture.md` 的 `features/icons` 一条补了读取时机 ✓。
 - **GPUI Kit 升到 1.0.0** ✓：2026-12-14 发布的第一个稳定版 ✓（此后 1.x 不再破坏 Kit 自己的公开 API ✓）。
   `Cargo.toml` 两处 `gpui-kit = "1.0.0"` ✓，特性列表不变 ✓（仍只用 GPUI Fast ✓，不开默认的 `gpui-pre` ✓）；
   gpui-kit / gpui-base / gpui-component / gpui-component-macros / gpui-kit-assets 1.0.0 ✓，底层 GPUI Fast
