@@ -185,6 +185,16 @@ pub enum UpdatePlan {
 }
 
 /// Decides what to do with the release on this computer.
+///
+/// The kind of file decides as much as the system does ✓: the update of
+/// Windows replaces the program ✓, so it needs the zip ✓, and the update of
+/// macOS opens the disk image ✓, so it needs the dmg ✓. A macOS release that
+/// still hands out the zip of the bundle is not installed by itself ✓:
+/// unpacking it would lose the signature ✓, and the system would refuse the
+/// program afterwards ✓.
+///
+/// A plan this computer cannot carry out comes with no asset ✓, so the page
+/// says why instead of offering a button that cannot work ✓.
 pub fn plan_for(assets: &[Asset], platform: TargetPlatform) -> (UpdatePlan, Option<Asset>) {
     let Some(asset) = pick_asset(assets, platform) else {
         return (
@@ -195,12 +205,20 @@ pub fn plan_for(assets: &[Asset], platform: TargetPlatform) -> (UpdatePlan, Opti
             None,
         );
     };
+    let name = asset.name.to_ascii_lowercase();
     let plan = match platform.os {
         "windows" => UpdatePlan::ReplaceExecutable,
-        "macos" => UpdatePlan::OpenDiskImage,
+        "macos" if name.ends_with(".dmg") => UpdatePlan::OpenDiskImage,
+        "macos" => UpdatePlan::Unavailable(
+            "这个版本的 macOS 文件是应用包的压缩包（zip），不能自己装：请到发行页下载后手动放进「应用程序」"
+                .to_string(),
+        ),
         other => UpdatePlan::Unavailable(format!("{other} 上还不能自动安装，请到发行页手动下载")),
     };
-    (plan, Some(asset.clone()))
+    match plan {
+        UpdatePlan::Unavailable(_) => (plan, None),
+        _ => (plan, Some(asset.clone())),
+    }
 }
 
 /// The step of the download that is running.
@@ -342,9 +360,12 @@ mod tests {
         );
     }
 
-    /// A release that has only the zip of the old way is still usable.
+    /// The zip of the bundle is what macOS was handed out as before the disk
+    /// image came ✓. It is chosen — it is the file of this computer — but it
+    /// is not installed by itself: unpacking it would lose the signature, so
+    /// the page says why instead of offering a button.
     #[test]
-    fn the_zip_of_macos_is_used_when_there_is_no_disk_image() {
+    fn a_macos_zip_is_not_installed_by_itself() {
         let assets = vec![asset("ClashHub-0.3.1-macos-arm64.zip", None)];
         let mac = TargetPlatform {
             os: "macos",
@@ -354,6 +375,12 @@ mod tests {
             pick_asset(&assets, mac).map(|asset| asset.name.as_str()),
             Some("ClashHub-0.3.1-macos-arm64.zip")
         );
+        let (plan, asset) = plan_for(&assets, mac);
+        assert!(asset.is_none(), "no button for something that cannot work");
+        match plan {
+            UpdatePlan::Unavailable(reason) => assert!(reason.contains("zip")),
+            other => panic!("unexpected plan: {other:?}"),
+        }
     }
 
     #[test]

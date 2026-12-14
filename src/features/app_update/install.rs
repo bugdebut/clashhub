@@ -487,6 +487,32 @@ mod tests {
         }
     }
 
+    /// Windows lets the image of a running program be renamed, and the whole
+    /// update of the program rests on that: the program is renamed, the new
+    /// one takes its place, and the one that ran goes away by itself.
+    #[cfg(windows)]
+    #[test]
+    fn the_image_of_a_running_program_can_be_renamed() {
+        let directory = workspace("running");
+        let source = std::env::var("COMSPEC")
+            .unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
+        let program = directory.join("probe.exe");
+        fs::copy(&source, &program).expect("a copy of a program");
+        let mut child = std::process::Command::new(&program)
+            .args(["/c", "ping -n 10 127.0.0.1 >nul"])
+            .spawn()
+            .expect("the program runs");
+        std::thread::sleep(Duration::from_millis(400));
+
+        let moved = directory.join("probe.exe.old");
+        rename_busy(&program, &moved).expect("a running program can be renamed");
+
+        assert!(moved.exists());
+        assert!(!program.exists());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     #[test]
     fn the_program_is_replaced_and_the_one_that_was_there_is_kept_beside_it() {
         let directory = workspace("replace");

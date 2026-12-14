@@ -18,15 +18,17 @@
    - Linux：`clashhub-<版本>-linux-<arch>.tar.gz`
    - 匹配方式：名字里同时含 OS 词与架构词（`aarch64` 与 `arm64` 视为同一个，大小写不敏感），
      再按扩展名优先级挑。挑不到就是「这个平台的发行包里没有」，不是错误重试。
-4. **三种安装计划**：
+4. **三种安装计划**（由系统**和文件类型**一起决定 ✓：v0.3.1 的 macOS 资产其实是应用包的 zip ✓，`open` 它只会解压 ✓）：
 
    ```rust
    pub enum UpdatePlan {
-       ReplaceExecutable,   // Windows：换掉自己再重启
-       OpenDiskImage,       // macOS：下 dmg，打开镜像，让用户拖进「应用程序」
-       Unavailable(String), // 没有本平台的资产：说明原因
+       ReplaceExecutable,   // Windows + zip：换掉自己再重启
+       OpenDiskImage,       // macOS + dmg：打开镜像，让用户拖进「应用程序」
+       Unavailable(String), // 没有本平台的资产，或 macOS 那份是 zip：说明原因，不给按钮
    }
    ```
+
+   `Unavailable` 一律不带资产 ✓，页面就不会给一个按了必然失败的按钮 ✓。
 
 5. **落盘分四步，任何一步失败都不动正在运行的程序**：
 

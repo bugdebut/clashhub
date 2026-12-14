@@ -80,6 +80,7 @@
 | GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.13.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
+| ring（直接依赖，与 rustls 共用同一实例） | 已采用（2026-12-14） | `ring 0.17`；本来就在树里（rustls 的 TLS 握手用它），写进 `Cargo.toml` 只是为了让 `ring::digest` 能直接引用，不多编译一份 | 算 SHA-256：程序自更新时把下载回来的安装包和发布页给的 `digest` 对一下 | 仅 `src/features/app_update/install.rs`；不得用来做别处的加密 | https://docs.rs/ring/ |
 | rustls 与 rustls-native-certs | 已采用（直接依赖，与 reqwest 共用同一实例） | `rustls 0.23`（ring 提供者，默认特性关闭）、`rustls-native-certs 0.8`；版本随 reqwest 的 rustls-tls 特性走 | 自己量线路的往返时间：连上代理、和站点做完 TLS 握手（ADR 0032） | 仅 `src/features/handshake/`；其余模块不得直接用 rustls | https://docs.rs/rustls/、https://docs.rs/rustls-native-certs/ |
 | serde / serde_json | 已采用 | 精确版本见 `Cargo.toml` | GitHub Release API JSON 解析 | `src/features/core_manager/`、`src/domain/` | https://serde.rs/ |
 | flate2 | 已采用 | 精确版本见 `Cargo.toml` | 解压 mihomo `.gz` 包 | `src/features/core_manager/` | https://docs.rs/flate2/ |
