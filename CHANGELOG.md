@@ -6,6 +6,11 @@ trailer.
 
 ## Unreleased
 
+- **CI 的门禁扩到五个平台** ✓：`macos-latest` ✓、`macos-26` ✓、`macos-15` ✓、`windows-latest` ✓、
+  `windows-11-arm` ✓。`scripts/check.ps1` 因此按主机架构选 MSVC 环境 ✓（x64 用 `vcvars64.bat` ✓、
+  组件 `VC.Tools.x86.x64` ✓；ARM64 用 `vcvarsarm64.bat` ✓、组件 `VC.Tools.ARM64` ✓），缓存键带上
+  镜像名 ✓（原来三个 macOS 作业会互相覆盖缓存 ✓）。作业名仍是 `${{ matrix.os }} · fmt · check · test · clippy` ✓。
+
 - **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
   这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是
   `The job was not acquired by Runner of type hosted even after multiple attempts` ✓，

@@ -19,13 +19,16 @@
 - **版本策略：** 工作流固定在 `actions/checkout@v5` ✓、`dtolnay/rust-toolchain@master` ✓、
   `Swatinem/rust-cache@v2` ✓；Rust 的通道与组件由根目录的 `rust-toolchain.toml` 决定 ✓。
 - **覆盖范围：** `push` 与 `pull_request` 都对 `main` 与 `dev` 触发 ✓；
-  门禁在 `macos-latest` 与 `windows-latest` 上**各跑一遍** ✓（矩阵并行 ✓，`fail-fast` 关掉 ✓）。
+  门禁在**五个平台**上各跑一遍 ✓：`macos-latest` ✓、`macos-26` ✓、`macos-15` ✓、`windows-latest` ✓、
+  `windows-11-arm` ✓（矩阵并行 ✓，`fail-fast` 关掉 ✓）。列多个 macOS 镜像还有第二个用处：
+  每个镜像是自己的机器池 ✓，2026-12-14 那天最新那个连续两小时没机器 ✓，别的池子还能进 ✓。
 - **采用理由：** 程序在 macOS 与 Windows 上都跑 ✓，跟系统说话的那部分代码在 `cfg` 后面 ✓，
   只在一个平台上编译过就等于另一半没人检查 ✓。
 - **未选替代方案：** 只在 macOS 上跑 ✓（Windows 的代码一直没有反馈 ✓）；
   拆成两个工作流文件 ✓（内容重复 ✓）。
 - **官方文档：** https://docs.github.com/actions
-- **验证命令：** 推送 `dev` 之后看两个矩阵作业的结果 ✓；本地先跑 `scripts/check.ps1` ✓。
+- **验证命令：** 推送 `dev` 之后看五个矩阵作业的结果 ✓；本地先跑 `scripts/check.ps1` ✓
+  （它按主机架构选 MSVC 环境 ✓：x64 用 `vcvars64.bat` ✓，ARM64 用 `vcvarsarm64.bat` ✓）。
 - **风险：** Windows 的 runner 跑在会话 0 里 ✓，页面测试要开窗 ✓ → 真跑不通时把 `cargo test`
   挪回 macOS ✓，Windows 只留 `check` 与 `clippy` ✓。
 - **回退：** 把 `matrix` 去掉 ✓、把 `dev` 从 `branches` 里去掉 ✓。

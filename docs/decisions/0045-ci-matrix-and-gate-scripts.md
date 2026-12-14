@@ -85,3 +85,20 @@
 - `docs/decisions/0044-external-controller-option.md`
 - `docs/technology/stack.md`
 - `docs/agent-workflow.md`
+
+## 2026-12-14：矩阵扩到五个平台
+
+矩阵从 `macos-latest` + `windows-latest` 扩到五行 ✓：`macos-latest` ✓、`macos-26` ✓、`macos-15` ✓、
+`windows-latest` ✓、`windows-11-arm` ✓。
+
+- **每条路都要有备用的池子** ✓：2026-12-14 那天 `macos-latest` 连续两小时拿不到机器 ✓（每个作业都
+  排满 15 分钟被取消 ✓），而 `macos-15` 之后接单了 ✓。把 macOS 15 与 26 也列上 ✓，就多几条进去的路 ✓。
+- **名字决定覆盖的系统** ✓：macOS 15 与 macOS 26 是两套系统 ✓；Windows ARM64 是另一套 ABI ✓，
+  以前只有打包用它 ✓，门禁从没在上面跑过 ✓。
+- **`scripts/check.ps1` 要认主机架构** ✓：`$HostTools` 按 `$env:PROCESSOR_ARCHITECTURE` 给出组件名与
+  vcvars 脚本名 ✓（`VC.Tools.x86.x64` / `vcvars64.bat` ✓，`VC.Tools.ARM64` / `vcvarsarm64.bat` ✓），
+  `Find-Vcvars` 的两条找法都用它 ✓，报错文字也用它 ✓。
+- **缓存键带上镜像名** ✓（`${{ matrix.os }}` ✓）：只带 `runner.os` 时三个 macOS 作业会互相覆盖缓存 ✓。
+
+代价：作业从 2 个变 5 个 ✓；macOS 占三个 ✓，那个池子没机器时它们会一起长排队 ✓。
+

@@ -6,9 +6,11 @@ name: CI
 # that passes here passes on every machine.
 #
 # The program is a desktop program for macOS and for Windows, and the parts
-# that speak to the system sit behind cfg, so both platforms have to compile
-# and pass the tests. The two jobs run in parallel: the wall clock stays the
-# same and the coverage doubles.
+# that speak to the system sit behind cfg, so every platform the program is
+# built for compiles and passes the tests here: the newest macOS image, the two
+# that are named after their version, Windows on x64 and Windows on ARM64. The
+# jobs run in parallel, so the wall clock stays near the same and the coverage
+# grows.
 #
 # The checks run for every push to main and to dev, and for every pull request
 # towards them. The packaging workflow (.github/workflows/build.yml) still
@@ -28,11 +30,20 @@ jobs:
   checks:
     name: ${{ matrix.os }} · fmt · check · test · clippy
     strategy:
-      # Both platforms have to pass, so one failing platform does not cancel
-      # the other one: the report of the second one is worth reading too.
+      # Every platform has to pass, so one failing platform does not cancel
+      # the others: the report of each one is worth reading too.
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Every image is a pool of machines of its own: on 2026-12-14 the
+        # newest one handed out no machine for two hours while an older one
+        # did, so naming the versions keeps a way in. The names decide the
+        # systems covered, not only the pools.
+        os:
+          - macos-latest
+          - macos-26
+          - macos-15
+          - windows-latest
+          - windows-11-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
 
@@ -52,7 +63,9 @@ jobs:
       - name: Keep the build of the dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          # The key holds the image and not only the system: the three
+          # macOS jobs would otherwise fill one cache with each other's builds.
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       # The script of the platform runs the same four checks the developer
       # runs locally. The Windows one prepares the MSVC environment by

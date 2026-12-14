@@ -34,15 +34,24 @@ function Say($what) {
     Write-Host "==> $what"
 }
 
-# The path of vcvars64.bat, or nothing when the build tools are not installed.
+# The build tools of this machine: what the installer calls them, and the
+# script that puts their environment in place. A machine of ARM64 needs the
+# ARM64 pair; the x64 script is called vcvars64.bat and not vcvarsx64.bat.
+$HostTools = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+    @{ Component = "Microsoft.VisualStudio.Component.VC.Tools.ARM64"; Script = "vcvarsarm64.bat" }
+} else {
+    @{ Component = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"; Script = "vcvars64.bat" }
+}
+
+# The path of that script, or nothing when the build tools are not installed.
 function Find-Vcvars {
     # The Visual Studio Installer knows where the build tools are, and it
     # knows about every edition and every version.
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vswhere) {
-        $install = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $install = & $vswhere -latest -products * -requires $HostTools.Component -property installationPath
         if ($install) {
-            $vcvars = Join-Path $install.Trim() "VC\Auxiliary\Build\vcvars64.bat"
+            $vcvars = Join-Path $install.Trim() "VC\Auxiliary\Build\$($HostTools.Script)"
             if (Test-Path $vcvars) { return $vcvars }
         }
     }
@@ -52,7 +61,7 @@ function Find-Vcvars {
         if (-not (Test-Path $root)) { continue }
         foreach ($version in Get-ChildItem -Path $root -Directory | Sort-Object Name -Descending) {
             foreach ($edition in Get-ChildItem -Path $version.FullName -Directory) {
-                $vcvars = Join-Path $edition.FullName "VC\Auxiliary\Build\vcvars64.bat"
+                $vcvars = Join-Path $edition.FullName "VC\Auxiliary\Build\$($HostTools.Script)"
                 if (Test-Path $vcvars) { return $vcvars }
             }
         }
@@ -84,14 +93,14 @@ function Test-MsvcReady {
 if (-not (Test-MsvcReady)) {
     $vcvars = Find-Vcvars
     if (-not $vcvars) {
-        Write-Host "==> 没有找到 vcvars64.bat" -ForegroundColor Red
+        Write-Host "==> 没有找到 $($HostTools.Script)" -ForegroundColor Red
         Write-Host "    装「使用 C++ 的桌面开发」：https://learn.microsoft.com/visualstudio/install/visual-studio-installation" -ForegroundColor Red
         exit 1
     }
     Say "准备 MSVC 环境 ($vcvars)"
     Import-MsvcEnvironment $vcvars
     if (-not (Test-MsvcReady)) {
-        Write-Host "==> vcvars64.bat 没有把链接器准备好" -ForegroundColor Red
+        Write-Host "==> $($HostTools.Script) 没有把链接器准备好" -ForegroundColor Red
         exit 1
     }
 }
