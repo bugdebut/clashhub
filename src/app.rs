@@ -72,6 +72,15 @@ fn core_proxy(runtime: &str) -> Option<String> {
 /// only how often the program asks whether one of them is due.
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How many times the core is asked which member every group has picked ✓.
+///
+/// A core that is reloading its configuration answers nothing for a moment ✓,
+/// so the second question is the one that usually gets an answer ✓.
+const SELECTION_ATTEMPTS: usize = 2;
+
+/// How long the page waits before it asks the core again ✓.
+const SELECTION_RETRY_DELAY: Duration = Duration::from_millis(1500);
+
 /// The time between two automatic updates of a subscription, in hours.
 ///
 /// The value comes from the program settings, so it is clamped here: a
@@ -3749,7 +3758,9 @@ impl App {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
         let config = self.current_policy_config(&name, cx.global::<MihomoSettings>());
-        let text = match config.to_yaml() {
+        // The file is for someone else ✓, so it carries no node of this
+        // machine ✓: the names and the ids belong to the user ✓.
+        let text = match config.sharable().to_yaml() {
             Ok(text) => text,
             Err(error) => {
                 self.policy_presets.error = Some(format!("生成配置文件失败：{error}"));
@@ -3769,8 +3780,10 @@ impl App {
 
     /// Writes a saved configuration to a file, so it can be shared.
     ///
-    /// The file is copied as it is: a configuration that was saved before is
-    /// exported the way it was written.
+    /// A configuration that was saved before is written out the way it was
+    /// saved ✓, except for the nodes: it goes through the same sharing view as
+    /// the configuration that is running ✓, so a preset that carries node
+    /// names from this machine does not hand them to the file ✓.
     pub fn export_policy_preset(&mut self, name: String, path: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
@@ -3789,7 +3802,7 @@ impl App {
             // The configuration that comes with the program ✓ has no file ✓,
             // so it is written out from the default policy ✓.
             let geo = Self::geo_settings(cx.global::<MihomoSettings>());
-            match default_policy::preset(geo).and_then(|config| config.to_yaml()) {
+            match default_policy::preset(geo).and_then(|config| config.sharable().to_yaml()) {
                 Ok(text) => text,
                 Err(error) => {
                     self.policy_presets.error = Some(error);
@@ -3798,10 +3811,21 @@ impl App {
                 }
             }
         } else {
-            match policy_presets::store::read(&preset.path) {
+            let text = match policy_presets::store::read(&preset.path) {
                 Ok(text) => text,
                 Err(error) => {
                     self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            };
+            match policy_presets::PolicyConfig::from_yaml(&text)
+                .and_then(|config| config.sharable().to_yaml())
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    self.policy_presets.error =
+                        Some(format!("「{}」无法导出：{error}", preset.name));
                     cx.notify();
                     return;
                 }
@@ -4578,45 +4602,64 @@ impl App {
     ///
     /// The core says which member a group has picked, so the page can show
     /// the delay of the node a group is really using. The core is asked on a
-    /// background thread; when it is not running, the page simply does not
-    /// know which node is picked.
+    /// background thread, and a question it did not answer is asked once more ✓
+    /// after a moment ✓; when it never answers, the page says it does not know
+    /// which node is picked ✓ rather than that there is none ✓.
     pub fn refresh_policy_selections(&mut self, cx: &mut Context<Self>) {
         let Ok(config_path) = core_manager::runtime_config_path() else {
             return;
         };
-        let (tx, rx) = channel::<Result<Vec<CoreProxy>, mihomo_controller::DelayError>>();
-        std::thread::spawn(move || {
-            let result = match mihomo_controller::read_controller(&config_path) {
-                Ok(controller) => mihomo_controller::fetch_proxies(&controller),
-                Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
-            };
-            let _ = tx.send(result);
-        });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                loop {
-                    match rx.try_recv() {
-                        Ok(result) => {
-                            this.update(&mut cx, |app, cx| {
-                                if let Ok(proxies) = result {
-                                    // What the core says about every group is
-                                    // kept as it is ✓, so the page can show the
-                                    // member a group points at ✓.
-                                    app.policy_groups.selections =
-                                        policy_groups::selections_from_proxies(&proxies);
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                            break;
+                // The core reloads its configuration when something else
+                // changed it ✓, and it answers nothing while it does ✓: a
+                // question that failed is asked once more ✓.
+                for attempt in 0..SELECTION_ATTEMPTS {
+                    if attempt > 0 {
+                        cx.background_executor().timer(SELECTION_RETRY_DELAY).await;
+                    }
+                    let (tx, rx) =
+                        channel::<Result<Vec<CoreProxy>, mihomo_controller::DelayError>>();
+                    let path = config_path.clone();
+                    std::thread::spawn(move || {
+                        let result = match mihomo_controller::read_controller(&path) {
+                            Ok(controller) => mihomo_controller::fetch_proxies(&controller),
+                            Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
+                        };
+                        let _ = tx.send(result);
+                    });
+                    let mut answered = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(result) => {
+                                // What the core says about every group is kept
+                                // as it is ✓, so the page can show the member a
+                                // group points at ✓.
+                                let selections = result
+                                    .as_ref()
+                                    .ok()
+                                    .map(|proxies| policy_groups::selections_from_proxies(proxies));
+                                answered = selections.is_some();
+                                this.update(&mut cx, |app, cx| {
+                                    if let Some(selections) = selections {
+                                        app.policy_groups.selections = selections;
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                                break;
+                            }
+                            Err(TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(100))
+                                    .await;
+                            }
+                            Err(TryRecvError::Disconnected) => break,
                         }
-                        Err(TryRecvError::Empty) => {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(100))
-                                .await;
-                        }
-                        Err(TryRecvError::Disconnected) => break,
+                    }
+                    if answered {
+                        break;
                     }
                 }
             }

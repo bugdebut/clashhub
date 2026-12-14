@@ -302,6 +302,49 @@ impl PolicyConfig {
         }
     }
 
+    /// The configuration as it may be given to someone else: the routing
+    /// policy without anything that belongs to this machine's nodes ✓.
+    ///
+    /// A file that carries a node carries the name the airport gave it ✓ and
+    /// the id of the subscription it came from ✓, and both are the user's own ✓,
+    /// so a configuration written out for sharing leaves them out ✓: the nodes
+    /// picked by hand in an exit group ✓, and the single nodes a policy group
+    /// holds ✓. What is left still says how the traffic is routed ✓ — the
+    /// rules ✓, the groups with the conditions that pick their nodes ✓, and the
+    /// geo settings ✓ — so the file works with the nodes of whoever takes it ✓.
+    ///
+    /// A node member is what a preset of this machine keeps ✓: it is stored in
+    /// the data directory as it is ✓ and is meant to come back to this machine ✓.
+    pub fn sharable(&self) -> Self {
+        let exit_groups: Vec<NodeGroup> = self
+            .exit_groups
+            .iter()
+            .map(|group| NodeGroup {
+                nodes: Vec::new(),
+                ..group.clone()
+            })
+            .collect();
+        let policy_groups = self
+            .policy_groups
+            .iter()
+            .map(|group| {
+                let mut group = group.clone();
+                group.members.retain(|member| member.source != "node");
+                // The member a group starts with is a name ✓: when it named a
+                // node, that member is gone ✓, so the name points at nothing ✓.
+                group.default_selected = group
+                    .default_selected
+                    .filter(|name| exit_groups.iter().any(|exit| &exit.name == name));
+                group
+            })
+            .collect();
+        Self {
+            exit_groups,
+            policy_groups,
+            ..self.clone()
+        }
+    }
+
     /// The configuration as it is written to a file.
     ///
     /// The rule sets go into the section of their own ✓, so the rules point
@@ -749,12 +792,67 @@ mod tests {
         assert_eq!(restored.policy_groups[0].members.len(), 2);
     }
 
+    /// A preset of this machine keeps the name of a node ✓: the file is meant
+    /// to come back here ✓, and a node of another machine is found by its name ✓.
     #[test]
-    fn the_file_carries_the_name_of_a_node() {
+    fn a_preset_carries_the_name_of_a_node() {
         let text = config().to_yaml().unwrap();
         assert!(text.contains("HK 01"), "{text}");
         assert!(text.contains("exit-groups"), "{text}");
         assert!(text.contains("policy-groups"), "{text}");
+    }
+
+    /// What is handed to someone else carries no node of this machine ✓: the
+    /// name of a node and the id of its subscription are the user's own ✓.
+    #[test]
+    fn a_shared_configuration_carries_no_node() {
+        let text = config().sharable().to_yaml().unwrap();
+        assert!(!text.contains("HK 01"), "{text}");
+        assert!(!text.contains("sub/01"), "{text}");
+        // The policy itself is all there ✓.
+        assert!(text.contains("exit-groups"), "{text}");
+        assert!(text.contains("policy-groups"), "{text}");
+        assert!(
+            text.contains("香港"),
+            "the exit group is still there: {text}"
+        );
+        assert!(text.contains("我的策略"), "{text}");
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert_eq!(
+            restored.policy_groups[0].members.len(),
+            1,
+            "the exit group is left, the node is not"
+        );
+        assert_eq!(restored.policy_groups[0].members[0].source, "group");
+    }
+
+    /// A node picked by hand belongs to this machine ✓, and so does the member
+    /// a group starts with when it names a node ✓.
+    #[test]
+    fn a_shared_configuration_carries_no_picked_node() {
+        let mut config = config();
+        config.exit_groups[0].nodes = vec!["sub/01".to_string()];
+        config.policy_groups[0].default_selected = Some("HK 01".to_string());
+        let text = config.sharable().to_yaml().unwrap();
+        assert!(!text.contains("sub/01"), "{text}");
+        assert!(!text.contains("HK 01"), "{text}");
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert!(restored.exit_groups[0].nodes.is_empty(), "{text}");
+        assert_eq!(restored.policy_groups[0].default_selected, None);
+    }
+
+    /// The member a group starts with is kept when it names an exit group ✓:
+    /// that name travels with the file ✓.
+    #[test]
+    fn a_shared_configuration_keeps_the_exit_group_it_starts_with() {
+        let mut config = config();
+        config.policy_groups[0].default_selected = Some("香港".to_string());
+        let text = config.sharable().to_yaml().unwrap();
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert_eq!(
+            restored.policy_groups[0].default_selected.as_deref(),
+            Some("香港")
+        );
     }
 
     #[test]

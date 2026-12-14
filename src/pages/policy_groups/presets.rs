@@ -278,7 +278,7 @@ pub fn open_export_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(
-                                "导出的是明文 YAML，里面有路由规则、规则集、策略组、出口分组和 geo 设置（geo 文件的下载路径也在里面）。",
+                                "导出的是明文 YAML，里面有路由规则、规则集、策略组、出口分组和 geo 设置（geo 文件的下载路径也在里面）。节点不会写进去：出口分组靠条件匹配节点名，手工挑的节点、策略组里的单个节点都不导出，对方用自己的节点就能跑。",
                             ),
                     )
                     .children(notice.map(|notice| {
@@ -314,7 +314,8 @@ pub fn open_export_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                                     if let Some(app) = app_entity(window, cx) {
                                         app.update(cx, |app, cx| match source {
                                             // A configuration that was saved
-                                            // before is copied as it is.
+                                            // before is written out
+                                            // without its nodes.
                                             ExportSource::Preset(name) => {
                                                 app.export_policy_preset(name, path, cx);
                                             }

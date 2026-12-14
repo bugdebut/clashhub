@@ -88,6 +88,17 @@ pub fn releases_page(repository: &str) -> String {
     format!("https://github.com/{}/releases", repository.trim())
 }
 
+/// The page of the issue template a shared policy is sent to ✓.
+///
+/// The template asks for the file 导出 writes ✓ and says to take the secrets
+/// out of it first ✓.
+pub fn policy_share_page(repository: &str) -> String {
+    format!(
+        "https://github.com/{}/issues/new?template=policy_share.yml",
+        repository.trim()
+    )
+}
+
 /// Whether `latest` is a newer version of the program than `current`.
 ///
 /// The comparison is the one the core manager uses for the core, so a version
@@ -316,6 +327,22 @@ mod tests {
         assert_eq!(
             releases_page("owner/name"),
             "https://github.com/owner/name/releases"
+        );
+    }
+
+    /// The policy is shared through an issue of the repository ✓, and the
+    /// issue starts from the template that asks for the exported file ✓.
+    #[test]
+    fn the_policy_is_shared_through_the_issue_template_of_the_repository() {
+        assert_eq!(
+            policy_share_page("owner/name"),
+            "https://github.com/owner/name/issues/new?template=policy_share.yml"
+        );
+        // The name of the repository is trimmed, the way the releases page
+        // trims it ✓.
+        assert_eq!(
+            policy_share_page(" owner/name "),
+            "https://github.com/owner/name/issues/new?template=policy_share.yml"
         );
     }
 

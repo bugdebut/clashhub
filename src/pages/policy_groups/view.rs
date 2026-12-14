@@ -17,6 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::app::App;
+use crate::features::app_update;
+use crate::features::application_config::ApplicationSettings;
 use crate::features::core_stats::connections::Connection;
 use crate::features::core_stats::ConnectionsReader;
 use crate::features::node_groups::FALLBACK_EXIT_ID;
@@ -103,12 +105,16 @@ pub fn render(app: &App, window: &mut Window, cx: &mut Context<App>) -> Div {
         .connections
         .clone();
     let flow = build_flow(app, &connections, app.policy_groups.only_active());
+    // The node column is what the core says each group points at ✓: until it
+    // has answered, the diagram has no node to draw ✓, and the summary must
+    // not read as if the policy held none ✓.
+    let nodes_unknown = app.policy_groups.selections.is_empty();
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(page_header(app, cx))
-        .child(content(&flow, window, cx))
+        .child(content(&flow, nodes_unknown, window, cx))
 }
 
 /// The header that explains what the diagram shows, with the button that opens
@@ -121,10 +127,14 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
         .gap_3()
         .px_4()
         .py_3()
+        // The note takes the room that is left ✓, so the buttons stay inside
+        // the window however long the note is ✓.
         .child(
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_w_0()
                 .gap_1()
                 .child(
                     div()
@@ -137,6 +147,7 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
             div()
                 .flex()
                 .items_center()
+                .flex_shrink_0()
                 .gap_2()
                 .child(
                     Switch::new(SharedString::from("policy-view-only-active"))
@@ -156,6 +167,18 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                         .label("策略管理")
                         .on_click(|_, window, cx| {
                             presets::open_management_dialog(window, cx);
+                        }),
+                )
+                // Sharing goes through the repository's issue template ✓:
+                // the file it asks for is the one 导出 writes ✓, and the
+                // template says to take the secrets out first ✓.
+                .child(
+                    Button::new("policy-share")
+                        .small()
+                        .label("策略分享")
+                        .on_click(|_, _, cx| {
+                            let repository = ApplicationSettings::update_repository(cx);
+                            cx.open_url(&app_update::policy_share_page(&repository));
                         }),
                 ),
         )
@@ -199,7 +222,12 @@ fn legend(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
 }
 
 /// The diagram, or the empty state when there is nothing to draw.
-fn content(flow: &Flow, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+fn content(
+    flow: &Flow,
+    nodes_unknown: bool,
+    window: &mut Window,
+    cx: &mut Context<App>,
+) -> AnyElement {
     if flow.nodes.is_empty() || flow.links.is_empty() {
         return div()
             .flex_1()
@@ -271,7 +299,11 @@ fn content(flow: &Flow, window: &mut Window, cx: &mut Context<App>) -> AnyElemen
         // The key and the counts come first ✓: they keep their height ✓, and
         // the reader sees them without scrolling ✓.
         .child(div().flex_shrink_0().child(legend(flow, cx)))
-        .child(div().flex_shrink_0().child(summary(flow, cx)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(summary(flow, nodes_unknown, cx)),
+        )
         .child(
             div()
                 .h(px(chart_height(flow)))
@@ -289,7 +321,7 @@ fn content(flow: &Flow, window: &mut Window, cx: &mut Context<App>) -> AnyElemen
 }
 
 /// The counts of the diagram and what was left out of it.
-fn summary(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
+fn summary(flow: &Flow, nodes_unknown: bool, cx: &mut Context<App>) -> AnyElement {
     let rules = flow
         .nodes
         .iter()
@@ -311,12 +343,7 @@ fn summary(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
         .filter(|node| node.layer == Layer::Node)
         .count();
     let mut counts = div().flex().items_center().gap_3().text_xs();
-    for (label, count) in [
-        ("条规则", rules),
-        ("个策略组", policies),
-        ("个出口", exits),
-        ("个节点", nodes),
-    ] {
+    for (count, label) in summary_counts(rules, policies, exits, nodes, nodes_unknown) {
         counts = counts.child(
             div()
                 .flex()
@@ -336,14 +363,40 @@ fn summary(flow: &Flow, cx: &mut Context<App>) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(summary_text(flow)),
+                .child(summary_text(flow, nodes_unknown)),
         )
         .into_any_element()
 }
 
-/// The sentence below the diagram: what was left out of it.
-fn summary_text(flow: &Flow) -> String {
+/// The counts the summary shows ✓.
+///
+/// The nodes are counted only when the core has said which member every group
+/// points at ✓: the node column is drawn from those answers ✓, so until they
+/// are there a zero would read as if the policy held no node at all ✓.
+fn summary_counts(
+    rules: usize,
+    policies: usize,
+    exits: usize,
+    nodes: usize,
+    nodes_unknown: bool,
+) -> Vec<(usize, &'static str)> {
+    let mut counts = vec![(rules, "条规则"), (policies, "个策略组"), (exits, "个出口")];
+    if !nodes_unknown {
+        counts.push((nodes, "个节点"));
+    }
+    counts
+}
+
+/// The sentence below the diagram: what was left out of it ✓, and what the
+/// core has not answered yet ✓.
+fn summary_text(flow: &Flow, nodes_unknown: bool) -> String {
     let mut parts = Vec::new();
+    if nodes_unknown {
+        parts.push(
+            "还不知道内核把每个分组指向哪个节点，所以图上没有节点一列（已经又问了一次）"
+                .to_string(),
+        );
+    }
     if flow.dropped_rules > 0 {
         parts.push(format!(
             "{} 条规则指向的策略组已经不存在，未画在图上",
@@ -1061,7 +1114,10 @@ fn rule_text(rule: &RoutingRule) -> String {
 mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
-    use super::{build_flow_from, only_active_flow, rule_text, ExitInfo, FlowInput, Layer};
+    use super::{
+        build_flow_from, only_active_flow, rule_text, summary_counts, summary_text, ExitInfo,
+        FlowInput, Layer,
+    };
     use crate::features::core_stats::connections::Connection;
     use crate::features::node_groups::FALLBACK_EXIT_ID;
     use crate::features::policy_groups::{GroupSelection, PolicyGroup, PolicyMember};
@@ -1173,6 +1229,42 @@ mod tests {
             .iter()
             .find(|node| node.id == id)
             .map(|node| node.label.clone())
+    }
+
+    /// The core has not answered yet ✓: the summary does not count nodes ✓, and
+    /// it says why ✓.
+    #[test]
+    fn the_summary_says_the_core_has_not_answered_yet() {
+        assert_eq!(
+            summary_counts(39, 11, 36, 0, true),
+            vec![(39, "条规则"), (11, "个策略组"), (36, "个出口")]
+        );
+        assert_eq!(
+            summary_counts(39, 11, 36, 24, false).last().copied(),
+            Some((24, "个节点"))
+        );
+    }
+
+    /// The sentence says the node column is missing because the core has not
+    /// said what every group points at ✓.
+    #[test]
+    fn the_sentence_says_the_core_has_not_answered_yet() {
+        let policies = [policy(
+            "p1",
+            "我的策略",
+            vec![PolicyMember::Group {
+                id: "g1".to_string(),
+            }],
+        )];
+        let rules = [rule("r1", RuleKind::DomainSuffix, "google.com", "p1")];
+        let exits = exits();
+        let nodes_map = nodes();
+        let flow = build_flow_from(&input(&policies, &rules, &exits, &nodes_map));
+        assert!(summary_text(&flow, true).contains("还不知道内核"));
+        assert_eq!(
+            summary_text(&flow, false),
+            "图上的每一层都和运行时配置一致。"
+        );
     }
 
     #[test]

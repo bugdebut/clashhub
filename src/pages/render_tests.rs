@@ -404,6 +404,44 @@ fn clicking_a_tab_of_the_policy_page_switches_the_page(cx: &mut TestAppContext) 
     assert_eq!(tab, 1, "the second tab is the groups");
 }
 
+/// The 策略视图 tab offers to share the policy ✓.
+///
+/// What is shared is the file 导出 writes ✓, so the tab that exports it is
+/// where the button belongs ✓.
+#[gpui_kit::test]
+fn the_policy_view_offers_to_share_the_policy(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::PolicyGroups);
+    draw(cx, window, |window, cx| {
+        let id = id_of(window, "策略视图");
+        window.click(id, cx);
+    });
+    draw(cx, window, |window, _cx| {
+        let button = window
+            .try_find_by_label("策略分享")
+            .expect("the tab of the policy view has the button");
+        assert!(button.visible(), "the button is not drawn");
+    });
+}
+
+/// Sharing is what the 策略视图 tab is for ✓, so the other tabs have no
+/// button ✓.
+#[gpui_kit::test]
+fn the_share_button_is_only_on_the_policy_view_tab(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::PolicyGroups);
+    draw(cx, window, |window, cx| {
+        let id = id_of(window, "策略组");
+        window.click(id, cx);
+    });
+    draw(cx, window, |window, _cx| {
+        assert!(
+            window.try_find_by_label("策略分享").is_none(),
+            "the groups tab has no share button"
+        );
+    });
+}
+
 /// The names of the rule sets that are in use are read from the rules ✓.
 ///
 /// Two rules with the same name ✓ point at the same set ✓, so the name is
