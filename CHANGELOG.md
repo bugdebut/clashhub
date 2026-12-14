@@ -13,6 +13,10 @@ trailer.
   `windows-11-arm` ✓。`scripts/check.ps1` 因此按主机架构选 MSVC 环境 ✓（x64 用 `vcvars64.bat` ✓、
   组件 `VC.Tools.x86.x64` ✓；ARM64 用 `vcvarsarm64.bat` ✓、组件 `VC.Tools.ARM64` ✓），缓存键带上
   镜像名 ✓（原来三个 macOS 作业会互相覆盖缓存 ✓）。作业名仍是 `${{ matrix.os }} · fmt · check · test · clippy` ✓。
+  **五个作业全绿** ✓（运行 `49192138059` ✓）：三套 macOS 各 787 条测试 ✓、两套 Windows 各 777 条 ✓
+  （差的 10 条只在 macOS 编 ✓），`windows-11-arm` 上工具链是 `stable-aarch64-pc-windows-msvc` ✓。
+  不过 `check.ps1` 新加的 ARM64 分支这次**没被走到** ✓（runner 上链接器已在 `PATH` ✓，脚本直接放行 ✓），
+  那条路还没实跑 ✓。
 
 - **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
   这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是

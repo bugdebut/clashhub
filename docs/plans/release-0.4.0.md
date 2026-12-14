@@ -59,4 +59,19 @@
 
 ## 验证
 
-（推送之后补）
+- **门禁（本机，macOS）** ✓：`scripts/check.sh` 四道退出码全 0 ✓，**787 passed** ✓ / 0 failed ✓ / 1 ignored ✓。
+- **CI 的五个作业全部成功** ✓（运行 `49192138059` ✓，整次 `completed / success` ✓）：
+  - `macos-26` ✓ **14 分 12 秒** ✓，787 passed ✓
+  - `macos-15` ✓ **12 分 48 秒** ✓（01:33:51 才开跑 ✓，排了 3 分半 ✓）
+  - `macos-latest` ✓ **19 分 30 秒** ✓，787 passed ✓
+  - `windows-latest` ✓ **16 分 07 秒** ✓，777 passed ✓
+  - `windows-11-arm` ✓ **15 分 43 秒** ✓，777 passed ✓，工具链 `stable-aarch64-pc-windows-msvc` ✓
+- **两个 Windows 平台的测试数一样（777）** ✓，三个 macOS 一样（787）✓：差的 10 条是只在 macOS 上编译的
+  测试 ✓，不是 ARM64 少了什么 ✓。
+- **`check.ps1` 新加的 ARM64 分支这次没被走到** ✗：两个 Windows 作业的日志里都没有「准备 MSVC 环境」✓，
+  说明 runner 上 `cl.exe` / `link.exe` 本来就在 `PATH` 里 ✓，`Test-MsvcReady` 直接返回真 ✓。所以
+  `vcvarsarm64.bat` + `VC.Tools.ARM64` 这条路**还没有实跑过** ✓，要等一台没配好 MSVC 环境的
+  Windows ARM64 机器 ✓。CI 证明的是「ARM64 上四道门禁能过」✓，不是「脚本在 ARM64 上找得到环境」✓。
+- **装机** ✓：发布构建按 `v0.4.0` 编译 ✓、原子替换 ✓、重签 ✓、重启 ✓（pid 46327 ✓），日志
+  「程序启动（版本 0.4.0）」✓，浮窗 `layer=21 bounds=128x46` ✓，没有新的崩溃报告 ✓，
+  内核服务 44193 没动 ✓。
