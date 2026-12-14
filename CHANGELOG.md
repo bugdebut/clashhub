@@ -6,6 +6,26 @@ trailer.
 
 ## Unreleased
 
+- **GPUI Kit 升到 1.0.0** ✓：2026-12-14 发布的第一个稳定版 ✓（此后 1.x 不再破坏 Kit 自己的公开 API ✓）。
+  `Cargo.toml` 两处 `gpui-kit = "1.0.0"` ✓，特性列表不变 ✓（仍只用 GPUI Fast ✓，不开默认的 `gpui-pre` ✓）；
+  gpui-kit / gpui-base / gpui-component / gpui-component-macros / gpui-kit-assets 1.0.0 ✓，底层 GPUI Fast
+  0.1.22 → 0.1.23 ✓（原理由 ADR 0041 ✓）。1.0 的默认后端改成官方 GPUI 0.3.0 ✓（`gpui-pre` 特性名保留 ✓），
+  项目不开它 ✓，`cargo tree -i gpui-pre` 找不到 ✓、`cargo tree -i gpui` 无输出 ✓（锁文件里有它的解析
+  条目 ✓）；`cargo tree -i gpui-kit` 与 `-i gpui-component` 各只有一份 1.0.0 ✓。**破坏性改动逐条核对**：
+  `IconName` 变 `#[non_exhaustive]` ✓、`Colorize::mix` 权重修正 ✓、`Sheet::title` 要 `'static` ✓、
+  GPUI Shell `set_props` 回滚 ✓ —— 项目都没用到 ✓；**业务代码一行未改** ✓。
+  只改了一处构建脚本：1.0.0 的 `gpui-fast` 特性不再打开 `windows-manifest-provided-by-host` ✓，只用
+  GPUI Fast 的构建由 GPUI Fast 自己嵌 Windows 清单 ✓（与项目原来那份逐字节一致 ✓，已 diff ✓），所以
+  `build.rs` 不再嵌清单 ✓、`src/icon/windows/app.manifest.xml` 删除 ✓ —— 两边都嵌会在 Windows 链接时
+  报重复 MANIFEST 资源 ✓。行为变化（只读/禁用输入框清撤销历史 ✓、单行输入框粘多行折成空格 ✓、键盘移焦
+  只滚到露出焦点 ✓、`SidebarMenu::children` 改追加 ✓、TextView 行内图片贴基线 ✓）：`src/ui/sidebar.rs`
+  的 `children` 每个菜单项只调一次 ✓，其余不改代码 ✓。
+  四道门禁退出码都是 0 ✓：**824 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；`scripts/build-macos-app.sh` 产出
+  `dist/ClashHub.app` 与 dmg ✓，原子安装后日志写出「程序启动（版本 0.4.0）」✓、浮窗正常（`layer=21 128x46` ✓）、
+  内核服务进程没动 ✓（pid 44193 ✓）。**未验证**：Windows 构建（本机不能交叉编译 ✓，等 CI 五个平台 ✓）、
+  页面目视与面板开合（本机没有截屏/辅助功能权限 ✓）。
+  规划 `docs/plans/gpui-kit-1-0.md` ✓、设计 `docs/designs/gpui-kit-1-0.md` ✓、ADR 0048 ✓、
+  `docs/technology/stack.md` 已更新 ✓。
 - **导入导出策略带上 DNS 分流** ✓：策略文件原来只带出口分组 ✓、策略组 ✓、路由规则 ✓ 和 geo 读取方式 ✓ ——
   可分流落地的另一半在 Mihomo 配置的 `dns` 段里 ✓：`nameserver-policy` 按 `geosite:` 集合决定问哪台 DNS ✓、
   `fallback-filter` 用 `geosite:` / `geoip:` 判定 ✓、`fake-ip-filter` 也用 `geosite:` ✓。别人导入这份策略后

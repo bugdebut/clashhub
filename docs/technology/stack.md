@@ -103,12 +103,12 @@
 | Nuxt / Nuxt UI / Nuxt Content（文档站） | 已采用（2026-12-14，ADR 0047） | Nuxt 4、Nuxt UI 4、Nuxt Content 3（`^` 范围 + 锁文件） | 文档站的框架、组件与 Markdown 内容集合 | `website/`；模板来自 nuxt-ui-templates/docs（MIT） | https://ui.nuxt.com/、https://content.nuxt.com/ |
 | Rust | 已采用 | Stable toolchain；具体版本由团队/CI 统一 | 应用语言、类型系统和构建 | 应用与业务模块 | https://www.rust-lang.org/ |
 | Cargo | 已采用 | 随 Rust 工具链 | 依赖管理、构建、测试 | 仓库构建入口 | https://doc.rust-lang.org/cargo/ |
-| GPUI Kit | 已采用 | `0.13.0`（以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
-| GPUI Fast（界面引擎） | 已采用（2026-12-08，ADR 0041） | `gpui-kit` 的 `gpui-fast` 特性（gpui-fast 0.1.22、gpui-fast-platform 0.1.22）；正常依赖与开发依赖都关掉默认特性并显式启用，锁文件里各只有一份 | 界面运行时：渲染、布局、事件与调度 | 由 `gpui-kit` 重导出，程序代码只用 `gpui_kit::*`，不直接引用 `gpui_fast` | https://github.com/longbridge/gpui-fast |
+| GPUI Kit | 已采用 | `1.0.0`（2026-12-15 采用 ✓，ADR 0048 ✓；以 `Cargo.toml` 的版本约束为准 ✓）；升级前核对变更 ✓ | 桌面 UI、组件、Icon 和资源重导出 | `src/ui/`、`src/pages/` 等 UI 层 | https://gpui-kit.com/、https://gpui-kit.com/llms-full.txt |
+| GPUI Fast（界面引擎） | 已采用（2026-12-08，ADR 0041） | `gpui-kit` 的 `gpui-fast` 特性（gpui-fast 0.1.23、gpui-fast-platform 0.1.23）；正常依赖与开发依赖都关掉默认特性并显式启用，锁文件里各只有一份 | 界面运行时：渲染、布局、事件与调度 | 由 `gpui-kit` 重导出，程序代码只用 `gpui_kit::*`，不直接引用 `gpui_fast` | https://github.com/longbridge/gpui-fast |
 | futures | 已采用（2026-12-10） | `0.3`（实际 0.3.34；已在锁文件里，随框架带入，没有新增 crate） | 无阻塞通道：托盘事件、系统代理变更通知把后台线程的信号交给程序，程序不用轮询 | `src/tray.rs`、`src/features/system_proxy/` | https://docs.rs/futures/ |
 | mimalloc | 已采用（2026-12-08，ADR 0041） | `0.1`（实际 0.1.52）；默认特性 | 全局分配器：程序每帧大量分配和释放小对象 | `src/main.rs` 的 `#[global_allocator]`；`src/memory.rs` 在主窗口关闭时调 `mi_collect(true)` 把空闲页还给系统；业务模块不感知 | https://docs.rs/mimalloc/ |
-| GPUI Kit `profiler` 特性 | 已采用 | 随 GPUI Kit 0.13.0；打开 `gpui?/profiler`（带来传递依赖 `hdrhistogram`） | 卡死监视器（`App::start_hang_monitor`）与帧的阶段计时，用来查「窗口不响应」（ADR 0040） | `src/main.rs`、`src/timed.rs`；只做诊断，不参与功能 | https://docs.rs/gpui-kit/ |
-| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 0.13.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
+| GPUI Kit `profiler` 特性 | 已采用 | 随 GPUI Kit 1.0.0；打开 `gpui?/profiler`（带来传递依赖 `hdrhistogram`） | 卡死监视器（`App::start_hang_monitor`）与帧的阶段计时，用来查「窗口不响应」（ADR 0040） | `src/main.rs`、`src/timed.rs`；只做诊断，不参与功能 | https://docs.rs/gpui-kit/ |
+| GPUI Kit Assets（Lucide 图标） | 已采用（经 GPUI Kit 重导出） | 与 GPUI Kit 同版本（当前 1.0.0），同升同退 | Lucide SVG 图标资源，按需注册额外图标 | `src/main.rs` 资源组合、UI 的 `Icon`/`IconName` | https://docs.rs/gpui-kit-assets/、https://lucide.dev/ |
 | serde_yaml | 已采用 | `0.9`；实际版本见 lockfile，升级前复核维护状态 | 默认、自定义、订阅及运行时 YAML 树与序列化 | `src/features/config_support/`、`src/features/application_config/`、`src/features/mihomo_config/`、`src/features/subscription_manager/` | https://docs.rs/serde_yaml/ |
 | reqwest | 已采用 | 精确版本见 `Cargo.toml`；仅在有明确网络需求时升级 | HTTP 客户端，用于下载 mihomo 核心 | `src/features/core_manager/`、`src/infrastructure/` | https://docs.rs/reqwest/ |
 | ring（直接依赖，与 rustls 共用同一实例） | 已采用（2026-12-14） | `ring 0.17`；本来就在树里（rustls 的 TLS 握手用它），写进 `Cargo.toml` 只是为了让 `ring::digest` 能直接引用，不多编译一份 | 算 SHA-256：程序自更新时把下载回来的安装包和发布页给的 `digest` 对一下 | 仅 `src/features/app_update/install.rs`；不得用来做别处的加密 | https://docs.rs/ring/ |
@@ -119,7 +119,7 @@
 | rusqlite | 已采用 | `0.32`，启用 `bundled`；升级前核对 SQLite 版本 | 订阅设置的嵌入式 SQLite 持久化 | 仅 `src/features/subscription_manager/` | https://docs.rs/rusqlite/ |
 | base64 | 已采用 | 精确版本见 `Cargo.toml` | 解码 Base64 编码的订阅配置与国旗的 data URI | `src/features/subscription_manager/`、`src/features/flags/` | https://docs.rs/base64/ |
 | rs-grid-icons | 已采用 | `0.1`；精确版本见 lockfile，升级前复核上游来源 | 内嵌 254 面国旗的 SVG（源自 lipis/flag-icons v7.5.0，MIT）；emoji 的国旗在有的系统上画不出来（macOS 没有台湾的旗帜） | 仅 `src/features/flags/`；其余模块不得直接引用 | https://docs.rs/rs-grid-icons/、https://github.com/lipis/flag-icons |
-| gpui-component | 已采用（经 GPUI Kit 重导出，不再直接依赖 ✓） | 与 GPUI Kit 同版本（当前 0.13.0 ✓）；锁文件里只有一个实例 ✓ | 组件：按钮 ✓、表单 ✓、表格 ✓、差异视图 ✓ 等 | 全部经 `gpui_kit::component::` 使用 ✓；项目代码不直接引用 `gpui_component::` ✓ | https://docs.rs/gpui-component/ |
+| gpui-component | 已采用（经 GPUI Kit 重导出，不再直接依赖 ✓） | 与 GPUI Kit 同版本（当前 1.0.0 ✓）；锁文件里只有一个实例 ✓ | 组件：按钮 ✓、表单 ✓、表格 ✓、差异视图 ✓ 等 | 全部经 `gpui_kit::component::` 使用 ✓；项目代码不直接引用 `gpui_component::` ✓ | https://docs.rs/gpui-component/ |
 | tree-sitter 与 tree-sitter-yaml | 已移除 ✓（ADR 0034 ✓） | 不再进依赖树 ✓ | 原为内置代码编辑器的 YAML 高亮与折叠 ✓，那个编辑器已经没有了 ✓ | 项目代码不调用 tree-sitter API ✓ | https://tree-sitter.github.io/tree-sitter/ |
 | objc2、objc2-foundation、objc2-app-kit 与 objc2-quartz-core | 已采用（仅 macOS 目标） | `objc2 0.6`、`objc2-foundation 0.3`、`objc2-app-kit 0.3`、`objc2-quartz-core 0.3`（只开 `CALayer` 与 `CATextLayer` 两个特性）；以 lockfile 为准 | 菜单栏：运行时设置 Dock 图标（`-[NSApplication setApplicationIconImage:]`）、读取 `NSData`、问屏幕缩放（`-[NSScreen backingScaleFactor]`，托盘图标的位置是物理像素，要换算成点）；浮窗：`NSPanel` 与图层（设计 `docs/designs/native-floating-window.md`，每次更新约 0.12 毫秒） | 仅 `src/tray.rs` 与 `src/floating_window/mac.rs`；其余模块不得直接调用 Objective-C 运行时 | https://docs.rs/objc2/、https://docs.rs/objc2-app-kit/、https://docs.rs/objc2-quartz-core/ |
 | tray-icon | 已采用 | `0.26`，关闭默认特性（无 libappindicator） | 菜单栏（macOS）/ 系统托盘（Windows）图标与菜单 | 仅 `src/tray.rs` | https://docs.rs/tray-icon/ |
@@ -132,9 +132,38 @@
 
 > 上表记录的是项目设计约定，不代表已在所有操作系统完成验证。依赖的实际解析版本以 lockfile 和构建结果为准。
 
-### GPUI Kit 0.13.0
+### GPUI Kit 1.0.0
 
-- **状态：** 已采用（2026-12-07 发布的 0.13.0 ✓，见 `docs/plans/gpui-kit-0-13.md` ✓）。
+- **状态：** 已采用（2026-12-14 发布的 1.0.0 ✓，第一个稳定版 ✓，见 `docs/plans/gpui-kit-1-0.md` ✓、ADR 0048 ✓）。
+- **版本策略：** `gpui-kit = "1.0.0"` ✓（开发依赖同版本 ✓，特性列表不变 ✓：`gpui-fast` ✓、`component` ✓、
+  `assets` ✓、`x11` ✓、`web-threads` ✓、`profiler` ✓；开发依赖多 `test-support` ✓）；
+  `gpui-component` ✓、`gpui-base` ✓、`gpui-component-macros` ✓、`gpui-kit-assets` ✓ 与它同版本 ✓，
+  锁文件里各只有一份 ✓。
+- **底层：** GPUI Fast 0.1.23（`gpui-fast-platform` 0.1.23 ✓）；项目用 `gpui-fast` 特性 ✓，
+  `cargo tree -i gpui-pre` 应当找不到 ✓、`cargo tree -i gpui` 应当无输出 ✓（1.0 的默认后端改成官方
+  GPUI 0.3.0 ✓，`gpui-pre` 特性名保留 ✓；项目不开它 ✓，锁文件里仍有它的解析条目 ✓）。
+- **用上的新东西：** 无 —— **业务代码一行未改** ✓（1.0.0 的破坏性改动项目都没用到 ✓，逐条核对见计划文档 ✓）。
+- **破坏性改动与项目的关系：** `IconName` 变 `#[non_exhaustive]` ✓、`Colorize::mix` 权重修正 ✓、
+  `Sheet::title` 要 `'static` ✓、GPUI Shell `set_props` 回滚 ✓ —— 项目都没用到或编译通过 ✓；
+  行为变化（只读/禁用输入框清撤销历史 ✓、单行输入框粘多行折成空格 ✓、键盘移焦只滚到露出焦点 ✓、
+  `SidebarMenu::children` 改追加 ✓、TextView 行内图片贴基线 ✓）不改代码 ✓，`children` 每项只调一次 ✓；
+  **Windows 清单**：1.0.0 的 `gpui-fast` 特性不再开 `windows-manifest-provided-by-host` ✓，只用 GPUI Fast
+  的应用由 GPUI Fast 自己嵌清单 ✓ → `build.rs` 不再嵌 `app.manifest.xml` ✓（与 GPUI Fast 自带的逐字节
+  一致 ✓）、删掉那份文件 ✓；两边都嵌会在链接时报重复 MANIFEST 资源 ✓。
+- **验证命令：** `scripts/check.sh` ✓、`scripts/build-macos-app.sh` ✓、`cargo tree -i gpui-kit` ✓、
+  `cargo tree -i gpui-component` ✓、`cargo tree -i gpui-pre`（应当找不到 ✓）、`cargo tree -i gpui`
+  （应当无输出 ✓）。
+- **风险与约束：** 组件行为变化要靠页面渲染测试与手动看页面 ✓（本机没有截屏权限，目视未运行 ✓）；
+  Windows 构建本机不能交叉编译 ✓，由 CI 五平台确认 ✓；本机 stable 1.100.1 编译通过 ✓；许可证仍是
+  Apache-2.0 ✓。
+- **回退策略：** 两处版本约束改回 `0.13.0` 并 `cargo update -p gpui-kit --precise 0.13.0` ✓，
+  `build.rs` 与 `src/icon/windows/app.manifest.xml` 恢复原样 ✓；没有数据迁移 ✓。
+- **关联文档：** `docs/plans/gpui-kit-1-0.md` ✓、`docs/designs/gpui-kit-1-0.md` ✓、
+  `docs/decisions/0048-gpui-kit-1-0-0.md` ✓。
+
+### GPUI Kit 0.13.0（历史）
+
+- **状态：** 曾采用（2026-12-07 发布的 0.13.0 ✓，见 `docs/plans/gpui-kit-0-13.md` ✓），2026-12-15 升到 1.0.0。
 - **版本策略：** `gpui-kit = "0.13.0"` ✓（开发依赖同版本 ✓）；`gpui-component` ✓、
   `gpui-base` ✓、`gpui-kit-assets` ✓ 与它同版本 ✓（经 `gpui-kit` 重导出 ✓），锁文件里各只有一份 ✓。
 - **底层：** gpui-pre 0.3.16、GPUI Fast 0.1.22（`gpui-fast-platform` 0.1.22 ✓）；项目用 `gpui-fast`

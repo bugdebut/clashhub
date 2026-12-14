@@ -25,6 +25,8 @@
 - 许可证：gpui-fast 为 Apache-2.0，mimalloc 为 MIT。
 - **宿主要提供 Windows 应用程序清单。** gpui-kit 给 gpui-fast 开了 `windows-manifest-provided-by-host`：没有清单时 Windows 加载旧版通用控件，程序在启动前就报「无法定位程序输入点 TaskDialogIndirect」。清单由 `build.rs` 嵌进可执行文件（`src/icon/windows/app.manifest.xml`，内容与 gpui-fast 自带的一致）。换回 gpui-pre 时要把清单去掉：那一套自己嵌一份，两份会冲突。
 
+**后续（2026-12-15）：** gpui-kit 1.0.0 起 `gpui-fast` 特性不再打开 `windows-manifest-provided-by-host`，只用 GPUI Fast 的构建由 GPUI Fast 自己嵌一份与上述内容相同的清单；宿主清单已经从 `build.rs` 去掉，见 ADR 0048。
+
 ## 实测（2026-12-08）
 
 同一条件：debug 构建、程序启动 60 秒、内核在跑、没有人操作界面。
