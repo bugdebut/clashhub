@@ -74,3 +74,9 @@
 - **模块依赖**：`core_manager` 会用到 `core_service`，而 `core_service` 已经用到 `core_manager`。
   Rust 同 crate 内允许；规则放在 `core_manager` 一处，避免两处判断不一致。
 - **杀毒软件/版本检查短暂占用**：重试窗口 20 秒覆盖；超时后报占用，用户可重试。
+
+## 结果（2026-12-14）
+
+- 本机真机验证：`v1.19.34` → `v1.19.35`，`stopped_core=true`，内核以新 PID 起来，全程无 `os error 32`。
+- 门禁：fmt / check / test / clippy 全 0（781 条通过，另有 2 条 ignored）。
+

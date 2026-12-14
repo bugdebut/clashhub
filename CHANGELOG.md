@@ -6,6 +6,14 @@ trailer.
 
 ## Unreleased
 
+- **内核更新在真机上跑通了** ✓：本机（Windows ✓、TUN 开着 ✓、内核由服务以 SYSTEM 跑着 ✓）从
+  `v1.19.34` 更到 `v1.19.35` ✓ —— `before: Ok("v1.19.34"), running=true` ✓ →
+  `installed v1.19.35 (stopped_core=true)` ✓ → `running again: true` ✓ → `after: v1.19.35` ✓，
+  **全程没有 `os error 32`** ✓。落盘证据：`mihomo.exe` 从 61136384 字节 ✓（SHA256 `7916F0E5…` ✓）
+  换成 61185024 字节 ✓（SHA256 `0D406BCC…` ✓），时间 11:20:55 ✓；内核以新 PID 7576 起来 ✓，
+  目录里不留 `mihomo.download` ✓、`mihomo.new` ✓。这条验证做成了手动测试 ✓
+  `a_real_update_on_this_machine` ✓（`#[ignore]` ✓，`cargo test a_real_update_on_this_machine -- --ignored --nocapture` ✓），
+  它会下载一个 Release 并把本机内核停一下 ✓，所以不进 `cargo test` ✓。
 - **内核在跑的时候也能更新内核了** ✓：原来更新是把新内核直接写进 `core/mihomo.exe` ✓，
   Windows 不让写正在运行的映像文件 ✓（`ERROR_SHARING_VIOLATION` ✓，界面上就是 `os error 32` ✓），
   于是内核一跑起来更新就必然失败 ✓。现在压缩包下到 `core/mihomo.download` ✓、解到 `core/mihomo.new` ✓，

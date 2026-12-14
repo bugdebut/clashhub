@@ -826,4 +826,77 @@ mod tests {
         let _ = child.wait();
         let _ = fs::remove_dir_all(directory);
     }
+
+    /// A real update on this machine: the core that is running is stopped only
+    /// for the moment of the replace, and it is started again afterwards.
+    ///
+    /// Not run by `cargo test`: it downloads a release and stops the core of
+    /// this machine for a moment.
+    ///
+    /// ```text
+    /// cargo test a_real_update_on_this_machine -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "downloads a release and stops the core of this machine"]
+    fn a_real_update_on_this_machine() {
+        use crate::features::core_manager as core;
+
+        let before_version = core::installed_version();
+        let before_running = core::core_is_running();
+        println!("before: {before_version:?}, running={before_running}");
+        assert!(before_running, "the core has to be running for this check");
+
+        let progress = Arc::new(RwLock::new(DownloadProgress::default()));
+        let outcome = download_and_install(progress);
+
+        let stopped_core = match &outcome {
+            Ok(outcome) => {
+                println!(
+                    "installed {} (stopped_core={})",
+                    outcome.version, outcome.stopped_core
+                );
+                outcome.stopped_core
+            }
+            Err(failure) => {
+                println!(
+                    "failed (stopped_core={}): {}",
+                    failure.stopped_core, failure.error
+                );
+                failure.stopped_core
+            }
+        };
+
+        // The core is started again before anything is checked, so a failed
+        // update does not leave this machine without a core.
+        if stopped_core {
+            let data_dir = core::app_data_dir().expect("the data directory");
+            if crate::features::core_service::is_running(&data_dir) {
+                crate::features::core_service::send(&data_dir, "start")
+                    .expect("the service starts the core again");
+            }
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(30) {
+                if core::core_is_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            println!("running again: {}", core::core_is_running());
+            assert!(core::core_is_running(), "the core runs again");
+        }
+
+        let after_version = core::installed_version().expect("the new core says its version");
+        println!("after: {after_version}");
+
+        match outcome {
+            Ok(outcome) => {
+                assert!(stopped_core, "the core was stopped for the replace");
+                assert_eq!(
+                    after_version, outcome.version,
+                    "the file on disk is the release that was installed"
+                );
+            }
+            Err(failure) => panic!("the update failed: {}", failure.error),
+        }
+    }
 }
