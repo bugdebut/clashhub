@@ -82,6 +82,16 @@ impl ApplicationSettings {
         Self::bool_value(cx, "silent-launch")
     }
 
+    /// Whether the connections are dropped when the user switches the policy
+    /// ✓.
+    ///
+    /// The connections that are already on their way keep the member they
+    /// were made with ✓, so the ones that come back are matched by the rules
+    /// and the members that are in use now ✓.
+    pub fn close_connections_on_policy_change(cx: &App) -> bool {
+        Self::bool_value(cx, "close-connections-on-policy-change")
+    }
+
     pub fn subscription_auto_update(cx: &App) -> bool {
         Self::bool_value(cx, "subscription-auto-update")
     }
@@ -355,6 +365,10 @@ impl ApplicationSettings {
 
     pub fn set_silent_launch(cx: &mut App, value: bool) {
         Self::set_value(cx, "silent-launch", Value::from(value));
+    }
+
+    pub fn set_close_connections_on_policy_change(cx: &mut App, value: bool) {
+        Self::set_value(cx, "close-connections-on-policy-change", Value::from(value));
     }
 
     pub fn set_subscription_auto_update(cx: &mut App, value: bool) {
@@ -1011,6 +1025,10 @@ mod tests {
         );
         assert_eq!(settings.value("auto-launch"), &Value::from(false));
         assert_eq!(settings.value("silent-launch"), &Value::from(false));
+        assert_eq!(
+            settings.value("close-connections-on-policy-change"),
+            &Value::from(false)
+        );
         assert_eq!(
             settings.value("subscription-auto-update"),
             &Value::from(false)

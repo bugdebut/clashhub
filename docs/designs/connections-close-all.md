@@ -33,6 +33,15 @@
   连 `note` / `note_failed` 两个字段也一并删掉 ✓；行没了就是结果 ✓，内核拒绝只 `warn` 进日志 ✓。
 - 头部仍然是「标题 / 说明 / 状态 + 合计」✓，`connections-status` 这个 id 不动 ✓。
 
+## 策略切换时断开全部连接（`application_settings`）
+
+- 键 `close-connections-on-policy-change` ✓（`src/config/default.yaml` 的 `application` 段 ✓，默认 `false` ✓），
+  `ApplicationSettings::close_connections_on_policy_change` / `set_close_connections_on_policy_change` ✓。
+- 程序配置 → 应用组的最后一个字段 ✓，用现有的 `switch_field` ✓，开关状态就是这个键 ✓。
+- 挂点只有一个：`App::select_group_member` 成功之后 ✓（分流策略页手点成员走这里 ✓）。
+  打开着的时候调 `App::close_all_connections(cx)` ✓ —— 与连接页那个按钮同一条路 ✓、同一个防连点 ✓。
+- 只挂**手动切换成员**：换预设 ✓、改策略定义 ✓、订阅更新 ✓ 都不触发 ✓。
+  那些路径本来就会重载配置 ✓，再叠一次「断开全部连接」只会让用户意外 ✓。
 
 ## 为什么不要确认框
 
@@ -46,4 +55,6 @@
   带 `Authorization: Bearer`、没有 `content-length`（无请求体）、204 → `Ok(())`；
   500 → `Err`，文案里有「全部连接」。
 - 渲染测试：按钮在「活动连接」页画出来、没有内核时禁用 ✓；把读取器置成内核在线后可用 ✓；
-  切到「已关闭连接」页后找不到这个按钮 ✓。
+  切到「已关闭连接」页后找不到这个按钮 ✓；程序配置页画出了「策略切换时断开全部连接」开关且可用 ✓。
+- 默认值：`application` 段里 `close-connections-on-policy-change` 是 `false` ✓。
+- 「切换策略后确实断开」这一步要真机换一次策略才会发生 ✓，会把用户的连接断掉 ✓，所以没有自动化 ✓。

@@ -4663,6 +4663,16 @@ impl App {
                                         // now ✓, so the report of the address
                                         // is read again ✓.
                                         crate::features::cleanip::refresh(cx);
+                                        // A connection that is already on its
+                                        // way keeps the member it was made with
+                                        // ✓; when the user asks for it ✓, they
+                                        // are dropped so the ones that come back
+                                        // are matched by the member in use now ✓.
+                                        if ApplicationSettings::close_connections_on_policy_change(
+                                            cx,
+                                        ) {
+                                            app.close_all_connections(cx);
+                                        }
                                     }
                                     Err(reason) => {
                                         app.policy_groups.error = Some(reason);

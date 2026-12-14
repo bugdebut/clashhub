@@ -68,6 +68,18 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                     .label("菜单栏面板")
                                     .description("点菜单栏图标时弹出的面板里显示什么。")
                                     .child(panel_items_field(cx)),
+                                field()
+                                    .label("策略切换时断开全部连接")
+                                    .description(
+                                        "打开之后，在分流策略页手动切换策略组成员时，内核会断开全部连接；已经在用的连接不会自己换路，重连之后才按新成员匹配。",
+                                    )
+                                    .child(switch_field(
+                                        "close-connections-on-policy-change",
+                                        "策略切换时断开全部连接",
+                                        ApplicationSettings::close_connections_on_policy_change,
+                                        ApplicationSettings::set_close_connections_on_policy_change,
+                                        cx,
+                                    )),
                             ])
                     })),
             )

@@ -3,6 +3,7 @@ application:
   theme-mode: system # 明暗模式：system 跟随系统;light 浅色;dark 深色
   auto-launch: false # 开机自启动switch（Windows 写注册表的登录项，macOS 写 ~/Library/LaunchAgents 里的登录项；其他系统只保存配置）
   silent-launch: false # 静默启动switch（当前仅保存配置，启动时隐藏窗口尚未实现）
+  close-connections-on-policy-change: false # 手动切换策略组成员时断开全部连接 ✓（已经在用的连接不会自己换路 ✓，断开后重连的连接才按新成员匹配 ✓）
   subscription-auto-update: false # 是否定期更新远程订阅switch
   subscription-update-interval: 24 # 定期更新间隔（小时），最小 1
   subscription-restart-core: false # 订阅更新后是否重启内核switch（与「更新后重载内核」不能同时打开）✓

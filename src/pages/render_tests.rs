@@ -307,6 +307,24 @@ fn the_button_that_closes_every_connection_is_only_on_the_open_tab(cx: &mut Test
     });
 }
 
+/// The switch that drops the connections when the policy is switched is in
+/// the 应用 group ✓.
+///
+/// The connections that are already on their way keep the member they were
+/// made with ✓, so the switch is offered to the user ✓.
+#[gpui_kit::test]
+fn the_switch_that_drops_the_connections_after_a_policy_change_is_there(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (window, _app) = open(cx, Page::Settings);
+    draw(cx, window, |window, _cx| {
+        let switch = window
+            .try_find_by_label("策略切换时断开全部连接")
+            .expect("the group of the application has the switch");
+        assert!(switch.visible(), "the switch is not drawn");
+        assert_ne!(switch.disabled(), Some(true), "the switch works here");
+    });
+}
+
 /// A core that is there makes the button available ✓.
 ///
 /// The button acts on the table of connections of the core ✓, so it is only
