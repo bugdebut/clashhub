@@ -6,6 +6,9 @@ trailer.
 
 ## Unreleased
 
+- 版本号改成 **0.4.0** ✓：只改 `Cargo.toml` 一处 ✓（关于页 ✓、启动日志 ✓、检查更新 ✓ 都读它 ✓），
+  `Cargo.lock` 编译时跟上 ✓，打包脚本从那儿读 ✓。
+
 - **CI 的门禁扩到五个平台** ✓：`macos-latest` ✓、`macos-26` ✓、`macos-15` ✓、`windows-latest` ✓、
   `windows-11-arm` ✓。`scripts/check.ps1` 因此按主机架构选 MSVC 环境 ✓（x64 用 `vcvars64.bat` ✓、
   组件 `VC.Tools.x86.x64` ✓；ARM64 用 `vcvarsarm64.bat` ✓、组件 `VC.Tools.ARM64` ✓），缓存键带上
