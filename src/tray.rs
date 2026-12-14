@@ -11,7 +11,7 @@
 //! The artwork comes from `src/icon/` (the 猫头 icon pack) and is compiled into
 //! the executable, so the application does not have to look for the files.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
@@ -38,6 +38,23 @@ const SHOW_FLOATING: &str = "show-floating";
 /// The id of the menu item that quits the application.
 const QUIT: &str = "quit";
 
+/// How long the icon of the menu bar waits between two drawings.
+///
+/// Drawing the icon is the whole energy cost of a program that shows nothing
+/// but the speed in the menu bar: about 8.3 milliseconds per drawing on this
+/// machine, measured with nothing but a status item and a picture handed to
+/// it. Nearly all of it is the work the system does for one new status item
+/// picture — a pass of Auto Layout, a redraw, a CoreAnimation commit, and the
+/// snapshot the menu bar keeps of the item — and not the drawing itself.
+///
+/// The samples of the core come once a second, and the icon follows them as
+/// often as that: the number on it is never older than one sample, so the two
+/// lines it shows are the ones the floating window shows. Waiting twice as
+/// long costs about half of the drawings, but then the number on the icon is a
+/// second behind the one in the floating window every other second; that is
+/// why it is one second again (`docs/plans/menu-bar-speed-every-second.md`).
+const SPEED_INTERVAL: Duration = Duration::from_secs(1);
+
 /// The main window of the application and the icon that keeps it alive.
 #[derive(Default)]
 struct TrayTarget {
@@ -54,11 +71,21 @@ struct TrayTarget {
     /// Watches the size of the main window. A subscription that is dropped
     /// stops watching, so it lives as long as the window does.
     bounds_observer: Option<gpui_kit::Subscription>,
-    /// The speed that was drawn on the icon of the menu bar the last time.
+    /// The two lines that were drawn on the icon of the menu bar the last time.
     ///
-    /// The icon is drawn again only when the numbers change: while nothing
-    /// moves the icon stays as it is and the program does no work at all.
-    painted: Option<(u64, u64)>,
+    /// The icon is drawn again only when these change: while the speed stays
+    /// inside the same two lines the picture would be the very same picture,
+    /// and drawing it again would cost the same eight milliseconds for nothing.
+    painted: Option<(String, String)>,
+    /// When the icon was drawn the last time.
+    ///
+    /// A line that is busy changes every second, and drawing it every second
+    /// is what costs; so it is drawn at most once per `SPEED_INTERVAL`.
+    last_paint: Option<Instant>,
+    /// Whether the screen was off the last time it was asked.
+    ///
+    /// Kept so the change goes into the log once instead of every second.
+    screen_off: Option<bool>,
 }
 
 impl Global for TrayTarget {}
@@ -413,7 +440,11 @@ pub fn install(cx: &mut App) -> bool {
         return false;
     };
     // The icon has to live as long as the application does.
-    cx.default_global::<TrayTarget>().tray = Some(tray);
+    let target = cx.default_global::<TrayTarget>();
+    target.tray = Some(tray);
+    // The state of the screen is taken now, so the first question about it
+    // answers the same thing and writes nothing into the log.
+    target.screen_off = Some(crate::screen::is_asleep());
     watch_events(cx);
     watch_window_closed(cx);
     watch_the_speed(cx);
@@ -438,48 +469,118 @@ fn watch_the_speed(cx: &mut App) {
     .detach();
 }
 
+/// Whether the screen the menu bar is on is off right now.
+///
+/// Nothing drawn while the screen is off is ever seen, and every drawing is
+/// paid for; this is where most of the energy of a program that only shows the
+/// speed in the menu bar goes. The change is written into the log once, not
+/// every second: a screen that is wrongly taken for off would freeze the speed
+/// in the menu bar, so there has to be something to look at from outside.
+fn the_screen_is_off(cx: &mut App) -> bool {
+    let off = crate::screen::is_asleep();
+    let target = cx.default_global::<TrayTarget>();
+    if target.screen_off != Some(off) {
+        target.screen_off = Some(off);
+        crate::features::logging::info(
+            "tray",
+            if off {
+                "屏幕关着，菜单栏测速先不画"
+            } else {
+                "屏幕亮了，菜单栏测速接着画"
+            },
+        );
+    }
+    off
+}
+
 /// Whether the icon of the menu bar has to be drawn again.
 ///
-/// `painted` is what was drawn the last time; the icon is only drawn again
-/// when one of the two numbers changed.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn needs_painting(painted: Option<(u64, u64)>, up: u64, down: u64) -> bool {
-    painted != Some((up, down))
+/// `painted` is what was drawn the last time and `labels` what would be drawn
+/// now: the same two lines mean the same picture, so there is nothing to do.
+/// `last_paint` is when it was drawn the last time, and a drawing that is
+/// younger than `interval` waits for a later sample — the samples keep coming,
+/// so the number that is drawn a moment later is the newest one again.
+fn needs_painting(
+    painted: Option<&(String, String)>,
+    last_paint: Option<Instant>,
+    labels: &(String, String),
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    if painted == Some(labels) {
+        return false;
+    }
+    match last_paint {
+        Some(last) => now.saturating_duration_since(last) >= interval,
+        None => true,
+    }
 }
 
 /// Draws the speed on the icon of the menu bar.
 ///
-/// The icon of the menu bar is a picture with the speed on it, so it has to
-/// be drawn again whenever the speed changes. Nothing is drawn when the
-/// setting is off, or when the system has no font to draw the letters with:
-/// the plain icon of the application stays in the menu bar then.
+/// The icon of the menu bar is a picture with the speed on it, so it has to be
+/// drawn again whenever the two lines on it change — and drawing it is not
+/// cheap: one new status item picture costs the system about eight
+/// milliseconds, however small the picture is. So nothing is drawn when the
+/// setting is off, when the screen is off and nothing would be seen, when the
+/// two lines are the ones already there, or when the last drawing is younger
+/// than `SPEED_INTERVAL`. When the system has no font to draw the letters
+/// with, nothing is drawn either: the plain icon of the application stays in
+/// the menu bar then.
 pub fn paint_the_speed(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        if !ApplicationSettings::menu_bar_speed(cx) {
-            return;
-        }
-        let (up, down) = traffic(cx);
-        // The picture is drawn again only when the numbers changed.
-        if !needs_painting(cx.default_global::<TrayTarget>().painted, up, down) {
-            return;
-        }
-        let Some(picture) = crate::menu_bar_speed::render(up, down) else {
-            return;
-        };
-        let (width, height) = (picture.width(), picture.height());
-        let Ok(icon) = tray_icon::Icon::from_rgba(picture.into_raw(), width, height) else {
-            return;
-        };
-        let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
-            return;
-        };
-        let _ = tray.set_icon_templated(Some(icon));
-        cx.default_global::<TrayTarget>().painted = Some((up, down));
+    if !ApplicationSettings::menu_bar_speed(cx) {
+        return;
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
+    // A picture drawn while the screen is off is never seen, and the system
+    // charges the same price for it as for one that is.
+    if the_screen_is_off(cx) {
+        return;
+    }
+    let (up, down) = traffic(cx);
+    let labels = crate::menu_bar_speed::labels(up, down);
+    let now = Instant::now();
+    let due = {
+        let target = cx.default_global::<TrayTarget>();
+        needs_painting(
+            target.painted.as_ref(),
+            target.last_paint,
+            &labels,
+            now,
+            SPEED_INTERVAL,
+        )
+    };
+    if !due {
+        return;
+    }
+    draw_the_speed(cx, &labels, now);
 }
+
+/// Draws the two lines on the icon of the menu bar.
+///
+/// What was drawn is recorded only once the system took the picture: a drawing
+/// that failed is tried again with the next sample instead of being taken for
+/// done.
+#[cfg(target_os = "macos")]
+fn draw_the_speed(cx: &mut App, labels: &(String, String), now: Instant) {
+    let Some(picture) = crate::menu_bar_speed::render(labels) else {
+        return;
+    };
+    let (width, height) = (picture.width(), picture.height());
+    let Ok(icon) = tray_icon::Icon::from_rgba(picture.into_raw(), width, height) else {
+        return;
+    };
+    let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
+        return;
+    };
+    let _ = tray.set_icon_templated(Some(icon));
+    let target = cx.default_global::<TrayTarget>();
+    target.painted = Some(labels.clone());
+    target.last_paint = Some(now);
+}
+
+/// The other systems show no speed on the icon of the tray.
+#[cfg(not(target_os = "macos"))]
+fn draw_the_speed(_cx: &mut App, _labels: &(String, String), _now: Instant) {}
 
 /// Puts the plain icon of the application back on the tray.
 ///
@@ -496,12 +597,14 @@ pub fn restore_the_icon(cx: &mut App) {
     let _ = tray.set_icon_templated(Some(icon));
     #[cfg(not(target_os = "macos"))]
     let _ = tray.set_icon(Some(icon));
-    // The plain icon is there now, so the next speed is drawn again.
-    cx.default_global::<TrayTarget>().painted = None;
+    // The plain icon is there now, so the next speed is drawn at once: what was
+    // recorded belongs to a picture that is no longer in the menu bar.
+    let target = cx.default_global::<TrayTarget>();
+    target.painted = None;
+    target.last_paint = None;
 }
 
 /// The traffic of the core at this moment, in bytes per second.
-#[cfg(target_os = "macos")]
 fn traffic(cx: &mut App) -> (u64, u64) {
     let reader = cx.default_global::<crate::features::core_stats::StatsReader>();
     match reader.state.traffic.last() {
@@ -724,14 +827,57 @@ fn open_main_window_and(cx: &mut App, mark_report: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel};
+    use super::{
+        initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel,
+        SPEED_INTERVAL,
+    };
 
+    /// The icon follows every sample of the core.
+    ///
+    /// The samples come once a second, so the number on the icon is never a
+    /// sample behind the one in the floating window. This is a decision and
+    /// not an accident: the icon is drawn again only when its two lines
+    /// change, so a machine whose speeds stay inside one line pays nothing
+    /// for the shorter wait.
     #[test]
-    fn the_icon_is_drawn_again_only_when_the_speed_changed() {
-        assert!(needs_painting(None, 0, 0), "the first time it is drawn");
-        assert!(!needs_painting(Some((0, 0)), 0, 0), "nothing changed");
-        assert!(needs_painting(Some((0, 0)), 1, 0), "the way up changed");
-        assert!(needs_painting(Some((1, 0)), 0, 0), "the way down changed");
+    fn the_icon_follows_every_sample() {
+        assert_eq!(SPEED_INTERVAL, std::time::Duration::from_secs(1));
+    }
+
+    /// The icon is drawn for the first time, when the two lines change, and
+    /// not more often than the interval allows.
+    #[test]
+    fn the_icon_is_drawn_again_only_when_the_lines_changed() {
+        use std::time::{Duration, Instant};
+
+        let interval = Duration::from_secs(2);
+        let start = Instant::now();
+        let quiet = ("0B".to_string(), "0B".to_string());
+        let up = ("1.0K".to_string(), "0B".to_string());
+        let down = ("0B".to_string(), "1.0K".to_string());
+        let soon = start + Duration::from_millis(500);
+        let later = start + Duration::from_secs(10);
+
+        assert!(
+            needs_painting(None, None, &quiet, start, interval),
+            "第一次要画"
+        );
+        assert!(
+            !needs_painting(Some(&quiet), Some(start), &quiet, later, interval),
+            "两行字一样，图就是同一张，隔多久都不用画"
+        );
+        assert!(
+            !needs_painting(Some(&quiet), Some(start), &up, soon, interval),
+            "字变了但刚画过：等下一个样本"
+        );
+        assert!(
+            needs_painting(Some(&quiet), Some(start), &up, later, interval),
+            "上行变了，也够久了"
+        );
+        assert!(
+            needs_painting(Some(&up), Some(start), &down, later, interval),
+            "下行变了，也够久了"
+        );
     }
     use gpui_kit::{px, size};
     use tray_icon::{MouseButton, MouseButtonState};

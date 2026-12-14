@@ -6,101 +6,147 @@
 //! the main window.
 //!
 //! The window is a window of its own, so it stays when the main window is
-//! closed, and it follows the core, because the program draws every window
-//! again when a new sample of the traffic arrives.
+//! closed, and it follows the core, because the program writes the two rates
+//! into it when a new sample of the traffic arrives.
+//!
+//! On macOS the window is a window of the system, drawn out of layers of text
+//! (`mac.rs`): a new picture of it costs about a tenth of a millisecond, so it
+//! is written once a sample. Everywhere else it is a window of the framework
+//! (`gpui_window.rs`).
 
-use std::time::{Duration, Instant};
-
-use gpui_kit::base::StyledExt as _;
+// The colours and the font of the theme are only read by the window of the
+// system on macOS; everywhere else the window of the framework reads them
+// itself.
+#[cfg(target_os = "macos")]
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
+#[cfg(target_os = "macos")]
 use crate::features::application_config::ApplicationSettings;
-use crate::features::cleanip::CleanIpState;
-use crate::features::core_stats::StatsReader;
-use crate::pages::components::cleanip_report;
-use crate::pages::components::core_charts;
 
+#[cfg(not(target_os = "macos"))]
+mod gpui_window;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 mod other;
-#[cfg(target_os = "windows")]
+#[cfg(all(not(target_os = "macos"), target_os = "windows"))]
 mod windows;
-
-#[cfg(target_os = "macos")]
-use self::mac::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use self::other::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
-#[cfg(target_os = "windows")]
-use self::windows::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
 
 /// The width of the floating window.
 ///
 /// The speeds are one above the other, so the window does not have to be
 /// wide enough for both of them side by side ✓.
-const WIDTH: f32 = 128.0;
+pub const WIDTH: f32 = 128.0;
 /// The height of the floating window.
 ///
 /// Two lines of text and the space around them ✓.
-const HEIGHT: f32 = 46.0;
+pub const HEIGHT: f32 = 46.0;
 /// The space around the content.
-const PADDING: f32 = 8.0;
+pub const PADDING: f32 = 8.0;
 /// The gap between the parts of the content.
-const GAP: f32 = 8.0;
+pub const GAP: f32 = 8.0;
 /// The space between the window and the edge of the display.
-const SIDE_GAP: f32 = 16.0;
-/// The title of the window of the program.
-///
-/// The window of the system is found by this title, so it has to be one that
-/// nothing else uses.
-pub const WINDOW_TITLE: &str = "ClashHub floating status";
-
+pub const SIDE_GAP: f32 = 16.0;
 /// The font of the speed in the floating window.
 ///
 /// The speed is written very small, so a font that is made for small letters
 /// on a screen is used: Verdana has a large x-height and open shapes, and
 /// stays readable where the font of the theme blurs. A system without it
 /// falls back to its own font.
-const RATE_FONT: &str = "Verdana";
-/// How often the window asks where the pointer is while it is dragged.
-const DRAG_INTERVAL: Duration = Duration::from_millis(16);
-/// How often the floating window is looked at.
+pub const RATE_FONT: &str = "Verdana";
+/// How much of the colour of the score the square behind it takes.
+pub const SQUARE_ALPHA: f32 = 0.18;
+/// How much of the grey of the theme a square without a score takes.
+pub const EMPTY_SQUARE_ALPHA: f32 = 0.12;
+/// The title of the window of the program.
 ///
-/// The window is a note on the desktop ✓: it stays on the screen ✓, whatever
-/// the main window does ✓. The system can hide a window on its own ✓, so the
-/// program looks once a second ✓ and puts it back if it is gone ✓.
-const WATCH_INTERVAL: Duration = Duration::from_millis(1000);
+/// The window of the system is found by this title, so it has to be one that
+/// nothing else uses.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub const WINDOW_TITLE: &str = "ClashHub floating status";
 
-/// The floating window and the drag of it.
-#[derive(Default)]
-struct FloatingTarget {
-    /// The window of the floating window, when it is open.
-    window: Option<AnyWindowHandle>,
-    /// Whether a floating window is on its way. The window opens on a later
-    /// turn of the loop, so its handle is not there yet; asking again would
-    /// open a second one.
-    opening: bool,
-    /// Whether the pointer is down on the window.
-    dragging: bool,
-    /// The task that moves the window while the pointer is down.
-    drag: Option<Task<()>>,
-    /// The task that looks at the window once a second.
-    ///
-    /// It belongs to the window: it is dropped when the window is closed ✓,
-    /// and dropping it stops it ✓.
-    watch: Option<Task<()>>,
-    /// Where the window was the last time it was moved, in points.
-    last_position: Option<(f32, f32)>,
-    /// When the pointer was pressed on the window the last time, and where.
-    last_press: Option<(Instant, Point<Pixels>)>,
+/// A colour, as the window of the system takes it.
+///
+/// The colours of the program are made for the framework, so they are handed
+/// over as four numbers: the window of the system takes nothing else.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colour {
+    /// The red part, from 0 to 1.
+    pub r: f32,
+    /// The green part, from 0 to 1.
+    pub g: f32,
+    /// The blue part, from 0 to 1.
+    pub b: f32,
+    /// How much of it is seen, from 0 to 1.
+    pub a: f32,
 }
 
-impl Global for FloatingTarget {}
+#[cfg(target_os = "macos")]
+impl Colour {
+    /// The same colour, seen through this much glass.
+    fn with_alpha(self, a: f32) -> Colour {
+        Colour { a, ..self }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl From<Hsla> for Colour {
+    fn from(color: Hsla) -> Colour {
+        let color = Rgba::from(color);
+        Colour {
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            a: color.a,
+        }
+    }
+}
+
+/// How the window looks: the colours it is drawn in.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// The background of the window, with its transparency in it.
+    pub background: Colour,
+    /// The square behind the score.
+    pub square: Colour,
+    /// The number of the score.
+    pub score: Colour,
+    /// The rate of the upload.
+    pub up: Colour,
+    /// The rate of the download.
+    pub down: Colour,
+    /// The font the score is written in.
+    pub font: String,
+}
+
+/// What the window shows at this moment.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Labels {
+    /// The rate of the upload, with its arrow.
+    pub up: String,
+    /// The rate of the download, with its arrow.
+    pub down: String,
+    /// The score of the address, or a dash when there is none.
+    pub score: String,
+    /// The colours it is drawn in.
+    pub look: Look,
+}
 
 /// Whether the floating window is open.
 pub fn is_open(cx: &mut App) -> bool {
-    cx.default_global::<FloatingTarget>().window.is_some()
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        mac::is_open()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        gpui_window::is_open(cx)
+    }
 }
 
 /// Opens the floating window, or closes it when it is open already.
@@ -112,152 +158,186 @@ pub fn toggle(cx: &mut App) {
     }
 }
 
-/// Closes the floating window.
-pub fn close(cx: &mut App) {
-    let handle = cx.default_global::<FloatingTarget>().window.take();
-    if let Some(handle) = handle {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
+/// Opens the floating window.
+pub fn open(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    open_on_the_desktop(cx);
+    #[cfg(not(target_os = "macos"))]
+    gpui_window::open(cx);
+}
+
+/// Opens the floating window as a window of the system.
+#[cfg(target_os = "macos")]
+fn open_on_the_desktop(cx: &mut App) {
+    if mac::is_open() {
+        return;
     }
-    // The task that looks at the window is dropped ✓, so it stops ✓.
-    cx.default_global::<FloatingTarget>().watch = None;
+    let labels = labels(cx);
+    if let Err(error) = mac::open(place(cx), &labels, events(cx)) {
+        crate::features::logging::error("float", &format!("浮窗没打开：{error}"));
+        return;
+    }
+    // The score of the address is asked for when the window opens ✓.
+    refresh_report(cx);
     crate::app::sync_core_stats(cx);
 }
 
-/// Opens the floating window.
-pub fn open(cx: &mut App) {
-    if is_open(cx) || cx.default_global::<FloatingTarget>().opening {
-        return;
+/// Closes the floating window.
+pub fn close(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    mac::close();
+    #[cfg(not(target_os = "macos"))]
+    gpui_window::close(cx);
+    crate::app::sync_core_stats(cx);
+}
+
+/// Writes the rates and the score into the floating window.
+///
+/// It is called when a new sample of the traffic arrives, so the numbers are
+/// as fresh as the samples are. A window of the framework is not written here:
+/// it is drawn again by the loop, on its own turn.
+pub fn paint_the_numbers(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        if !mac::is_open() || crate::screen::is_asleep() {
+            return;
+        }
+        let labels = labels(cx);
+        mac::paint(&labels);
     }
-    let options = WindowOptions {
-        // A window that floats above the other windows. On Windows the
-        // framework gives this kind of window the topmost style, so it stays
-        // above the other programs without a line of code here.
-        kind: WindowKind::PopUp,
-        window_bounds: Some(WindowBounds::Windowed(bounds(cx))),
-        // The window draws its own frame, so the title bar of the system is
-        // transparent and the traffic lights are moved out of the way.
-        titlebar: Some(TitlebarOptions {
-            title: Some(SharedString::from(WINDOW_TITLE)),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(-100.), px(-100.))),
-        }),
-        window_background: WindowBackgroundAppearance::Transparent,
-        // The window does not take the focus: it is a note on the desktop,
-        // not something the user works in.
-        focus: false,
-        show: true,
-        is_resizable: false,
-        is_movable: false,
-        // The window is a note on the desktop ✓: it is not minimized ✓,
-        // so it never goes into the place of the minimized windows ✓.
-        is_minimizable: false,
-        ..WindowOptions::default()
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
+/// What the floating window shows at this moment.
+#[cfg(target_os = "macos")]
+fn labels(cx: &mut App) -> Labels {
+    // The traffic of the moment: the last sample of the core.
+    let (up, down) = {
+        let reader = cx.default_global::<crate::features::core_stats::StatsReader>();
+        match reader.state.traffic.last() {
+            Some(traffic) => (traffic.up, traffic.down),
+            None => (0, 0),
+        }
     };
-    cx.default_global::<FloatingTarget>().opening = true;
-    // The window is opened without the root of the component kit ✓: that
-    // root paints the background of the theme over the whole window ✓, and
-    // then the transparency of the floating window would not be seen ✓.
-    let opening = cx.open_window(options, |_window, cx| {
-        let view: Entity<FloatingView> = cx.new(|_| FloatingView);
-        view
-    });
-    // The window opens on a later turn of the loop: the handle arrives with
-    // the task `open_window` hands back.
-    cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
-        Ok(handle) => cx.update(|cx| {
-            cx.default_global::<FloatingTarget>().window = Some(handle.into());
-            cx.default_global::<FloatingTarget>().opening = false;
-            // On macOS the window of the system has to be lifted above the
-            // other programs by hand.
-            raise();
-            // The floating window is a note on the desktop: no shadow, and
-            // nothing behind it but the desktop itself ✓.
-            remove_shadow();
-            // The window is looked at from now on ✓, so it is put back if
-            // the system takes it away ✓.
-            start_watch(cx);
-            // The score of the address is asked for when the window opens ✓.
-            refresh_report(cx);
-            crate::app::sync_core_stats(cx);
-        }),
-        Err(error) => cx.update(|cx| {
-            cx.default_global::<FloatingTarget>().opening = false;
-            crate::features::logging::error("float", &format!("浮窗没打开：{error}"));
-        }),
-    })
-    .detach();
-}
-
-/// Looks at the floating window once a second.
-///
-/// The window is a note on the desktop ✓: it stays on the screen ✓,
-/// whatever the main window does ✓ — the main window can be minimized ✓
-/// and closed ✓, and the note stays ✓. The system can hide a window of its
-/// own accord ✓, so the program looks once a second ✓ and puts it back if
-/// it is gone ✓.
-///
-/// The task belongs to the window ✓: closing the window drops it ✓, and
-/// dropping it stops it ✓.
-fn start_watch(cx: &mut App) {
-    let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
-        cx.background_executor().timer(WATCH_INTERVAL).await;
-        cx.update(keep_on_screen);
-    });
-    cx.default_global::<FloatingTarget>().watch = Some(task);
-}
-
-/// Puts the floating window back on the screen if it is not there.
-///
-/// A window the user closed ✓ is not put back ✓, and a program the user hid
-/// on purpose ✓ (`Cmd-H` ✓) is left alone ✓.
-fn keep_on_screen(cx: &mut App) {
-    if !is_open(cx) {
-        return;
-    }
-    // What the system says about the window ✓: whether it was minimized ✓,
-    // whether it is on the screen ✓, and whether the program itself is
-    // hidden ✓.
-    let Some((miniaturized, visible, app_hidden)) = state_of_the_floating_window() else {
-        return;
+    // The score belongs to the program and not to the window: the window only
+    // shows what the program read.
+    let score = {
+        let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
+        state.report.as_ref().and_then(|report| report.score)
     };
-    if !has_to_be_put_back(miniaturized, visible, app_hidden) {
-        return;
+    let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
+    let font = cx.theme().font_family.to_string();
+    let background = Colour::from(cx.theme().background);
+    let muted = Colour::from(cx.theme().muted_foreground);
+    let upload = Colour::from(crate::pages::components::core_charts::upload_color(cx));
+    let download = Colour::from(crate::pages::components::core_charts::download_color(cx));
+    let colour = match score {
+        Some(score) => Colour::from(crate::pages::components::cleanip_report::score_color(
+            score, cx,
+        )),
+        // The site has no score for this address.
+        None => muted,
+    };
+    let look = Look {
+        // The transparency of the window is the transparency of its
+        // background; the text fades with it.
+        background: background.with_alpha(opacity),
+        square: colour.with_alpha(if score.is_some() {
+            SQUARE_ALPHA * opacity
+        } else {
+            EMPTY_SQUARE_ALPHA * opacity
+        }),
+        score: colour.with_alpha(opacity),
+        up: upload.with_alpha(opacity),
+        down: download.with_alpha(opacity),
+        font,
+    };
+    Labels {
+        up: format!(
+            "\u{2191} {}/s",
+            crate::pages::components::core_charts::format_bytes(up as f64)
+        ),
+        down: format!(
+            "\u{2193} {}/s",
+            crate::pages::components::core_charts::format_bytes(down as f64)
+        ),
+        score: match score {
+            Some(score) => score.to_string(),
+            None => "\u{2014}".to_string(),
+        },
+        look,
     }
-    put_back_on_screen(miniaturized);
-    crate::features::logging::info("float", "浮窗不在屏幕上了，放回去了");
 }
 
-/// Whether the floating window has to be put back on the screen.
-///
-/// The window is a note on the desktop ✓, so it has to stay there ✓.
-/// The system can minimize it ✓ or hide it ✓, and then it is put back ✓.
-/// A program the user hid on purpose ✓ (`Cmd-H` ✓) is left alone ✓:
-/// the user asked for that ✓.
-pub fn has_to_be_put_back(miniaturized: bool, visible: bool, app_hidden: bool) -> bool {
-    if app_hidden {
-        return false;
-    }
-    miniaturized || !visible
+/// Where the floating window goes, in points from the top left of the primary
+/// display.
+#[cfg(target_os = "macos")]
+fn place(cx: &mut App) -> (f32, f32) {
+    let Some(display) = cx.primary_display().map(|display| display.bounds()) else {
+        return (0.0, 0.0);
+    };
+    place_in(
+        ApplicationSettings::floating_window_position(cx),
+        f32::from(display.left()),
+        f32::from(display.top()),
+        f32::from(display.size.width),
+        f32::from(display.size.height),
+    )
 }
 
 /// Where the floating window goes: where the user left it, or the top right
-/// corner of the display.
-fn bounds(cx: &App) -> Bounds<Pixels> {
-    let size = Size::new(px(WIDTH), px(HEIGHT));
-    let Some(display) = cx.primary_display().map(|display| display.bounds()) else {
-        return Bounds::new(point(px(0.), px(0.)), size);
-    };
-    if let Some((x, y)) = ApplicationSettings::floating_window_position(cx) {
-        // The window has to stay on the display.
-        let left = f32::from(display.left());
-        let top = f32::from(display.top());
-        let x = x.clamp(left, left + f32::from(display.size.width) - WIDTH);
-        let y = y.clamp(top, top + f32::from(display.size.height) - HEIGHT);
-        return Bounds::new(point(px(x), px(y)), size);
+/// corner of the display, and never off the display.
+pub fn place_in(
+    remembered: Option<(f32, f32)>,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+) -> (f32, f32) {
+    let (x, y) = remembered.unwrap_or((left + width - WIDTH - SIDE_GAP, top + SIDE_GAP));
+    (
+        x.clamp(left, left + width - WIDTH),
+        y.clamp(top, top + height - HEIGHT),
+    )
+}
+
+/// What the user does with the window of the system, for the program to act
+/// on.
+///
+/// The window is handled by the system in the main thread, but what the user
+/// does with it is the program's business — opening the main window, keeping
+/// the place it was left at — and the program is only reachable from its own
+/// loop. So the window sends these over a channel, and the program acts on
+/// them there.
+#[cfg(target_os = "macos")]
+fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The channel the window of the system sends on, when it is open.
+        static SENDER: RefCell<Option<futures::channel::mpsc::UnboundedSender<mac::Event>>> =
+            const { RefCell::new(None) };
     }
-    let x = display.right() - size.width - px(SIDE_GAP);
-    let y = display.top() + px(SIDE_GAP);
-    Bounds::new(point(x, y), size)
+    if let Some(sender) = SENDER.with(|sender| sender.borrow().clone()) {
+        return sender;
+    }
+    let (sender, receiver) = futures::channel::mpsc::unbounded();
+    SENDER.with(|slot| *slot.borrow_mut() = Some(sender.clone()));
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        use futures::StreamExt as _;
+        let mut receiver = receiver;
+        while let Some(event) = receiver.next().await {
+            cx.update(|cx| match event {
+                mac::Event::OpenMainWindow => crate::tray::open_main_window(cx),
+                mac::Event::Moved(x, y) => {
+                    ApplicationSettings::set_floating_window_position(cx, x, y);
+                }
+            });
+        }
+    })
+    .detach();
+    sender
 }
 
 /// Asks for the report of the address the machine goes out by.
@@ -269,230 +349,70 @@ fn bounds(cx: &App) -> Bounds<Pixels> {
 ///
 /// A report that is already there is left alone: the program reads it again
 /// when it has to.
-fn refresh_report(cx: &mut App) {
-    let state = cx.default_global::<CleanIpState>();
+pub fn refresh_report(cx: &mut App) {
+    let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
     if state.report.is_some() || state.loading {
         return;
     }
     crate::features::cleanip::refresh(cx);
 }
 
-/// Whether the pointer was pressed a second time in a row.
+/// Whether the floating window has to be put back on the screen.
 ///
-/// Two presses close together open the main window ✓; a press that comes
-/// later, or somewhere else, is the start of a drag ✓.
-fn is_a_second_press(position: Point<Pixels>, cx: &mut App) -> bool {
-    const INTERVAL: Duration = Duration::from_millis(400);
-    /// How far apart two presses may be and still be a double one.
-    const SLOP: f64 = 8.0;
-    let now = Instant::now();
-    let last = cx.default_global::<FloatingTarget>().last_press;
-    let second = match last {
-        Some((time, place)) => {
-            now.duration_since(time) <= INTERVAL && (position - place).magnitude() <= SLOP
-        }
-        None => false,
-    };
-    cx.default_global::<FloatingTarget>().last_press = Some((now, position));
-    second
-}
-
-/// The content of the floating window.
-struct FloatingView;
-
-impl Render for FloatingView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let report = cx.default_global::<CleanIpState>().clone();
-        let stats = cx.default_global::<StatsReader>().state.clone();
-        let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
-
-        // The traffic of the moment: the last sample of the core.
-        let (up, down) = match stats.traffic.last() {
-            Some(traffic) => (traffic.up, traffic.down),
-            None => (0, 0),
-        };
-
-        div()
-            .id(SharedString::from("floating-window"))
-            .flex()
-            .items_center()
-            .gap(px(GAP))
-            .px(px(PADDING))
-            .py(px(6.))
-            // The root of the component kit is not used here ✓, so the
-            // window sets the font of the theme on its own ✓.
-            .font_family(cx.theme().font_family.clone())
-            // The transparency of the window is the transparency of its
-            // background; the text fades with it.
-            .bg(Hsla {
-                a: opacity,
-                ..cx.theme().background
-            })
-            .rounded(px(10.))
-            .on_mouse_down(MouseButton::Left, |event, window, cx| {
-                // Two presses in a row open the main window. The framework
-                // does not say how many times the pointer was pressed, so it
-                // is counted here.
-                if is_a_second_press(event.position, cx) {
-                    crate::tray::open_main_window(cx);
-                    return;
-                }
-                start_drag(window, cx);
-            })
-            .on_mouse_up(MouseButton::Left, |_, _, cx| stop_drag(cx))
-            .child(score_view(&report, opacity, cx))
-            // The two rates are one above the other: the window stays narrow
-            // that way, and the score keeps its size ✓.
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(1.))
-                    .child(rate_view(
-                        "↑",
-                        up,
-                        core_charts::upload_color(cx),
-                        opacity,
-                        cx,
-                    ))
-                    .child(rate_view(
-                        "↓",
-                        down,
-                        core_charts::download_color(cx),
-                        opacity,
-                        cx,
-                    )),
-            )
-            .into_any_element()
-    }
-}
-
-/// The score of the address, in a small square.
+/// The window is a note on the desktop ✓, so it has to stay there ✓.
+/// The system can minimize it ✓ or hide it ✓, and then it is put back ✓.
+/// A program the user hid on purpose ✓ (`Cmd-H` ✓) is left alone ✓:
+/// the user asked for that ✓.
 ///
-/// The circle of the report is too big for a window this small, so the
-/// score is written in a small square of its own ✓. The colour says how
-/// good the score is ✓.
-fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
-    let Some(report) = report.report.as_ref() else {
-        return div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(24.))
-            // The square keeps its size, even when the window is narrow ✓.
-            .flex_shrink_0()
-            .rounded(px(6.))
-            .bg(Hsla {
-                a: 0.12 * opacity,
-                ..cx.theme().muted_foreground
-            })
-            .text_xs()
-            .text_color(Hsla {
-                a: opacity,
-                ..cx.theme().muted_foreground
-            })
-            .child("—")
-            .into_any_element();
-    };
-    let color = match report.score {
-        Some(score) => cleanip_report::score_color(score, cx),
-        // The site has no score for this address.
-        None => cx.theme().muted_foreground,
-    };
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(24.))
-        // The square keeps its size, even when the window is narrow ✓.
-        .flex_shrink_0()
-        .rounded(px(6.))
-        .bg(Hsla {
-            a: 0.18 * opacity,
-            ..color
-        })
-        .text_xs()
-        .font_semibold()
-        .text_color(Hsla {
-            a: opacity,
-            ..color
-        })
-        .child(match report.score {
-            Some(score) => score.to_string(),
-            None => "—".to_string(),
-        })
-        .into_any_element()
-}
-
-/// One rate of the traffic: the arrow says which way it goes.
-fn rate_view(
-    arrow: &'static str,
-    bytes: u64,
-    color: Hsla,
-    opacity: f32,
-    _cx: &mut Context<FloatingView>,
-) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_xs()
-        .font_family(RATE_FONT)
-        .text_color(Hsla {
-            a: opacity,
-            ..color
-        })
-        .child(arrow)
-        .child(format!("{}/s", core_charts::format_bytes(bytes as f64)))
-        .into_any_element()
-}
-
-/// Starts the drag of the window: the window follows the pointer until the
-/// button comes up.
-fn start_drag(window: &mut Window, cx: &mut App) {
-    if cx.default_global::<FloatingTarget>().dragging {
-        return;
+/// The window of the system on macOS cannot be minimized at all, and it comes
+/// back with the program when the program is shown again, so nothing has to be
+/// put back there.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn has_to_be_put_back(miniaturized: bool, visible: bool, app_hidden: bool) -> bool {
+    if app_hidden {
+        return false;
     }
-    let Some(drag) = Drag::start(window.scale_factor()) else {
-        return;
-    };
-    cx.default_global::<FloatingTarget>().dragging = true;
-    let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
-        cx.background_executor().timer(DRAG_INTERVAL).await;
-        let keep = cx.update(|cx: &mut App| {
-            if !cx.default_global::<FloatingTarget>().dragging {
-                return false;
-            }
-            if let Some(position) = drag.step() {
-                cx.default_global::<FloatingTarget>().last_position = Some(position);
-            }
-            true
-        });
-        if !keep {
-            break;
-        }
-    });
-    // Dropping the task stops it.
-    cx.default_global::<FloatingTarget>().drag = Some(task);
-}
-
-/// The drag is over: the window stays where it is, and the place is
-/// remembered for the next time.
-fn stop_drag(cx: &mut App) {
-    if !cx.default_global::<FloatingTarget>().dragging {
-        return;
-    }
-    cx.default_global::<FloatingTarget>().dragging = false;
-    cx.default_global::<FloatingTarget>().drag = None;
-    if let Some((x, y)) = cx.default_global::<FloatingTarget>().last_position {
-        ApplicationSettings::set_floating_window_position(cx, x, y);
-    }
+    miniaturized || !visible
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_to_be_put_back;
+    use super::{has_to_be_put_back, place_in, HEIGHT, SIDE_GAP, WIDTH};
+
+    /// The note goes to the top right corner of the display when it has never
+    /// been moved ✓.
+    #[test]
+    fn a_note_that_was_never_moved_goes_to_the_top_right_corner() {
+        let (x, y) = place_in(None, 0.0, 0.0, 2560.0, 1440.0);
+        assert_eq!(x, 2560.0 - WIDTH - SIDE_GAP);
+        assert_eq!(y, SIDE_GAP);
+    }
+
+    /// The note goes back where the user left it ✓.
+    #[test]
+    fn a_note_goes_back_where_the_user_left_it() {
+        assert_eq!(
+            place_in(Some((300.0, 200.0)), 0.0, 0.0, 2560.0, 1440.0),
+            (300.0, 200.0)
+        );
+    }
+
+    /// A note left off the display ✓ — on a display that is not there any
+    /// more ✓ — is put back onto it ✓.
+    #[test]
+    fn a_note_that_is_off_the_display_is_put_back_onto_it() {
+        let (x, y) = place_in(Some((-400.0, 9000.0)), 0.0, 0.0, 2560.0, 1440.0);
+        assert_eq!(x, 0.0);
+        assert_eq!(y, 1440.0 - HEIGHT);
+    }
+
+    /// A note left past the right edge of the display it is on ✓ is put back
+    /// onto it ✓ — a second display starts this far to the right ✓.
+    #[test]
+    fn a_note_stays_inside_the_display_it_is_on() {
+        let (x, _) = place_in(Some((9000.0, 0.0)), 2560.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(x, 2560.0 + 1920.0 - WIDTH);
+    }
 
     /// A window the system minimized ✓ is put back ✓.
     #[test]

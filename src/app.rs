@@ -5824,6 +5824,16 @@ pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
 
 /// Keeps the reader of the traffic and of the memory in step with what shows
 /// them.
+/// Whether the traffic is drawn as a curve right now.
+///
+/// The main window and the panel draw the traffic of the core as a line plot,
+/// so a new picture every second is what they are there for. The floating
+/// window and the icon of the menu bar only write the two numbers, and a new
+/// picture is paid for whatever it shows.
+pub fn traffic_is_drawn_as_a_curve(cx: &mut gpui_kit::App) -> bool {
+    crate::tray::main_window_is_open(cx) || crate::panel::is_open(cx)
+}
+
 pub fn sync_core_stats(cx: &mut gpui_kit::App) {
     let (wanted, memory) = stats_are_wanted(cx);
     core_stats::sync(cx, wanted, memory);

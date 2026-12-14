@@ -73,12 +73,23 @@ const FONTS: &[&str] = &[
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const FONTS: &[&str] = &[];
 
+/// The two lines the icon shows for this speed.
+///
+/// The lines, and not the numbers: the picture is the same picture as long as
+/// the two lines are the same, so whoever decides whether to draw at all
+/// compares these.
+pub fn labels(up: u64, down: u64) -> (String, String) {
+    (compact(up), compact(down))
+}
+
 /// Draws the icon of the menu bar with the speed on it.
 ///
-/// The picture is a template: everything in it is black and only the alpha
-/// channel matters. When the letters cannot be drawn, nothing is returned:
-/// the plain icon of the application stays in the menu bar then.
-pub fn render(up: u64, down: u64) -> Option<RgbaImage> {
+/// The two lines come in already written (`labels`), so that what is drawn is
+/// exactly what the caller decided was worth drawing. The picture is a
+/// template: everything in it is black and only the alpha channel matters.
+/// When the letters cannot be drawn, nothing is returned: the plain icon of
+/// the application stays in the menu bar then.
+pub fn render(labels: &(String, String)) -> Option<RgbaImage> {
     let face = font()?;
     let scale = LETTER_SIZE / face.units_per_em() as f32;
     // The room the speed takes: three numbers and a letter.
@@ -99,19 +110,12 @@ pub fn render(up: u64, down: u64) -> Option<RgbaImage> {
         LINE_HEIGHT + LINE_HEIGHT / 2.0,
         false,
     );
+    draw_the_line(&mut letters, &face, scale, &labels.0, right, FIRST_BASELINE);
     draw_the_line(
         &mut letters,
         &face,
         scale,
-        &compact(up),
-        right,
-        FIRST_BASELINE,
-    );
-    draw_the_line(
-        &mut letters,
-        &face,
-        scale,
-        &compact(down),
+        &labels.1,
         right,
         SECOND_BASELINE,
     );
@@ -123,11 +127,18 @@ pub fn render(up: u64, down: u64) -> Option<RgbaImage> {
 ///
 /// It is never longer than four characters, so the icon of the menu bar keeps
 /// its width when the speed changes.
+///
+/// Everything below a kilobyte a second is `0B`. A machine that is doing
+/// nothing still has the heartbeat of its own programs going through the core,
+/// and those few hundred bytes a second change every second — the icon would
+/// then be drawn again every second for a number nobody reads, and drawing it
+/// is what costs. What the icon answers is whether the connection is doing
+/// something and how much; under a kilobyte a second it does nothing.
 fn compact(bytes: u64) -> String {
-    let value = bytes as f64;
-    if value < 1000.0 {
-        return format!("{}B", bytes);
+    if bytes < 1024 {
+        return "0B".to_string();
     }
+    let value = bytes as f64;
     let kilo = value / 1024.0;
     if kilo < 1000.0 {
         return with_letter(kilo, "K");
@@ -378,10 +389,15 @@ mod tests {
     }
 
     /// The speed says how big it is.
+    ///
+    /// Below a kilobyte a second it says nothing: that is the heartbeat of a
+    /// machine that is idle, and saying it would cost a drawing every second.
     #[test]
     fn the_speed_is_readable() {
         assert_eq!(compact(0), "0B");
-        assert_eq!(compact(999), "999B");
+        assert_eq!(compact(1), "0B");
+        assert_eq!(compact(999), "0B");
+        assert_eq!(compact(1023), "0B");
         assert_eq!(compact(1024), "1.0K");
         assert_eq!(compact(1024 * 100), "100K");
         assert_eq!(compact(1024 * 1024), "1.0M");
@@ -391,7 +407,7 @@ mod tests {
     /// The picture has the icon on the left and the speed on the right.
     #[test]
     fn the_picture_carries_the_icon_and_the_speed() {
-        let Some(picture) = render(1024 * 1024 * 3, 1024 * 512) else {
+        let Some(picture) = render(&labels(1024 * 1024 * 3, 1024 * 512)) else {
             // A computer without a font of its own has no picture to look at.
             return;
         };
@@ -414,7 +430,7 @@ mod tests {
     /// The picture is written out, so it can be looked at.
     #[test]
     fn the_picture_is_written_out() {
-        let Some(picture) = render(1024 * 1024 * 3, 1024 * 512) else {
+        let Some(picture) = render(&labels(1024 * 1024 * 3, 1024 * 512)) else {
             return;
         };
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
