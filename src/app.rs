@@ -277,15 +277,17 @@ pub struct PolicyPresetsState {
     pub pending: Option<PendingImport>,
 }
 
-/// An import that is waiting for the user to confirm the geo differences.
+/// An import that is waiting for the user to confirm the settings that differ.
 #[derive(Clone, Debug)]
 pub struct PendingImport {
     /// The name the configuration is kept under.
     pub name: String,
     /// The configuration that was read.
     pub config: policy_presets::PolicyConfig,
-    /// The settings that differ, so the user can pick a side for each of them.
+    /// The geo settings that differ, so the user can pick a side for each one.
     pub differences: Vec<policy_presets::GeoDifference>,
+    /// The DNS options that differ, so the user can pick a side for each one.
+    pub dns_differences: Vec<policy_presets::DnsDifference>,
     /// The difference of the two settings, for the diff component.
     pub diff: Entity<gpui_kit::component::diff::DiffState>,
     /// Which side the user keeps, by the path of the setting.
@@ -3711,10 +3713,24 @@ impl App {
         policy_presets::GeoSettings {
             geodata_mode: settings.bool_at("geodata-mode"),
             geodata_loader: settings.text_at("geodata-loader"),
+            geosite_matcher: settings.text_at("geosite-matcher"),
             geo_auto_update: settings.bool_at("geo-auto-update"),
             geo_update_interval: settings.number_at("geo-update-interval") as u64,
             geox_url,
         }
+    }
+
+    /// The configuration of what is saved now.
+    /// The DNS settings the routing depends on: the section of the mihomo
+    /// configuration, without the nameservers the nodes are resolved with.
+    pub fn current_dns_settings(cx: &gpui_kit::App) -> policy_presets::DnsSettings {
+        Self::dns_settings(cx.global::<MihomoSettings>())
+    }
+
+    /// The DNS settings the routing depends on: the section of the mihomo
+    /// configuration, without the nameservers the nodes are resolved with.
+    fn dns_settings(settings: &MihomoSettings) -> policy_presets::DnsSettings {
+        policy_presets::DnsSettings::capture(&settings.mapping_at("dns"))
     }
 
     /// The configuration of what is saved now.
@@ -3731,6 +3747,7 @@ impl App {
         policy_presets::PolicyConfig::capture(
             name,
             Self::geo_settings(settings),
+            Self::dns_settings(settings),
             &self.node_groups.groups,
             &self.policy_groups.groups,
             &self.routing_rules.rules,
@@ -3870,18 +3887,21 @@ impl App {
             }
         };
         // The rules may name geo sets, and those are read from the geo files
-        // the current configuration points at. A file that points elsewhere
-        // asks first.
+        // the current configuration points at ✓. The DNS section answers those
+        // names ✓, and it is the other half of the routing ✓. A file that says
+        // something else asks first ✓.
         let current = Self::geo_settings(cx.global::<MihomoSettings>());
         let differences = config.geo.differences(&current);
-        if differences.is_empty() {
+        let current_dns = Self::dns_settings(cx.global::<MihomoSettings>());
+        let dns_differences = config.dns.differences(&current_dns);
+        if differences.is_empty() && dns_differences.is_empty() {
             self.keep_policy_config(name, &config, cx);
         } else {
             // The difference is shown with the diff component, so the user can
             // see what the file would change.
             let patch = policy_presets::diff::unified_diff(
-                &current.to_yaml(),
-                &config.geo.to_yaml(),
+                &policy_presets::settings_yaml(&current, &current_dns),
+                &policy_presets::settings_yaml(&config.geo, &config.dns),
                 "当前配置",
                 "配置文件",
             );
@@ -3894,10 +3914,17 @@ impl App {
                     policy_presets::MergeChoice::Current,
                 );
             }
+            for difference in &dns_differences {
+                choices.insert(
+                    difference.path.clone(),
+                    policy_presets::MergeChoice::Current,
+                );
+            }
             self.policy_presets.pending = Some(PendingImport {
                 name,
                 config,
                 differences,
+                dns_differences,
                 diff,
                 choices,
             });
@@ -3905,7 +3932,7 @@ impl App {
         cx.notify();
     }
 
-    /// Picks the side of a geo setting the user keeps.
+    /// Picks the side of a setting the user keeps.
     pub fn set_geo_choice(
         &mut self,
         path: String,
@@ -3950,7 +3977,20 @@ impl App {
                 }
             }
         }
-        // The runtime configuration carries the geo settings.
+        // The DNS section is written as it is ✓: a mapping and a list of them
+        // are what the file has ✓, and one option of it is not ✓.
+        for difference in &pending.dns_differences {
+            let choice = pending
+                .choices
+                .get(&difference.path)
+                .copied()
+                .unwrap_or_default();
+            if choice != policy_presets::MergeChoice::Incoming {
+                continue;
+            }
+            MihomoSettings::replace_at(cx, &difference.path, difference.value.clone());
+        }
+        // The runtime configuration carries the geo settings and the DNS.
         self.regenerate_runtime(cx);
         self.keep_policy_config(pending.name, &pending.config, cx);
         cx.notify();

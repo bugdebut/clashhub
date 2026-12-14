@@ -32,6 +32,8 @@ pub struct Preset {
     pub counts: (usize, usize, usize),
     /// The geo settings it was written with.
     pub geo: super::GeoSettings,
+    /// The DNS settings it was written with.
+    pub dns: super::DnsSettings,
     /// Whether the configuration comes with the program ✓.
     ///
     /// It has no file ✓, so it cannot be deleted ✓ nor exported as it is ✓.
@@ -48,6 +50,7 @@ impl Preset {
         Ok(Self {
             counts: config.counts(),
             geo: config.geo,
+            dns: config.dns,
             name: BUILTIN_NAME.to_string(),
             path: PathBuf::new(),
             built_in: true,
@@ -80,6 +83,7 @@ pub fn list(directory: &Path) -> Vec<Preset> {
             Some(Preset {
                 counts: config.counts(),
                 geo: config.geo,
+                dns: config.dns,
                 name,
                 path,
                 built_in: false,

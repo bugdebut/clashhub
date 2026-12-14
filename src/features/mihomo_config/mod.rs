@@ -283,6 +283,28 @@ impl MihomoSettings {
             .unwrap_or_else(|| panic!("{path} is not a numeric setting"))
     }
 
+    /// The options of a section of the configuration, by its path.
+    ///
+    /// A section the configuration does not have is an empty mapping ✓, so a
+    /// path that is not there is not an error ✓.
+    pub fn mapping_at(&self, path: &str) -> Mapping {
+        value_at(&self.values, path)
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Replaces a whole part of the configuration, e.g. a section and the
+    /// options under it.
+    ///
+    /// A mapping and a list of them are written as they are ✓, which the text
+    /// of a single option cannot say ✓. The value goes into the file of the
+    /// settings ✓ and the runtime configuration is written again ✓, like any
+    /// other change ✓.
+    pub fn replace_at(cx: &mut App, path: &str, value: Value) {
+        Self::set_value(cx, path, value, false);
+    }
+
     /// The text of a setting, by its path.
     ///
     /// The path may point into a setting, e.g. `geox-url.geosite`.
@@ -1411,6 +1433,23 @@ mod tests {
             mapping.get("external-controller-unix"),
             Some(&Value::from(""))
         );
+    }
+
+    /// A section of the configuration is written as it is ✓, so the DNS of a
+    /// configuration that is imported can replace the one of the machine ✓.
+    #[test]
+    fn a_section_is_written_as_it_is() {
+        let mut settings = MihomoSettings::from_yaml(DEFAULT_CONFIG_YAML).unwrap();
+        let section: Value =
+            serde_yaml::from_str("nameserver-policy:\n  \"geosite:private\": system\n").unwrap();
+        settings.set("dns.nameserver-policy", section);
+        assert!(settings
+            .mapping_at("dns")
+            .get("nameserver-policy")
+            .is_some());
+        assert!(value_at(&settings.runtime_value(), "dns.nameserver-policy").is_some());
+        // A section that is not there is an empty mapping ✓, not a panic ✓.
+        assert!(settings.mapping_at("nothing-here").is_empty());
     }
 
     /// An option that is not shown is still written ✓: hiding is for the page only ✓.

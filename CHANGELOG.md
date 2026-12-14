@@ -6,6 +6,30 @@ trailer.
 
 ## Unreleased
 
+- **导入导出策略带上 DNS 分流** ✓：策略文件原来只带出口分组 ✓、策略组 ✓、路由规则 ✓ 和 geo 读取方式 ✓ ——
+  可分流落地的另一半在 Mihomo 配置的 `dns` 段里 ✓：`nameserver-policy` 按 `geosite:` 集合决定问哪台 DNS ✓、
+  `fallback-filter` 用 `geosite:` / `geoip:` 判定 ✓、`fake-ip-filter` 也用 `geosite:` ✓。别人导入这份策略后
+  规则跟着走了 ✓、DNS 没跟着走 ✓，同一份策略在两台机器上结果不同 ✓。现在文件里多一段 `dns:` ✓，
+  内容是整个 `dns` 段 ✓ **去掉** `proxy-server-nameserver` 与 `proxy-server-nameserver-policy` ✓ ——
+  这两条是程序从节点生成的 ✓（后者拿节点的 `server` 域名当 key ✓，见 `runtime_config::generate_policy` ✓），
+  写进文件就是把节点的服务器地址送出去 ✓；两个方向都挡 ✓：导出时剔除 ✓，导入时手写的文件里带这两条也剔除 ✓。
+  `GeoSettings` 顺手补上 `geosite-matcher` ✓（`GEOSITE` 规则拿它匹配 ✓，同属「用 geo 的设置」✓）。
+  导入确认对话框在 geo 之后多一个「DNS 分流」分组 ✓，按 `dns` 的顶层 key 逐条选「当前 / 配置里的」✓，
+  默认「当前」✓；只有选「配置里的」才写回 Mihomo 配置并重生成 `runtime.yaml` ✓（整棵子树写回 ✓，
+  映射和列表都能写 ✓）。**应用已保存的预设仍然不动 DNS 与 geo** ✓ —— 和改动前的 geo 行为一致 ✓。
+  **代价**：整段搬会把 `dns.listen` ✓、`fake-ip-range` ✓、缓存条数这类本机项也带出来 ✓，
+  逐条选「当前」即可跳过 ✓；`respect-rules` 依赖不导出的 `proxy-server-nameserver` ✓，
+  导入方沿用自己的那条 ✓，两边不一致时行为可能不同 ✓（对话框里有说明 ✓）；用户把手写节点域名塞进
+  `nameserver-policy` 的话仍会带出去 ✓ —— 程序生成的条目只进 `runtime.yaml` ✓，不被读回设置 ✓，
+  这条边界记在设计文档里 ✓。文件里没有的 DNS 项不产生那一行选择 ✓（不然「配置里的」等于把本机这项清掉 ✓）。
+  内置的「默认策略」导出**不带** `dns:` ✓ —— 它是程序自己的默认 ✓，对方本来就按默认走 ✓；
+  要分享现在这套分流就「保存当前配置」再导出 ✓（保存会连 DNS 一起捕获 ✓）。
+  旧版本没有 `dns` 这个字段 ✓，`PolicyConfig` 也没有 `deny_unknown_fields` ✓，读到这一段会忽略 ✓、
+  回写时丢掉 ✓，属可接受降级 ✓。
+  规划 `docs/plans/policy-dns-export.md` ✓、设计 `docs/designs/policy-dns-export.md` ✓。
+  四道门禁（`fmt` ✓ / `check` ✓ / `test` ✓ / `clippy` ✓）退出码都是 0 ✓：**817 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**
+  （改动前是 811 ✓；本轮新增 7 条 ✓，删掉 1 条被 `settings_yaml` 取代的 ✓）。
+  界面路径（导入 → 确认 → 写回 `runtime.yaml`）**没有在真机上手动点过** ✓ —— 不去动正在跑的内核与配置 ✓。
 - **加了一个介绍站，每次发版自动发布** ✓：`website/` 用官方的 nuxt-ui-docs 模板 ✓（MIT ✓），中文 ✓，
   一个页面一个 Markdown ✓；`.github/workflows/docs.yml` 在 `v*` tag ✓ 与手动触发 ✓ 时构建成静态文件 ✓
   并发到 GitHub Pages ✓ —— 只保留最新一份 ✓，地址固定 ✓。程序那边一行代码都没动 ✓。

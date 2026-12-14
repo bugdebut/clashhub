@@ -35,6 +35,8 @@ struct Preview {
     counts: (usize, usize, usize),
     /// How its geo settings differ from the current ones.
     differences: Vec<policy_presets::GeoDifference>,
+    /// How its DNS options differ from the current ones.
+    dns_differences: Vec<policy_presets::DnsDifference>,
 }
 
 /// The state of the import dialog.
@@ -344,6 +346,7 @@ pub fn open_management_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
         let notice = app_notice(window, cx);
         let error = app_error(window, cx);
         let geo = current_geo(cx);
+        let dns = current_dns(cx);
 
         dialog
             .title("分流策略管理")
@@ -411,7 +414,7 @@ pub fn open_management_dialog(window: &mut Window, cx: &mut gpui_kit::App) {
                                     }),
                             ),
                     )
-                    .child(preset_list(&presets, &geo, cx))
+                    .child(preset_list(&presets, &geo, &dns, cx))
                     .children(notice.map(|notice| {
                         Alert::info(SharedString::from("policy-management-notice"), notice)
                             .banner()
@@ -508,6 +511,7 @@ fn source_picker(
 fn preset_list(
     presets: &[policy_presets::store::Preset],
     geo: &policy_presets::GeoSettings,
+    dns: &policy_presets::DnsSettings,
     cx: &gpui_kit::App,
 ) -> AnyElement {
     if presets.is_empty() {
@@ -520,7 +524,10 @@ fn preset_list(
     let mut rows = div().flex().flex_col().gap_2();
     for preset in presets {
         let (rules, policies, exits) = preset.counts;
-        let differs = !preset.geo.differences(geo).is_empty();
+        // The file may want another geo set or another DNS ✓; both make the
+        // same policy route differently here ✓.
+        let differs =
+            !preset.geo.differences(geo).is_empty() || !preset.dns.differences(dns).is_empty();
         let name = preset.name.clone();
         rows = rows.child(
             div()
@@ -577,7 +584,7 @@ fn preset_list(
                         .items_center()
                         .gap_2()
                         .when(differs, |this| {
-                            this.child(soft_tag(cx.theme().warning).child("geo 设置与现在不同"))
+                            this.child(soft_tag(cx.theme().warning).child("设置与现在不同"))
                         })
                         .child(
                             Button::new(SharedString::from(format!("policy-preset-apply-{name}")))
@@ -624,19 +631,35 @@ fn preset_list(
         .into_any_element()
 }
 
-/// The question the import asks when the geo settings differ.
+/// The question the import asks when the settings differ.
 ///
-/// The difference is shown with the diff component, and every setting that
-/// differs gets a side to keep: the one of the machine or the one of the file.
+/// The difference is shown with the diff component ✓, and every setting that
+/// differs gets a side to keep ✓: the one of the machine or the one of the
+/// file ✓ — the geo settings first ✓, the DNS options after them ✓.
 fn confirmation_view(pending: &crate::app::PendingImport, cx: &gpui_kit::App) -> AnyElement {
     let mut rows = div().flex().flex_col().gap_2();
     for difference in &pending.differences {
-        let choice = pending
-            .choices
-            .get(&difference.path)
-            .copied()
-            .unwrap_or_default();
-        rows = rows.child(merge_row(difference, choice, cx));
+        let choice = choice_of(pending, &difference.path);
+        rows = rows.child(merge_row(
+            &difference.path,
+            &difference.label,
+            &difference.current,
+            &difference.incoming,
+            choice,
+            cx,
+        ));
+    }
+    let mut dns_rows = div().flex().flex_col().gap_2();
+    for difference in &pending.dns_differences {
+        let choice = choice_of(pending, &difference.path);
+        dns_rows = dns_rows.child(merge_row(
+            &difference.path,
+            &difference.label,
+            &difference.current,
+            &difference.incoming,
+            choice,
+            cx,
+        ));
     }
     div()
         .flex()
@@ -644,7 +667,7 @@ fn confirmation_view(pending: &crate::app::PendingImport, cx: &gpui_kit::App) ->
         .gap_3()
         .child(
             div().text_sm().child(
-                "这份配置的 geo 设置和现在不一样，导入后规则里的 geo 集合可能不是同一个结果。",
+                "这份配置的 geo 设置或 DNS 分流和现在不一样，导入后规则匹配到的集合、域名问到的 DNS 可能不是同一个结果。",
             ),
         )
         .child(
@@ -662,21 +685,51 @@ fn confirmation_view(pending: &crate::app::PendingImport, cx: &gpui_kit::App) ->
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_xs().font_semibold().child("每一项保留哪一边"))
-                .child(rows),
+                // The rows of a whole DNS section can be many ✓, so they
+                // scroll instead of pushing the buttons out of the dialog ✓.
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .max_h(px(260.))
+                        .overflow_y_scrollbar()
+                        .child(div().text_xs().font_semibold().child("geo 设置：每一项保留哪一边"))
+                        .child(rows)
+                        .when(!pending.dns_differences.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .child("DNS 分流：每一项保留哪一边"),
+                            )
+                            .child(dns_rows)
+                        }),
+                ),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("继续导入只是把配置存进策略管理；上面选了「配置里的」的那些设置会写进 Mihomo 配置。"),
+                .child(
+                    "继续导入只是把配置存进策略管理；上面选了「配置里的」的那些设置会写进 Mihomo 配置。\
+                     解析节点地址用的那两条 nameserver 由节点生成，不随文件走，本机沿用自己的。",
+                ),
         )
         .into_any_element()
 }
 
+/// The side the user keeps for a setting.
+fn choice_of(pending: &crate::app::PendingImport, path: &str) -> policy_presets::MergeChoice {
+    pending.choices.get(path).copied().unwrap_or_default()
+}
+
 /// One setting that differs, with the two sides to pick from.
 fn merge_row(
-    difference: &policy_presets::GeoDifference,
+    path: &str,
+    label: &str,
+    current: &str,
+    incoming: &str,
     choice: policy_presets::MergeChoice,
     cx: &gpui_kit::App,
 ) -> AnyElement {
@@ -685,7 +738,7 @@ fn merge_row(
         policy_presets::MergeChoice::Current,
         policy_presets::MergeChoice::Incoming,
     ] {
-        let path = difference.path.clone();
+        let path = path.to_string();
         let picked = option == choice;
         sides = sides.child(
             Button::new(SharedString::from(format!(
@@ -724,23 +777,18 @@ fn merge_row(
                 .flex_col()
                 .gap_1()
                 .min_w_0()
+                .child(div().text_sm().font_semibold().child(label.to_string()))
                 .child(
                     div()
-                        .text_sm()
-                        .font_semibold()
-                        .child(difference.label.clone()),
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("当前：{current}")),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("当前：{}", difference.current)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("配置里的：{}", difference.incoming)),
+                        .child(format!("配置里的：{incoming}")),
                 ),
         )
         .child(sides)
@@ -768,14 +816,17 @@ fn preview_view(preview: &Preview, cx: &gpui_kit::App) -> AnyElement {
         .child(div().text_sm().child(format!(
             "{rules} 条规则 · {policies} 个策略组 · {exits} 个出口分组"
         )))
-        .when(!preview.differences.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().warning)
-                    .child("这份配置的 geo 设置和现在不一样，导入时会再问一次。"),
-            )
-        })
+        .when(
+            !preview.differences.is_empty() || !preview.dns_differences.is_empty(),
+            |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child("这份配置的 geo 设置或 DNS 分流和现在不一样，导入时会再问一次。"),
+                )
+            },
+        )
         .into_any_element()
 }
 
@@ -803,10 +854,12 @@ fn read_file(state: &Entity<ImportState>, cx: &mut gpui_kit::App) {
         }
     };
     let differences = config.geo.differences(&current_geo(cx));
+    let dns_differences = config.dns.differences(&current_dns(cx));
     state.update(cx, |state, _| {
         state.preview = Some(Preview {
             counts: config.counts(),
             differences,
+            dns_differences,
         });
         state.error = None;
     });
@@ -826,6 +879,11 @@ fn default_path(name: &str) -> String {
 /// The geo settings the rules depend on.
 fn current_geo(cx: &gpui_kit::App) -> policy_presets::GeoSettings {
     App::current_geo_settings(cx)
+}
+
+/// The DNS settings the routing depends on.
+fn current_dns(cx: &gpui_kit::App) -> policy_presets::DnsSettings {
+    App::current_dns_settings(cx)
 }
 
 /// The saved configurations.

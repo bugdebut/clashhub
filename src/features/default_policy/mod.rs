@@ -223,6 +223,9 @@ pub fn preset(
         version: crate::features::policy_presets::FILE_VERSION,
         name: crate::features::policy_presets::store::BUILTIN_NAME.to_string(),
         geo,
+        // The default policy carries no DNS of its own ✓: the machine that
+        // takes it has the DNS of the program already ✓.
+        dns: crate::features::policy_presets::DnsSettings::default(),
         exit_groups,
         policy_groups,
         // The rule sets the rules point at ✓, in the section of their own ✓.
