@@ -6,7 +6,7 @@ This file is the source of truth for natural-language UI targeting. Update it wh
 
 | ID | Chinese name | Aliases | Source | Responsibility |
 |---|---|---|---|---|
-| `shell.root` | 主窗口 / 应用外壳 | 根布局, 整体界面 | `src/ui/shell.rs` | Compose shell regions and layout |
+| `shell.root` | 主窗口 / 应用外壳 | 根布局, 整体界面 | `src/ui/shell.rs`, `src/tray.rs`（开窗） | Compose shell regions and layout; the system title of the window is the name of the program ✓ (`ClashHub` ✓) — it is what the task bar ✓, the window switcher ✓ and the screen readers ✓ call the window ✓, while the name above the sidebar is drawn by the program itself ✓ |
 | `shell.main_menu` | 主菜单 | 顶部菜单, 全局导航 | `src/ui/main_menu.rs` | Top bar title and the light/dark button, which switches between the two themes of the current color scheme (disabled when the scheme has only one of the two modes); page navigation lives in the sidebar |
 | `shell.sidebar` | 左侧导航 | 侧边栏, 项目导航 | `src/ui/sidebar.rs` | GPUI Kit Sidebar with top-level pages and collapsible Debug/Settings groups; every entry carries a Lucide icon, and the icons that the default bundle of GPUI Kit does not carry are embedded by the application |
 | `shell.workspace` | 工作区 | 内容区, 主内容区 | `src/ui/workspace.rs` | Full-size page host; pages own their padding |

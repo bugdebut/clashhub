@@ -235,13 +235,30 @@ fn initial_window_size(display: Size<Pixels>, saved: Option<(f32, f32)>) -> Size
     )
 }
 
-/// The options of the main window, with the icon of the application.
+/// The name the system calls the main window by.
+///
+/// The window draws its own frame ✓, so this name is not a decoration ✓: it
+/// is what the task bar ✓, the window switcher ✓ and the screen readers ✓
+/// call the window ✓, and without it they show an empty name ✓.
+const WINDOW_TITLE: &str = "ClashHub";
+
+/// The options of the main window, with the icon and the name of the
+/// application.
 fn window_options(cx: &App) -> WindowOptions {
     let bounds = cx.primary_display().map(|display| {
         let size = initial_window_size(display.bounds().size, ApplicationSettings::window_size(cx));
         WindowBounds::centered(None, size, cx)
     });
     WindowOptions {
+        // The frame of the window is the one of the system ✓ (it draws the
+        // buttons of the window ✓), and it needs a title ✓: a window without
+        // one has no name in the task bar ✓. The name above the sidebar is
+        // drawn by the program itself ✓ and is not this.
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::from(WINDOW_TITLE)),
+            appears_transparent: false,
+            traffic_light_position: None,
+        }),
         icon: app_icon(),
         window_bounds: bounds,
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
