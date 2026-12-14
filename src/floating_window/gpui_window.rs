@@ -16,10 +16,10 @@ use super::{
     WIDTH, WINDOW_TITLE,
 };
 use crate::features::application_config::ApplicationSettings;
-use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::StatsReader;
-use crate::pages::components::cleanip_report;
+use crate::features::ipok::IpReportState;
 use crate::pages::components::core_charts;
+use crate::pages::components::ip_report;
 
 #[cfg(not(target_os = "windows"))]
 use super::other::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
@@ -224,7 +224,7 @@ struct FloatingView;
 
 impl Render for FloatingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let report = cx.default_global::<CleanIpState>().clone();
+        let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
         let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
 
@@ -295,7 +295,7 @@ impl Render for FloatingView {
 /// The circle of the report is too big for a window this small, so the
 /// score is written in a small square of its own ✓. The colour says how
 /// good the score is ✓.
-fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
+fn score_view(report: &IpReportState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
     let Some(report) = report.report.as_ref() else {
         return div()
             .flex()
@@ -318,7 +318,7 @@ fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView
             .into_any_element();
     };
     let color = match report.score {
-        Some(score) => cleanip_report::score_color(score, cx),
+        Some(score) => ip_report::risk_color(score, None, cx),
         // The site has no score for this address.
         None => cx.theme().muted_foreground,
     };

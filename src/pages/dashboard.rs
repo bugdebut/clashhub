@@ -14,11 +14,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::App;
-use crate::features::cleanip::{self, Report};
 use crate::features::core_stats::StatsReader;
-use crate::pages::components::cleanip_report;
-use crate::pages::components::cleanip_report::score_color;
+use crate::features::ipok::{self, Report};
 use crate::pages::components::core_charts;
+use crate::pages::components::ip_report;
 use crate::pages::settings::app_entity;
 
 /// The id of the card with the report of the address.
@@ -223,7 +222,7 @@ fn text_card(
 /// every section of it. The values are coloured by how good they are.
 fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
     // The report belongs to the program, so it is read from the global.
-    let state = cx.default_global::<cleanip::CleanIpState>().clone();
+    let state = cx.default_global::<ipok::IpReportState>().clone();
     let title = div()
         .flex()
         .items_center()
@@ -237,24 +236,42 @@ fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(
-                    Button::new("cleanip-refresh")
+                    Button::new("ipok-refresh")
                         .ghost()
                         .small()
                         .icon(IconName::RefreshCw)
-                        .tooltip("刷新报告")
+                        .tooltip(refresh_tip(&state.quota_remaining))
                         // While the report is read, the button shows a spinner.
                         .loading(state.loading)
                         .on_click(|_, window, cx| {
                             if let Some(entity) = app_entity(window, cx) {
-                                entity.update(cx, |app, cx| app.refresh_cleanip(cx));
+                                entity.update(cx, |app, cx| app.refresh_ip_report(cx));
                             }
                         }),
                 )
-                .child(cleanip_report::site_brand(cx)),
+                .child(ip_report::site_brand(cx)),
         );
 
     let content = match state.report.clone() {
-        Some(report) => report_view(&report, state.flag.clone(), cx).into_any_element(),
+        Some(report) => {
+            // A report that could not be read again is still shown: it is the
+            // last thing the site said, and the reason it was not read again is
+            // written above it.
+            let notice = state.error.clone().map(|error| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(format!("{error}；下面是上一次的结果"))
+                    .into_any_element()
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(notice)
+                .child(report_view(&report, cx))
+                .into_any_element()
+        }
         None => div()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
@@ -276,22 +293,21 @@ fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
 /// the score sit to the right of it, the score in a circle. Under it is where
 /// the address is, with the flag of the country. What the report says about
 /// the address is under that, every section of it.
-fn report_view(
-    report: &Report,
-    flag: Option<std::path::PathBuf>,
-    cx: &mut Context<App>,
-) -> impl IntoElement {
-    let place = [report.location.clone(), report.network.clone()]
+fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
+    // The place, the network and what the address is: one line, because the
+    // card has one line for it.
+    let mut parts = vec![report.place.clone(), report.network.clone()];
+    parts.extend(report.kind.clone());
+    parts.extend(report.usage.clone());
+    let place = parts
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
 
-    // The flag is drawn at the size it is shown in ✓, not at the size the
-    // file says it is ✓ (that one is 640 by 480 pixels ✓).
-    let flag_picture = flag
-        .as_deref()
-        .and_then(|path| crate::features::cleanip::drawn_picture(path, 16., cx));
+    // The flag follows the country code IPOK gives ✓, drawn from the icon set
+    // the rest of the program draws flags with ✓.
+    let flag_picture = ip_report::flag(report, cx);
     div()
         .flex()
         .flex_col()
@@ -310,7 +326,7 @@ fn report_view(
                         .truncate()
                         .child(report.ip.clone()),
                 )
-                .child(cleanip_report::score_with_grade(report, cx)),
+                .child(ip_report::risk_with_band(report, cx)),
         )
         .child(
             div()
@@ -341,6 +357,51 @@ fn report_view(
         .when(!report.scenes.is_empty(), |this| {
             this.child(items_view("场景适配", &report.scenes, cx))
         })
+        .when(!report.services.is_empty(), |this| {
+            this.child(items_view("服务可用性", &report.services, cx))
+        })
+        .when(!report.notes.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(report.notes.join(" · ")),
+            )
+        })
+        // The interface requires the source to be named and linked wherever its
+        // data is shown ✓; the time says how old the judgement is ✓.
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(assessed_text(report)),
+                )
+                .child(ip_report::site_brand(cx)),
+        )
+}
+
+/// When IPOK judged the address.
+fn assessed_text(report: &Report) -> String {
+    match report.assessed_at.as_deref() {
+        // The time is written the way the rest of the program writes one:
+        // "2026-12-14 12:23".
+        Some(at) => format!("评估于 {}", at.get(..16).unwrap_or(at).replace('T', " ")),
+        None => String::new(),
+    }
+}
+
+/// What the button that reads the report again says it will cost.
+fn refresh_tip(quota_remaining: &Option<u32>) -> String {
+    match quota_remaining {
+        Some(remaining) => format!("刷新报告（今天还能查 {remaining} 次）"),
+        None => "刷新报告".to_string(),
+    }
 }
 
 /// One section of the report: the name of it and what it found.
@@ -401,7 +462,8 @@ const ITEM_WIDTH: f32 = 72.0;
 fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
     let text = value.trim();
     if let Ok(number) = text.parse::<u32>() {
-        return Some(score_color(number, cx));
+        // The number is a risk: the higher it is, the worse the address.
+        return Some(ip_report::risk_color(number, None, cx));
     }
     // A count of something ("2 项").
     if let Some(count) = text

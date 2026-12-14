@@ -14,11 +14,11 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::{StatsReader, StatsState};
+use crate::features::ipok::IpReportState;
 use crate::features::panel::{self, PanelItem};
-use crate::pages::components::cleanip_report;
 use crate::pages::components::core_charts;
+use crate::pages::components::ip_report;
 
 /// The width of the panel.
 const WIDTH: f32 = 320.0;
@@ -239,8 +239,7 @@ impl Render for PanelView {
         self.was_active = window.is_window_active();
 
         let items = panel::enabled_items(cx);
-        let report = cx.default_global::<CleanIpState>().clone();
-        let flag = report.flag.clone();
+        let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
 
         div()
@@ -254,7 +253,7 @@ impl Render for PanelView {
             .children(
                 items
                     .into_iter()
-                    .map(|item| item_view(item, &report, &stats, flag.as_deref(), cx)),
+                    .map(|item| item_view(item, &report, &stats, cx)),
             )
             .into_any_element()
     }
@@ -263,13 +262,12 @@ impl Render for PanelView {
 /// One item of the panel: what it says.
 fn item_view(
     item: PanelItem,
-    report: &CleanIpState,
+    report: &IpReportState,
     stats: &StatsState,
-    flag: Option<&std::path::Path>,
     cx: &mut Context<PanelView>,
 ) -> AnyElement {
     match item {
-        PanelItem::Report => report_view(report, flag, cx),
+        PanelItem::Report => report_view(report, cx),
         PanelItem::Traffic => traffic_view(stats, cx),
         PanelItem::Memory => div()
             .text_sm()
@@ -306,11 +304,7 @@ fn traffic_view(stats: &StatsState, cx: &mut Context<PanelView>) -> AnyElement {
 /// score sit to the right of it, the score in a circle, so that it can be read
 /// at a glance; the place is small, under the address, with the flag of the
 /// country and the brand of the site.
-fn report_view(
-    state: &CleanIpState,
-    flag: Option<&std::path::Path>,
-    cx: &mut Context<PanelView>,
-) -> AnyElement {
+fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement {
     let Some(report) = state.report.as_ref() else {
         return div()
             .text_sm()
@@ -322,15 +316,10 @@ fn report_view(
             .into_any_element();
     };
 
-    let place = [report.location.clone(), report.network.clone()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let place = report.place.clone();
 
-    // The flag is drawn at the size it is shown in ✓, not at the size the
-    // file says it is ✓ (that one is 640 by 480 pixels ✓).
-    let flag_picture = flag.and_then(|path| crate::features::cleanip::drawn_picture(path, 14., cx));
+    // The flag follows the country code IPOK gives ✓.
+    let flag_picture = ip_report::flag(report, cx);
 
     div()
         .id(SharedString::from("panel-report"))
@@ -359,7 +348,7 @@ fn report_view(
                         .truncate()
                         .child(report.ip.clone()),
                 )
-                .child(cleanip_report::score_with_grade(report, cx)),
+                .child(ip_report::risk_with_band(report, cx)),
         )
         .child(
             div()
@@ -388,7 +377,7 @@ fn report_view(
                                 .child(place),
                         ),
                 )
-                .child(cleanip_report::site_brand(cx)),
+                .child(ip_report::site_brand_short(cx)),
         )
         .into_any_element()
 }

@@ -103,8 +103,8 @@ fn main() {
         // program and not to a window: the panel of the menu bar icon and the
         // floating window show it while the main window is closed. It is read
         // again when the node the machine goes out by changes.
-        features::cleanip::start_watch(cx);
-        features::cleanip::refresh(cx);
+        features::ipok::start_watch(cx);
+        features::ipok::ensure_report(cx);
         // What blocks the thread that draws the window goes into the log.
         watch_the_main_thread(cx);
         // What the move of the data directory did ✓ goes into the log ✓,

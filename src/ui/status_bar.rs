@@ -4,10 +4,10 @@ use gpui_kit::*;
 
 use crate::app::App;
 use crate::features::application_config::ApplicationSettings;
-use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::StatsReader;
+use crate::features::ipok::IpReportState;
 use crate::features::mihomo_config::MihomoSettings;
-use crate::pages::components::{cleanip_report, core_charts};
+use crate::pages::components::{core_charts, ip_report};
 use crate::pages::Page;
 
 /// Region ID: shell.status_bar
@@ -40,19 +40,22 @@ pub fn render(_current_page: Page, cx: &mut Context<App>) -> Div {
     // for itself ✓, and the theme borrows it afterwards ✓.
     let tun_on = MihomoSettings::bool_value(cx, "tun.enable");
     let proxy_on = ApplicationSettings::system_proxy(cx);
-    let cleanip = cx.default_global::<CleanIpState>().clone();
+    let ip_report_state = cx.default_global::<IpReportState>().clone();
     let stats = cx.default_global::<StatsReader>().state.clone();
     let theme = cx.theme();
     // The score of the address, in the colour of the score ✓. Without a
     // score the text keeps the quiet colour of the bar ✓.
-    let score = cleanip.report.as_ref().and_then(|report| report.score);
+    let score = ip_report_state
+        .report
+        .as_ref()
+        .and_then(|report| report.score);
     let score_text = match score {
-        Some(score) => format!("IP 评分 {score}"),
-        None if cleanip.loading => "IP 评分 检测中…".to_string(),
-        None => "IP 评分 未检测".to_string(),
+        Some(score) => format!("IP 风险 {score}"),
+        None if ip_report_state.loading => "IP 风险 检测中…".to_string(),
+        None => "IP 风险 未检测".to_string(),
     };
     let score_color = match score {
-        Some(score) => cleanip_report::score_color(score, cx),
+        Some(score) => ip_report::risk_color(score, None, cx),
         None => theme.muted_foreground,
     };
     // The speed of the traffic, in two halves: the upload and the download,

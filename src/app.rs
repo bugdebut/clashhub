@@ -366,7 +366,6 @@ pub struct App {
     pub policy_presets: PolicyPresetsState,
     /// The state of the connections page.
     pub connections: ConnectionsPageState,
-    /// The CleanIP report of the address the machine goes out by.
     /// The state of the log page.
     pub logs: LogsState,
     /// The state of the check for a new version of the program ✓.
@@ -2556,15 +2555,18 @@ impl App {
         self.regenerate_runtime_with(cx, action);
     }
 
-    /// Reads the CleanIP report of the address the machine goes out by.
+    /// Reads the report of the address the machine goes out by again.
     ///
     /// The report belongs to the program and not to this window: the panel of
     /// the menu bar icon and the floating window show it, and they are there
     /// while the main window is closed. So the read is asked of the program,
     /// and the program reads the report again when the node the machine goes
     /// out by changes.
-    pub fn refresh_cleanip(&mut self, cx: &mut Context<Self>) {
-        crate::features::cleanip::refresh(cx);
+    ///
+    /// This is the button on the card: the user asked, so a read of the day is
+    /// spent even when the report is still fresh ✓.
+    pub fn refresh_ip_report(&mut self, cx: &mut Context<Self>) {
+        crate::features::ipok::refresh(cx);
     }
 
     /// Opens the overview and points at the card of the report.
@@ -2600,8 +2602,10 @@ impl App {
         }
         if page == Page::Dashboard {
             // The overview shows the report of the address the machine goes
-            // out by.
-            self.refresh_cleanip(cx);
+            // out by. The report that is here is shown at once ✓, and the site
+            // is asked only when it has aged ✓: opening the page does not spend
+            // a read of the day ✓.
+            crate::features::ipok::ensure_report(cx);
             // The traffic and the memory of the core are read in the background
             // all the time, so there is nothing to start here: the samples are
             // already there when the page opens.
@@ -4704,8 +4708,10 @@ impl App {
                                         app.refresh_policy_selections(cx);
                                         // The machine goes out by another node
                                         // now ✓, so the report of the address
-                                        // is read again ✓.
-                                        crate::features::cleanip::refresh(cx);
+                                        // is read again ✓ — unless it was read
+                                        // a moment ago ✓, and then the change is
+                                        // written down and read soon ✓.
+                                        crate::features::ipok::auto_refresh(cx);
                                         // A connection that is already on its
                                         // way keeps the member it was made with
                                         // ✓; when the user asks for it ✓, they
@@ -6144,7 +6150,9 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.start_initialization(cx);
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
-    app.refresh_cleanip(cx);
+    // The answer of the last run is picked up first ✓, so starting the program
+    // does not spend a read of the day on an address read an hour ago ✓.
+    crate::features::ipok::ensure_report(cx);
     // Whether the service that runs the core as an administrator is there:
     // read once now ✓, so the page does not say 「没装上」 for the first
     // seconds ✓, and kept up to date afterwards ✓.

@@ -3,7 +3,6 @@
 pub mod app_update;
 pub mod application_config;
 pub mod auto_launch;
-pub mod cleanip;
 pub mod color_schemes;
 pub mod config_support;
 pub mod core_check;
@@ -17,6 +16,7 @@ pub mod exit_check;
 pub mod flags;
 pub mod handshake;
 pub mod icons;
+pub mod ipok;
 pub mod logging;
 pub mod mihomo_config;
 pub mod mihomo_controller;

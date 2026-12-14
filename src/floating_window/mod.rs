@@ -223,7 +223,7 @@ fn labels(cx: &mut App) -> Labels {
     // The score belongs to the program and not to the window: the window only
     // shows what the program read.
     let score = {
-        let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
+        let state = cx.default_global::<crate::features::ipok::IpReportState>();
         state.report.as_ref().and_then(|report| report.score)
     };
     let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
@@ -233,10 +233,10 @@ fn labels(cx: &mut App) -> Labels {
     let upload = Colour::from(crate::pages::components::core_charts::upload_color(cx));
     let download = Colour::from(crate::pages::components::core_charts::download_color(cx));
     let colour = match score {
-        Some(score) => Colour::from(crate::pages::components::cleanip_report::score_color(
-            score, cx,
+        Some(score) => Colour::from(crate::pages::components::ip_report::risk_color(
+            score, None, cx,
         )),
-        // The site has no score for this address.
+        // IPOK has no score for this address.
         None => muted,
     };
     let look = Look {
@@ -350,11 +350,10 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
 /// A report that is already there is left alone: the program reads it again
 /// when it has to.
 pub fn refresh_report(cx: &mut App) {
-    let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
-    if state.report.is_some() || state.loading {
-        return;
-    }
-    crate::features::cleanip::refresh(cx);
+    // The report that is here is shown at once, and the site is asked only when
+    // it is not here or has aged ✓: a window that opens does not cost a read of
+    // the day ✓.
+    crate::features::ipok::ensure_report(cx);
 }
 
 /// Whether the floating window has to be put back on the screen.
