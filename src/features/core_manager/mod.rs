@@ -312,13 +312,40 @@ pub fn runtime_config_path() -> io::Result<PathBuf> {
 /// The record of the process ✓ is read ✓ and the process is asked whether it
 /// is still there ✓, so a core that has ended ✓ does not count ✓.
 pub fn core_is_running() -> bool {
-    let Ok(path) = pid_path() else {
-        return false;
-    };
-    let Some(record) = process::read_record(&path) else {
+    app_data_dir().is_ok_and(|directory| core_is_running_in(&directory))
+}
+
+/// Whether the core whose record is in `directory` is running now.
+fn core_is_running_in(directory: &Path) -> bool {
+    let record = directory.join("core").join("mihomo.pid");
+    let Some(record) = process::read_record(&record) else {
         return false;
     };
     process::observed_executable(record.pid).is_some()
+}
+
+/// Stops the core, wherever it runs.
+///
+/// The service runs the core with more rights than the program has, so a core
+/// the service runs is stopped by the service; the rule is the same one the
+/// core page uses. Returns whether the core is known to be stopped — the core
+/// file can only be replaced once it is.
+///
+/// A core that is not running stops nothing, and a record that belongs to
+/// another process is not trusted.
+pub fn stop_managed_core() -> Result<bool, String> {
+    let directory = app_data_dir().map_err(|error| error.to_string())?;
+    if !core_is_running_in(&directory) {
+        return Ok(false);
+    }
+    if crate::features::core_service::is_running(&directory) {
+        crate::features::core_service::send(&directory, "stop")?;
+        return Ok(true);
+    }
+    let executable = mihomo_path_in(&directory);
+    let record = directory.join("core").join("mihomo.pid");
+    process::stop_recorded(&executable, &record, std::time::Duration::from_secs(5))?;
+    Ok(true)
 }
 
 /// The local socket the core's RESTful interface listens on.

@@ -19,7 +19,7 @@ use crate::{
         self,
         download::{
             download_and_install, download_and_install_release, fetch_all_releases,
-            fetch_latest_release_tag, DownloadError, Release,
+            fetch_latest_release_tag, DownloadError, InstallFailure, InstallOutcome, Release,
         },
         geodata::{self, GeodataProgress},
         process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
@@ -624,7 +624,7 @@ impl App {
         let progress = Arc::new(RwLock::new(DownloadProgress::default()));
         let progress_for_task = Arc::clone(&progress);
 
-        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        let (tx, rx) = channel::<Result<InstallOutcome, InstallFailure>>();
 
         std::thread::spawn(move || {
             let result = download_and_install(progress);
@@ -654,10 +654,10 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             match result {
-                                Ok(version) => {
+                                Ok(outcome) => {
                                     this.update(&mut cx, |app, cx| {
                                         app.initialization = InitializationState::NotNeeded;
-                                        app.settings.current_version = version;
+                                        app.settings.current_version = outcome.version;
                                         app.current_page = Page::Dashboard;
                                         app.check_core_update(cx);
                                         cx.notify();
@@ -821,7 +821,7 @@ impl App {
         };
         cx.notify();
 
-        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        let (tx, rx) = channel::<Result<InstallOutcome, InstallFailure>>();
         std::thread::spawn(move || {
             let _ = tx.send(download_and_install_release(&release, progress));
         });
@@ -849,19 +849,36 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
-                                app.settings.core_update = match result {
-                                    Ok(version) => {
+                                // The installer stops the core to replace its
+                                // file, so the core it stopped is started
+                                // again: the new version takes effect at once,
+                                // and a failed install does not leave the user
+                                // without a core.
+                                let stopped_core = match &result {
+                                    Ok(outcome) => {
                                         app.refresh_installed_version(cx);
-                                        CoreUpdateState::Succeeded(version)
+                                        app.settings.core_update =
+                                            CoreUpdateState::Succeeded(outcome.version.clone());
+                                        outcome.stopped_core
                                     }
-                                    Err(error) => CoreUpdateState::Failed {
-                                        version: version.clone(),
-                                        message: error.to_string(),
-                                    },
+                                    Err(failure) => {
+                                        app.settings.core_update = CoreUpdateState::Failed {
+                                            version: version.clone(),
+                                            message: failure.error.to_string(),
+                                        };
+                                        failure.stopped_core
+                                    }
                                 };
                                 if matches!(app.settings.core_update, CoreUpdateState::Succeeded(_))
                                 {
                                     app.check_core_update(cx);
+                                }
+                                if stopped_core {
+                                    // The core is started the way the page
+                                    // starts it, so a core that needs an
+                                    // administrator is started by the service.
+                                    app.core_run = CoreRunState::Stopped;
+                                    app.start_core(cx);
                                 }
                                 cx.notify();
                             })
