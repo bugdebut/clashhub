@@ -6,6 +6,15 @@ trailer.
 
 ## Unreleased
 
+- **直接用 objc 设 NSStatusItem 图片的基准（CPU / GPU / 内存 / 能耗）**（临时基准已删，不改代码 ✓）：
+  三路对照（现状 `tray-icon` ✓、objc+PNG ✓、objc+原始 RGBA 经 `NSBitmapImageRep` ✓）。CPU：同步调用本身
+  **1.75 / 1.45 / 0.92 ms** ✓，加 AppKit 延后重绘后总计 **8.1 / 7.9 / 6.8 ms** ✓（4 样本均值 ✓，约 6 ms
+  是 AppKit 自己的重排重画 ✓）；GPU：同一条 NSImage→NSStatusBarButton→CA→WindowServer 链 ✓，
+  应用侧 IOAccelerator 映射都约 1 MB ✓，系统级 ioreg 利用率无路径差异 ✓；内存：稳态都约 10 MB ✓，
+  A/B 不涨 ✓，C 在手动 runloop 基准里线性 +34 KB/次 ✓、每次套 `autoreleasepool` 后 100 次只 +0.28 MB ✓；
+  能耗（RUSAGE_INFO_V6 `ri_energy_nj` ✓，V4 的 `ri_billed_energy` 在普通进程恒 0 ✓）：每次约 **1.5–3.2 mJ** ✓，
+  差异被 P/E 核调度噪声盖住 ✓。`tray-icon` 虽公开 `ns_status_item()` ✓，但点击子视图尺寸靠私有
+  `update_dimensions()` 跟着按钮走 ✓，结论**不替换** ✓。详见 `docs/plans/menu-bar-icon-objc-bench.md` ✓。
 - **浮窗的速度与菜单栏用同一个门槛** ✓：低于 1 KB/s 时菜单栏写 `0B` ✓，浮窗原来显示 `340 B/s` ✓ ——
   两边不一致 ✓。现在门槛只在 `features::core_stats` 一处定义（`SHOWN_RATE_FLOOR = 1024` 与
   `shown_rate()` ✓），菜单栏的 `compact()` 与浮窗（macOS 的 `rate_label` ✓、其他系统的 `speed_text` ✓）
