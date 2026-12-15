@@ -142,7 +142,14 @@ trailer.
   规划 `docs/plans/policy-dns-export.md` ✓、设计 `docs/designs/policy-dns-export.md` ✓。
   四道门禁（`fmt` ✓ / `check` ✓ / `test` ✓ / `clippy` ✓）退出码都是 0 ✓：**817 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**
   （改动前是 811 ✓；本轮新增 7 条 ✓，删掉 1 条被 `settings_yaml` 取代的 ✓）。
-  界面路径（导入 → 确认 → 写回 `runtime.yaml`）**没有在真机上手动点过** ✓ —— 不去动正在跑的内核与配置 ✓。
+  界面路径（导入 → 确认 → 写回 `runtime.yaml`）当时没有在真机上手动点过 ✓ —— 不去动正在跑的内核与配置 ✓；
+  2026-12-15 在 Windows 真机（debug 构建 + 隔离数据目录 `.tools/probe-appdata`，真实屏幕 200% 缩放，
+  release 实例与托管内核未动 ✓）补验 ✓：分流策略 → 策略视图 → 策略管理 → 导入 → 读取文件 → 确认界面
+  「DNS 分流：每一项保留哪一边」分组（fake-ip 名单 / take-ip 名单 / 哪些答案改用 fallback /
+  按域名或集合指定 DNS，每行「当前 / 配置里的」默认「当前」✓）→ 点 fake-ip 名单的「配置里的」选中态切换 ✓ →
+  「继续导入」生成预设 `import-dns-20261215-151643`（标签「设置与现在不同」✓、提示「已存入策略管理，还没有生效」✓），
+  预设文件与 `runtime.yaml` 的 `dns.fake-ip-filter` 均为所选的 `[geosite:gfw]` ✓，未改选的 `nameserver-policy`
+  保持本机 3 项 ✓。
 - **加了一个介绍站，每次发版自动发布** ✓：`website/` 用官方的 nuxt-ui-docs 模板 ✓（MIT ✓），中文 ✓，
   一个页面一个 Markdown ✓；`.github/workflows/docs.yml` 在 `v*` tag ✓ 与手动触发 ✓ 时构建成静态文件 ✓
   并发到 GitHub Pages ✓ —— 只保留最新一份 ✓，地址固定 ✓。程序那边一行代码都没动 ✓。

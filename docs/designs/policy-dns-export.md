@@ -147,3 +147,9 @@ pub struct DnsDifference {
   新增 1 条（子树写入与 `mapping_at`）。
 - 未在真机上点过对话框：本轮只跑了单元测试与门禁，界面路径（导入 → 确认 → 写回 `runtime.yaml`）
   **没有手动验证**，理由是不去动用户正在跑的内核与配置。
+- **真机补验（2026-12-15，Windows，隔离数据目录 + debug 构建）**：确认界面的「DNS 分流：每一项保留哪一边」
+  分组随条目区滚动出现 ✓，fake-ip 名单 / take-ip 名单 / 哪些答案改用 fallback / 按域名或集合指定 DNS
+  各带「当前 / 配置里的」按钮且默认「当前」✓；点 fake-ip 名单的「配置里的」选中态切换 ✓；
+  「继续导入」生成预设 `import-dns-20261215-151643`（标签「设置与现在不同」✓），预设文件与
+  `runtime.yaml` 的 `dns.fake-ip-filter` 均为所选的 `[geosite:gfw]` ✓，未改选的 `nameserver-policy`
+  保持本机 3 项 ✓。步骤与证据见 `docs/plans/policy-dns-export.md`「真机补验」一节。
