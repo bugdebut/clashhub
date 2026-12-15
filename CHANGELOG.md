@@ -6,6 +6,13 @@ trailer.
 
 ## Unreleased
 
+- **Windows CI 修复：静默启动的 macOS 私有实现不再进入其他平台** ✓：
+  `silent_launch_at` 与 `ApplicationSettings::silent_launch_before_start` 只在 `src/main.rs` 的
+  macOS 平台分支使用，但原来在共享配置模块里没有平台门 ✓，Windows 的 `windows-latest` 与
+  `windows-11-arm` 两个 CI 作业在 `clippy --all-targets --all-features -- -D warnings` 里把它们
+  报成 `dead_code`（退出码 101）✓。现在这两个函数和对应单测都只在 `#[cfg(target_os = "macos")]`
+  下编译 ✓，macOS 行为不变 ✓，其他平台不再看到它们 ✓。macOS 四道门禁退出码都是 0 ✓：
+  **827 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；Windows 两个 CI 作业的结果待推送后确认 ✓。
 - **静默启动不显示 Dock 图标、关窗后补系统 malloc 区压力释放** ✓：静默启动（`silent-launch: true`、
   没有主窗口）原来仍以 `Foreground` 注册在 Dock 里 ✓，用户要求没有主窗口就不要 Dock 图标 ✓。
   现在 `src/main.rs` 在创建应用平台前从配置读一次 `silent-launch`（`ApplicationSettings::silent_launch_before_start` ✓，

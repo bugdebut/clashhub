@@ -812,6 +812,10 @@ pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
 /// its window must not show a Dock icon even for the first moment of its
 /// launch, and that is decided before the application exists and the settings
 /// are loaded into it. The file is read the same way [`init`] reads it.
+///
+/// The Dock icon belongs to macOS, so only macOS reads this before the
+/// application exists; the other systems do not compile it at all.
+#[cfg(target_os = "macos")]
 fn silent_launch_at(path: &Path) -> bool {
     match ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.to_path_buf()) {
         Ok(settings) => settings.value("silent-launch").as_bool().unwrap_or(false),
@@ -825,6 +829,7 @@ impl ApplicationSettings {
     /// Read before the application is created;
     /// [`ApplicationSettings::silent_launch`] reads the same setting once the
     /// application is running.
+    #[cfg(target_os = "macos")]
     pub fn silent_launch_before_start() -> bool {
         match core_manager::app_data_dir() {
             Ok(directory) => silent_launch_at(&directory.join("application.yaml")),
@@ -1071,6 +1076,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_silent_start_is_read_before_the_application_exists() {
         let path = temporary_settings_path();
