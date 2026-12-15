@@ -113,26 +113,41 @@ fn start_core_with_elevation(
     needs_root: bool,
 ) -> Result<u32, String> {
     if !needs_root {
+        // The core writes its log through the pipes of the process that
+        // started it, and the log belongs to the host: the window process
+        // asks the host to start the core. The core then stays running when
+        // the main window is closed.
+        if crate::role::is_window_process() {
+            return crate::window_ipc::start_managed_core();
+        }
         return start_managed(executable, data_dir, config, pid_path, log_path);
     }
-    if !core_service::is_running(data_dir) {
-        // The service is not there yet ✓: the system asks for the password ✓
-        // and remembers it afterwards ✓ ✓.
-        core_service::install(data_dir)?;
-        // The service takes a moment to come up ✓.
-        for _ in 0..100 {
-            if core_service::is_running(data_dir) {
-                break;
+    let result: Result<u32, String> = (|| {
+        if !core_service::is_running(data_dir) {
+            // The service is not there yet ✓: the system asks for the password ✓
+            // and remembers it afterwards ✓ ✓.
+            core_service::install(data_dir)?;
+            // The service takes a moment to come up ✓.
+            for _ in 0..100 {
+                if core_service::is_running(data_dir) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        core_service::send(data_dir, "start")?;
+        // The service wrote the PID file ✓.
+        match core_manager::process::probe_recorded(executable, pid_path, log_path) {
+            CoreRunState::Running { pid } => Ok(pid),
+            _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
+        }
+    })();
+    // The host owns the system proxy and the PAC file; it is told that a core
+    // runs now so it puts the proxy on the system again.
+    if result.is_ok() && crate::role::is_window_process() {
+        crate::window_ipc::send_to_host(&crate::window_ipc::ChildToHost::CoreRunning);
     }
-    core_service::send(data_dir, "start")?;
-    // The service wrote the PID file ✓.
-    match core_manager::process::probe_recorded(executable, pid_path, log_path) {
-        CoreRunState::Running { pid } => Ok(pid),
-        _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
-    }
+    result
 }
 
 /// The mihomo settings the runtime configuration is built from ✓.
@@ -1935,10 +1950,16 @@ impl App {
                                 };
                                 cx.notify();
                                 if restart {
-                                    // The new program is already started:
-                                    // this one goes away, so the core and
-                                    // the windows are not run twice.
-                                    cx.quit();
+                                    if crate::role::is_window_process() {
+                                        // The new program is started once the
+                                        // host has quit, so the tray and the
+                                        // core are never run twice.
+                                        crate::window_ipc::hand_over_to_new_program();
+                                    } else {
+                                        // The new program is already started:
+                                        // this one goes away.
+                                        cx.quit();
+                                    }
                                 }
                             })
                             .ok();
@@ -6119,7 +6140,7 @@ pub fn stop_window_readers(cx: &mut gpui_kit::App) {
 /// desktop, and the floating window and the icon of the menu bar show the speed
 /// alone. While none of them is there nothing has to be read.
 pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
-    let main = crate::tray::main_window_is_open(cx);
+    let main = crate::main_window::is_open(cx);
     let panel = crate::panel::is_open(cx);
     let speed = crate::floating_window::is_open(cx) || ApplicationSettings::menu_bar_speed(cx);
     (main || panel || speed, main || panel)
@@ -6134,7 +6155,7 @@ pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
 /// window and the icon of the menu bar only write the two numbers, and a new
 /// picture is paid for whatever it shows.
 pub fn traffic_is_drawn_as_a_curve(cx: &mut gpui_kit::App) -> bool {
-    crate::tray::main_window_is_open(cx) || crate::panel::is_open(cx)
+    crate::main_window::is_open(cx) || crate::panel::is_open(cx)
 }
 
 pub fn sync_core_stats(cx: &mut gpui_kit::App) {

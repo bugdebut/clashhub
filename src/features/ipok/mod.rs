@@ -13,9 +13,54 @@
 //! address, which is small (twenty a day for asking about itself), so an answer
 //! is kept for hours and the budget is never spent on a whim.
 
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+/// A process-wide hook; the host and the main-window process install what they
+/// need to keep the report in step.
+type Hook = Arc<dyn Fn() + Send + Sync>;
+type ReportHook = Arc<dyn Fn(&mut gpui_kit::App, Option<&str>) + Send + Sync>;
+
+static FOLLOWER: OnceLock<Mutex<Option<Hook>>> = OnceLock::new();
+static REPORT_WATCHER: OnceLock<Mutex<Option<ReportHook>>> = OnceLock::new();
+
+/// Makes this process follow the host's report: it reads the cache kept on
+/// disk and asks the host when a new report should be fetched, but never asks
+/// IPOK itself. Only the host spends the daily budget.
+pub fn follow_host(request_refresh: impl Fn() + Send + Sync + 'static) {
+    let slot = FOLLOWER.get_or_init(|| Mutex::new(None));
+    if let Ok(mut slot) = slot.lock() {
+        *slot = Some(Arc::new(request_refresh));
+    }
+}
+
+fn follower() -> Option<Hook> {
+    FOLLOWER
+        .get()
+        .and_then(|slot| slot.lock().ok())
+        .and_then(|slot| slot.clone())
+}
+
+/// Tells the listener that a new report was read, so the window process can
+/// show it without asking IPOK a second time.
+pub fn watch_report(listener: impl Fn(&mut gpui_kit::App, Option<&str>) + Send + Sync + 'static) {
+    let slot = REPORT_WATCHER.get_or_init(|| Mutex::new(None));
+    if let Ok(mut slot) = slot.lock() {
+        *slot = Some(Arc::new(listener));
+    }
+}
+
+fn notify_report(cx: &mut gpui_kit::App, error: Option<&str>) {
+    let listener = REPORT_WATCHER
+        .get()
+        .and_then(|slot| slot.lock().ok())
+        .and_then(|slot| slot.clone());
+    if let Some(listener) = listener {
+        listener(cx, error);
+    }
+}
 
 /// The interface that answers with the report.
 pub const API_URL: &str = "https://ipok.io/api/ip";
@@ -908,16 +953,40 @@ pub fn should_read_on_its_own(
 /// The site is asked on a thread of its own, so the program stays responsive. A
 /// report that is being read is not read again.
 pub fn refresh(cx: &mut gpui_kit::App) {
-    {
+    if let Some(follower) = follower() {
+        // The host owns the read: ask it to read, and wait for its event.
+        {
+            let state = cx.default_global::<IpReportState>();
+            if state.loading {
+                return;
+            }
+            state.loading = true;
+            state.error = None;
+        }
+        crate::features::logging::info("ipok", "请求宿主读取出口地址报告");
+        follower();
+        return;
+    }
+    let waiting = {
         let state = cx.default_global::<IpReportState>();
         if state.loading {
+            // The read that is already running tells both sides when it is
+            // done.
             return;
         }
         if state.waiting() {
-            return;
+            true
+        } else {
+            state.loading = true;
+            state.error = None;
+            false
         }
-        state.loading = true;
-        state.error = None;
+    };
+    if waiting {
+        // IPOK asked to be left alone; the window is told so it does not wait
+        // for a report that is not coming.
+        notify_report(cx, Some("站点要求稍后再读"));
+        return;
     }
     crate::features::logging::info("ipok", "读取出口地址报告");
     // The report is read on a thread of its own ✓, and the answer is waited for ✓
@@ -939,34 +1008,50 @@ pub fn refresh(cx: &mut gpui_kit::App) {
             // The thread is gone without an answer: nothing is read any more.
             cx.update(|cx: &mut gpui_kit::App| {
                 cx.default_global::<IpReportState>().loading = false;
+                notify_report(cx, Some("读取出口地址报告没有结果"));
+                cx.refresh_windows();
             });
             return;
         };
         cx.update(|cx: &mut gpui_kit::App| {
-            let state = cx.default_global::<IpReportState>();
-            state.loading = false;
-            match result {
-                Ok(report) => {
-                    state.quota_remaining = report.quota_remaining;
-                    state.report = Some(report);
-                    state.error = None;
-                    state.fetched_at = Some(Instant::now());
-                    state.retry_at = None;
-                    // The report is up to date, so a change that was waiting for
-                    // this read is done with too.
-                    cx.default_global::<IpReportReader>().pending = false;
-                }
-                Err(failure) => {
-                    crate::features::logging::warn(
-                        "ipok",
-                        &format!("读取出口地址报告失败：{failure}"),
-                    );
-                    if let Failure::Status { retry_after, .. } = &failure {
-                        let seconds = retry_after.unwrap_or(60).min(60 * 60);
-                        state.retry_at = Instant::now().checked_add(Duration::from_secs(seconds));
+            let outcome: Result<(), String> = {
+                let state = cx.default_global::<IpReportState>();
+                state.loading = false;
+                match result {
+                    Ok(report) => {
+                        state.quota_remaining = report.quota_remaining;
+                        state.report = Some(report);
+                        state.error = None;
+                        state.fetched_at = Some(Instant::now());
+                        state.retry_at = None;
+                        Ok(())
                     }
-                    state.error = Some(failure.to_string());
+                    Err(failure) => {
+                        let message = failure.to_string();
+                        crate::features::logging::warn(
+                            "ipok",
+                            &format!("读取出口地址报告失败：{message}"),
+                        );
+                        if let Failure::Status { retry_after, .. } = &failure {
+                            let seconds = retry_after.unwrap_or(60).min(60 * 60);
+                            state.retry_at =
+                                Instant::now().checked_add(Duration::from_secs(seconds));
+                        }
+                        state.error = Some(message.clone());
+                        Err(message)
+                    }
                 }
+            };
+            if outcome.is_ok() {
+                // The report is up to date, so a change that was waiting for
+                // this read is done with too.
+                cx.default_global::<IpReportReader>().pending = false;
+            }
+            // The main-window process shows the same report, or why there is
+            // none.
+            match &outcome {
+                Ok(()) => notify_report(cx, None),
+                Err(message) => notify_report(cx, Some(message)),
             }
             // Every window shows the report: the card of the overview, the panel
             // of the menu bar icon and the floating window.
@@ -984,24 +1069,64 @@ pub fn refresh(cx: &mut gpui_kit::App) {
 /// The answer of the last run is picked up first, so a program that starts again
 /// does not spend a read on an address that was judged an hour ago.
 pub fn ensure_report(cx: &mut gpui_kit::App) {
-    {
-        let state = cx.default_global::<IpReportState>();
-        if state.report.is_none() {
-            if let Some((report, age)) = load_cache() {
-                if age < MAX_AGE {
-                    let state = cx.default_global::<IpReportState>();
-                    state.quota_remaining = report.quota_remaining;
-                    state.report = Some(report);
-                    state.fetched_at = Instant::now().checked_sub(age);
-                }
-            }
-        }
-        let state = cx.default_global::<IpReportState>();
-        if state.report.is_some() && state.age().is_some_and(|age| age < MAX_AGE) {
-            return;
-        }
+    if follower().is_some() {
+        // The window process shows what the host has kept; it never reads the
+        // site on its own. A new report arrives through reload_cache.
+        load_cache_if_empty(cx);
+        return;
+    }
+    // The cached report is shown at once, and read again only when it aged.
+    let _ = load_cache_if_empty(cx);
+    let state = cx.default_global::<IpReportState>();
+    if state.report.is_some() && state.age().is_some_and(|age| age < MAX_AGE) {
+        return;
     }
     refresh(cx);
+}
+
+/// Puts the report kept on disk into the state when nothing is shown yet.
+fn load_cache_if_empty(cx: &mut gpui_kit::App) -> bool {
+    let state = cx.default_global::<IpReportState>();
+    if state.report.is_some() {
+        return false;
+    }
+    let Some((report, age)) = load_cache() else {
+        return false;
+    };
+    let state = cx.default_global::<IpReportState>();
+    state.quota_remaining = report.quota_remaining;
+    state.report = Some(report);
+    state.fetched_at = Instant::now().checked_sub(age);
+    true
+}
+
+/// Replaces the report with the one the host has just kept on disk.
+///
+/// The window process calls this when the host says the report changed; it
+/// never asks IPOK itself.
+pub fn reload_cache(cx: &mut gpui_kit::App) -> bool {
+    let Some((report, age)) = load_cache() else {
+        return false;
+    };
+    let state = cx.default_global::<IpReportState>();
+    state.quota_remaining = report.quota_remaining;
+    state.report = Some(report);
+    state.fetched_at = Instant::now().checked_sub(age);
+    state.error = None;
+    state.loading = false;
+    state.retry_at = None;
+    cx.default_global::<IpReportReader>().pending = false;
+    cx.refresh_windows();
+    true
+}
+
+/// Shows the window process why the report could not be read.
+pub fn report_failed(cx: &mut gpui_kit::App, error: &str) {
+    let state = cx.default_global::<IpReportState>();
+    state.loading = false;
+    state.error = Some(error.to_string());
+    state.retry_at = None;
+    cx.refresh_windows();
 }
 
 /// Reads the report on its own, when that is worth a read of the day.

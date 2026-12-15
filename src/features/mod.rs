@@ -4,6 +4,7 @@ pub mod app_update;
 pub mod application_config;
 pub mod auto_launch;
 pub mod color_schemes;
+pub mod config_change;
 pub mod config_support;
 pub mod core_check;
 pub mod core_logs;

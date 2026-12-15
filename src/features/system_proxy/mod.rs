@@ -874,6 +874,11 @@ pub fn refresh_pac(cx: &gpui_kit::App) -> Result<(), String> {
 /// address is set again. The proxy is only on when the core runs, because it
 /// points at the core.
 pub fn refresh(cx: &gpui_kit::App) -> Result<(), String> {
+    // The host owns the system proxy; the window process only saves the
+    // settings and the host puts them on the system.
+    if crate::role::is_window_process() {
+        return Ok(());
+    }
     // The file always says what the settings say.
     refresh_pac(cx)?;
     // The system proxy points at the core, so it is only put on when the core
@@ -899,6 +904,11 @@ pub fn refresh(cx: &gpui_kit::App) -> Result<(), String> {
 /// it is only on when the core is there ✓; otherwise the traffic would go
 /// nowhere ✓.
 pub fn apply_from_settings(cx: &gpui_kit::App, running: bool) -> Result<(), String> {
+    // The host owns the system proxy; the window process only saves the
+    // settings and the host puts them on the system.
+    if crate::role::is_window_process() {
+        return Ok(());
+    }
     let enabled = ApplicationSettings::system_proxy(cx) && running;
     let address = address_from_settings(cx)?;
     let bypass = bypass_list(&ApplicationSettings::system_proxy_bypass(cx));
@@ -1030,6 +1040,9 @@ fn check_and_restore(cx: &mut gpui_kit::App) {
 /// The settings page calls this when the guard is turned on, so the user sees
 /// the effect without waiting for the system to say that something changed.
 pub fn check_now(cx: &mut gpui_kit::App) {
+    if crate::role::is_window_process() {
+        return;
+    }
     check_and_restore(cx);
 }
 

@@ -536,7 +536,13 @@ impl MihomoSettings {
         let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
         let yaml =
             serde_yaml::to_string(&wrap_root(overrides)).map_err(|error| error.to_string())?;
-        atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存自定义配置失败：{error}"))
+        let result = atomic_write(path, yaml.as_bytes())
+            .map_err(|error| format!("保存自定义配置失败：{error}"));
+        // The host reads the file again when the main-window process saved it.
+        if result.is_ok() {
+            crate::features::config_change::notify();
+        }
+        result
     }
 }
 
@@ -650,6 +656,18 @@ fn append_error(existing: Option<String>, problem: String) -> String {
         Some(existing) => format!("{existing}；{problem}"),
         None => problem,
     }
+}
+
+/// Reads the saved Mihomo settings again.
+///
+/// The host calls this when the main-window process changed the settings: its
+/// proxy guard and PAC file read the port and the address from here.
+pub fn reload(cx: &mut App) -> Result<(), String> {
+    let directory = core_manager::app_data_dir().map_err(|error| error.to_string())?;
+    let settings =
+        MihomoSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, directory.join("settings.yaml"))?;
+    cx.set_global(settings);
+    Ok(())
 }
 
 pub fn init(cx: &mut App) {

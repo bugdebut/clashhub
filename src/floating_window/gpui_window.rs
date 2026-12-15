@@ -408,6 +408,6 @@ fn stop_drag(cx: &mut App) {
     cx.default_global::<FloatingTarget>().dragging = false;
     cx.default_global::<FloatingTarget>().drag = None;
     if let Some((x, y)) = cx.default_global::<FloatingTarget>().last_position {
-        ApplicationSettings::set_floating_window_position(cx, x, y);
+        crate::floating_window::remember_position(cx, x, y);
     }
 }

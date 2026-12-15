@@ -778,13 +778,12 @@ fn set_auto_launch(cx: &mut App, value: bool) {
 }
 
 /// Turns the floating window on or off, and opens or closes it right away.
+///
+/// The floating window belongs to the host: the setting is saved here and the
+/// host opens or closes the window when it reads the configuration again.
 fn set_floating_window(cx: &mut App, value: bool) {
     ApplicationSettings::set_floating_window(cx, value);
-    if value {
-        crate::floating_window::open(cx);
-    } else {
-        crate::floating_window::close(cx);
-    }
+    crate::floating_window::sync_with_setting(cx);
 }
 
 /// The transparency of the floating window, in percent: the least and the
@@ -916,11 +915,9 @@ fn set_menu_bar_speed(cx: &mut App, value: bool) {
     ApplicationSettings::set_menu_bar_speed(cx, value);
     // The speed is read for as long as it is shown.
     crate::app::sync_core_stats(cx);
-    if value {
-        crate::tray::paint_the_speed(cx);
-    } else {
-        crate::tray::restore_the_icon(cx);
-    }
+    // The tray belongs to the host, which redraws it when it reads the
+    // configuration again; the call does nothing in the window process.
+    crate::tray::apply_settings(cx);
 }
 
 /// A switch that cannot be moved.

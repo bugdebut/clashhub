@@ -38,22 +38,12 @@ const SHOW_FLOATING: &str = "show-floating";
 /// The id of the menu item that quits the application.
 const QUIT: &str = "quit";
 
-/// The main window of the application and the icon that keeps it alive.
+/// The icon of the application in the menu bar (macOS) or the system tray,
+/// and what it shows.
 #[derive(Default)]
 struct TrayTarget {
-    /// The main window, when it is open.
-    window: Option<AnyWindowHandle>,
-    /// Whether a main window is on its way. The window opens on a later turn
-    /// of the loop, so its handle is not there yet; asking again would open a
-    /// second one.
-    opening: bool,
     /// The tray icon, so it lives as long as the application does.
     tray: Option<tray_icon::TrayIcon>,
-    /// The size the main window has right now, in points.
-    size: Option<(f32, f32)>,
-    /// Watches the size of the main window. A subscription that is dropped
-    /// stops watching, so it lives as long as the window does.
-    bounds_observer: Option<gpui_kit::Subscription>,
     /// The two lines that were drawn on the icon of the menu bar the last time.
     ///
     /// The icon is drawn again only when these change: while the speed stays
@@ -115,161 +105,6 @@ fn menu_bar_scale() -> Option<f32> {
     }
     let scale: f64 = unsafe { msg_send![screen, backingScaleFactor] };
     (scale > 0.0).then_some(scale as f32)
-}
-
-/// Watches for the main window being closed.
-///
-/// When it closes, the handle is forgotten, so the next request opens a new
-/// window instead of a dead one. On macOS the Dock icon goes away with the
-/// window: the application turns into a menu bar tool until the window comes
-/// back.
-fn watch_window_closed(cx: &mut App) {
-    cx.on_window_closed(|cx, window_id| {
-        let target = cx.default_global::<TrayTarget>();
-        // Only the main window matters; the dialogs of the pages are windows
-        // of their own.
-        let main = target
-            .window
-            .as_ref()
-            .map(|handle| handle.window_id().as_u64());
-        if !is_main_window(main, window_id.as_u64()) {
-            return;
-        }
-        target.window = None;
-        // The size the user left behind is kept for the next start.
-        save_window_size(cx);
-        hide_from_dock(cx);
-        // Nothing shows the log of the core and its connections while the
-        // window is closed: the readers stop and what they hold is dropped.
-        crate::app::stop_window_readers(cx);
-        crate::app::sync_core_stats(cx);
-        // What only the window shows is forgotten as well, and the memory all
-        // of it held is given back to the system a moment later.
-        crate::app::forget_window_caches(cx);
-        crate::memory::give_back_later();
-    })
-    .detach();
-}
-
-/// Whether the window that closed is the main window.
-///
-/// The pages open dialogs, which are windows of their own; closing one of
-/// them must not take the main window's place in the tray.
-fn is_main_window(main: Option<u64>, closed: u64) -> bool {
-    main == Some(closed)
-}
-
-/// Takes the application out of the Dock (macOS).
-///
-/// The Dock icon belongs to the main window: with the window closed there is
-/// nothing to show it for, so the application keeps only its menu bar icon.
-/// Windows has no Dock, so there is nothing to do there.
-fn hide_from_dock(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    cx.set_activation_policy(ActivationPolicy::Accessory);
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
-}
-
-/// Puts the application back into the Dock (macOS) and brings it forward.
-///
-/// Switching back to a foreground application does not activate it, so the
-/// activation is asked for as well; otherwise the menu bar of the application
-/// may not appear until it is activated again.
-fn show_in_dock(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        cx.set_activation_policy(ActivationPolicy::Regular);
-        cx.activate(true);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
-}
-
-/// The smallest the main window can be: the pages with a table need the room,
-/// and a table that is too short to show a few rows is of no use to anyone.
-const MIN_WINDOW_WIDTH: f32 = 720.;
-const MIN_WINDOW_HEIGHT: f32 = 640.;
-/// The largest the window opens with, so it is not uselessly big on a 4K screen.
-const MAX_WINDOW_WIDTH: f32 = 1600.;
-const MAX_WINDOW_HEIGHT: f32 = 1000.;
-
-/// The size the main window opens with.
-///
-/// Without a remembered size the window takes 80% of the screen, at most
-/// 1600×1000 and at least 720×640. A size the user left behind is used as it
-/// is. Either way the window stays on the screen: a screen that is smaller
-/// than the window gets the window in its own size.
-fn initial_window_size(display: Size<Pixels>, saved: Option<(f32, f32)>) -> Size<Pixels> {
-    let (screen_width, screen_height) = (f32::from(display.width), f32::from(display.height));
-    // A screen that is smaller than the minimum: the window is the screen.
-    if screen_width < MIN_WINDOW_WIDTH || screen_height < MIN_WINDOW_HEIGHT {
-        return display;
-    }
-    let (width, height) = match saved {
-        Some((width, height)) => (width, height),
-        None => (
-            (screen_width * 0.8).round().min(MAX_WINDOW_WIDTH),
-            (screen_height * 0.8).round().min(MAX_WINDOW_HEIGHT),
-        ),
-    };
-    size(
-        px(width.max(MIN_WINDOW_WIDTH).min(screen_width)),
-        px(height.max(MIN_WINDOW_HEIGHT).min(screen_height)),
-    )
-}
-
-/// The name the system calls the main window by.
-///
-/// The window draws its own frame ✓, so this name is not a decoration ✓: it
-/// is what the task bar ✓, the window switcher ✓ and the screen readers ✓
-/// call the window ✓, and without it they show an empty name ✓.
-const WINDOW_TITLE: &str = "ClashHub";
-
-/// The options of the main window, with the icon and the name of the
-/// application.
-fn window_options(cx: &App) -> WindowOptions {
-    let bounds = cx.primary_display().map(|display| {
-        let size = initial_window_size(display.bounds().size, ApplicationSettings::window_size(cx));
-        WindowBounds::centered(None, size, cx)
-    });
-    WindowOptions {
-        // The frame of the window is the one of the system ✓ (it draws the
-        // buttons of the window ✓), and it needs a title ✓: a window without
-        // one has no name in the task bar ✓. The name above the sidebar is
-        // drawn by the program itself ✓ and is not this.
-        titlebar: Some(TitlebarOptions {
-            title: Some(SharedString::from(WINDOW_TITLE)),
-            appears_transparent: false,
-            traffic_light_position: None,
-        }),
-        icon: app_icon(),
-        window_bounds: bounds,
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
-        ..WindowOptions::default()
-    }
-}
-
-/// Remembers the size the main window has now.
-///
-/// Only in memory: resizing sends many of these, so the file is written when
-/// the window is closed or the program quits.
-///
-/// The size is the one the window already knows. `window_bounds()` would ask
-/// the system for the placement of the window, which fails (and writes an
-/// error into the log) once the window is being destroyed.
-fn remember_window_size(window: &Window, cx: &mut Context<crate::app::App>) {
-    let bounds = window.bounds();
-    cx.default_global::<TrayTarget>().size =
-        Some((f32::from(bounds.size.width), f32::from(bounds.size.height)));
-}
-
-/// Writes the size of the main window into the program configuration.
-fn save_window_size(cx: &mut App) {
-    let size = cx.default_global::<TrayTarget>().size;
-    if let Some((width, height)) = size {
-        ApplicationSettings::set_window_size(cx, width, height);
-    }
 }
 
 /// Stops the core and the service when the program quits ✓, if the user
@@ -344,7 +179,7 @@ fn stop_the_core_at_quit(cx: &mut App) {
 }
 
 /// The icon of the application, as the window shows it.
-fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+pub(crate) fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     decode(APP_ICON).map(std::sync::Arc::new)
 }
 
@@ -447,7 +282,6 @@ pub fn install(cx: &mut App) -> bool {
     // answers the same thing and writes nothing into the log.
     target.screen_off = Some(crate::screen::is_asleep());
     watch_events(cx);
-    watch_window_closed(cx);
     watch_the_speed(cx);
     true
 }
@@ -518,6 +352,11 @@ fn needs_painting(painted: Option<&(String, String)>, labels: &(String, String))
 /// nothing is drawn either: the plain icon of the application stays in the
 /// menu bar then.
 pub fn paint_the_speed(cx: &mut App) {
+    // Only the host has the icon of the menu bar; the main-window process
+    // keeps the stats for its pages and paints nothing on a tray.
+    if cx.default_global::<TrayTarget>().tray.is_none() {
+        return;
+    }
     if !ApplicationSettings::menu_bar_speed(cx) {
         return;
     }
@@ -780,13 +619,7 @@ fn act_on(event: Event, cx: &mut App) {
                 SHOW_WINDOW => open_main_window(cx),
                 SHOW_PANEL => crate::panel::toggle(cx),
                 SHOW_FLOATING => crate::floating_window::toggle(cx),
-                QUIT => {
-                    save_window_size(cx);
-                    // The core is stopped before the program leaves ✓, when
-                    // the user says it should be ✓.
-                    stop_the_core_at_quit(cx);
-                    cx.quit();
-                }
+                QUIT => quit_the_program(cx),
                 _ => {}
             }
         }
@@ -832,97 +665,47 @@ fn opens_the_panel(
 /// the main window, and the card of the report on the overview is marked, so
 /// the user sees where the report is.
 pub fn show_report(cx: &mut App) {
-    open_main_window_and(cx, true);
-}
-
-/// The entity of the application, taken from the main window.
-///
-/// The panel is a window of its own, so it cannot ask its own window for the
-/// application; the main window is the one that holds it.
-fn app_entity(cx: &mut App) -> Option<Entity<crate::app::App>> {
-    let handle = cx.default_global::<TrayTarget>().window?;
-    let handle = handle.downcast::<gpui_kit::base::Root>()?;
-    let root = handle.read(cx).ok()?;
-    root.view().clone().downcast::<crate::app::App>().ok()
-}
-
-/// Whether the main window is open.
-pub fn main_window_is_open(cx: &mut App) -> bool {
-    cx.default_global::<TrayTarget>().window.is_some()
+    crate::window_process::open_or_focus(cx, true);
 }
 
 /// Opens the main window, or brings it to the front.
+///
+/// The window lives in a process of its own, so the host asks the child — or
+/// starts it when it is not running.
 pub fn open_main_window(cx: &mut App) {
-    open_main_window_and(cx, false);
+    crate::window_process::open_or_focus(cx, false);
 }
 
-/// Opens the main window, or brings it to the front, and marks the card of the
-/// report when `mark_report` is set.
+/// Puts the settings that changed in the window process into the tray.
 ///
-/// The window opens on a later turn of the loop: `open_window` hands back a
-/// task, and the handle and the application arrive when that task is done. So
-/// the window is asked for once, and what depends on it is done when the task
-/// has finished.
-fn open_main_window_and(cx: &mut App, mark_report: bool) {
-    if let Some(handle) = cx.default_global::<TrayTarget>().window {
-        // The window may be closed already; then a new one is opened.
-        let alive = handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok();
-        if alive {
-            // The window is still there, but it may be behind another
-            // application, and the application may still be a menu bar tool
-            // from the last time the window was closed.
-            show_in_dock(cx);
-            if mark_report {
-                if let Some(app) = app_entity(cx) {
-                    app.update(cx, |app, cx| app.show_report(cx));
-                }
-            }
-            return;
-        }
-    }
-    // A window that is on its way has no handle yet.
-    if cx.default_global::<TrayTarget>().opening {
-        show_in_dock(cx);
+/// The window process saves the configuration and tells the host; the host
+/// calls this after it read the file again. In the window process there is no
+/// tray to put in step.
+pub fn apply_settings(cx: &mut App) {
+    if crate::role::is_window_process() {
         return;
     }
-    // The Dock icon belongs to the window, so it comes back before the window
-    // appears.
-    show_in_dock(cx);
-    cx.default_global::<TrayTarget>().opening = true;
-    // The icon set was forgotten when the window was closed, so it is read
-    // again for the pages.
-    crate::features::icons::init(cx);
-    let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        let app = cx.new(crate::app::build);
-        app.update(cx, |_, cx| {
-            let observer =
-                cx.observe_window_bounds(window, |_, window, cx| remember_window_size(window, cx));
-            cx.default_global::<TrayTarget>().bounds_observer = Some(observer);
-        });
-        app
-    });
-    cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
-        Ok((handle, app)) => cx.update(|cx| {
-            cx.default_global::<TrayTarget>().window = Some(handle);
-            cx.default_global::<TrayTarget>().opening = false;
-            crate::app::sync_core_stats(cx);
-            if mark_report {
-                app.update(cx, |app, cx| app.show_report(cx));
-            }
-        }),
-        Err(error) => cx.update(|cx| {
-            cx.default_global::<TrayTarget>().opening = false;
-            crate::features::logging::error("app", &format!("主窗口没打开：{error}"));
-        }),
-    })
-    .detach();
+    if ApplicationSettings::menu_bar_speed(cx) {
+        paint_the_speed(cx);
+    } else {
+        restore_the_icon(cx);
+    }
+}
+
+/// Quits the whole program.
+///
+/// The main-window process is told to stop, the core is stopped when the user
+/// asked for that, and the host leaves. The tray menu and the window process
+/// (macOS Cmd+Q or the Dock menu) both come through here.
+pub fn quit_the_program(cx: &mut App) {
+    crate::window_process::request_quit(cx);
+    stop_the_core_at_quit(cx);
+    cx.quit();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel};
+    use super::{is_a_click, needs_painting, opens_the_panel};
 
     /// The icon is drawn for the first time and again only when one of the two
     /// lines changes: on the same samples the floating window decides the same
@@ -941,52 +724,7 @@ mod tests {
         assert!(needs_painting(Some(&quiet), &up), "上行变了，要画");
         assert!(needs_painting(Some(&up), &down), "下行变了，要画");
     }
-    use gpui_kit::{px, size};
     use tray_icon::{MouseButton, MouseButtonState};
-
-    #[test]
-    fn the_window_takes_eighty_percent_of_the_screen() {
-        assert_eq!(
-            initial_window_size(size(px(1920.), px(1080.)), None),
-            size(px(1536.), px(864.))
-        );
-    }
-
-    #[test]
-    fn the_window_does_not_grow_past_the_cap_on_a_big_screen() {
-        assert_eq!(
-            initial_window_size(size(px(3840.), px(2160.)), None),
-            size(px(1600.), px(1000.))
-        );
-    }
-
-    #[test]
-    fn the_window_is_never_smaller_than_the_minimum_unless_the_screen_is() {
-        // 80% of 1280×720 is 1024×576; the height is lifted to the minimum.
-        assert_eq!(
-            initial_window_size(size(px(1280.), px(720.)), None),
-            size(px(1024.), px(640.))
-        );
-        // A screen that is smaller than the minimum: the window is the screen.
-        assert_eq!(
-            initial_window_size(size(px(1024.), px(600.)), None),
-            size(px(1024.), px(600.))
-        );
-    }
-
-    #[test]
-    fn the_size_the_user_left_behind_is_used_and_kept_on_the_screen() {
-        assert_eq!(
-            initial_window_size(size(px(1920.), px(1080.)), Some((1000., 700.))),
-            size(px(1000.), px(700.))
-        );
-        // A screen that is smaller than the remembered size: the window is
-        // the screen.
-        assert_eq!(
-            initial_window_size(size(px(1280.), px(720.)), Some((1600., 1000.))),
-            size(px(1280.), px(720.))
-        );
-    }
 
     #[test]
     fn only_the_left_button_opens_the_panel() {
@@ -999,23 +737,6 @@ mod tests {
     #[test]
     fn the_left_button_going_down_does_not_open_the_panel() {
         assert!(!opens_the_panel(MouseButton::Left, MouseButtonState::Down));
-    }
-
-    #[test]
-    fn a_closed_dialog_is_not_the_main_window() {
-        // The main window is 7 and a dialog of a page is 9.
-        assert!(!is_main_window(Some(7), 9));
-    }
-
-    #[test]
-    fn the_closed_main_window_is_recognized() {
-        assert!(is_main_window(Some(7), 7));
-    }
-
-    #[test]
-    fn without_a_main_window_nothing_is_the_main_window() {
-        // The window was closed already, so there is no main window left.
-        assert!(!is_main_window(None, 7));
     }
 
     #[test]

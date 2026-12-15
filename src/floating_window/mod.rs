@@ -149,6 +149,45 @@ pub fn is_open(cx: &mut App) -> bool {
     }
 }
 
+/// Keeps the floating window in step with the setting that says whether it
+/// is shown.
+///
+/// The setting is saved by the main-window process while it runs; the host
+/// calls this after it read the configuration again. In the main-window
+/// process this does nothing: the host owns the floating window.
+pub fn sync_with_setting(cx: &mut App) {
+    if crate::role::is_window_process() {
+        return;
+    }
+    let wanted = crate::features::application_config::ApplicationSettings::floating_window(cx);
+    let shown = is_open(cx);
+    if wanted && !shown {
+        open(cx);
+    } else if !wanted && shown {
+        close(cx);
+    } else if shown {
+        paint_the_numbers(cx);
+    }
+}
+
+/// Remembers where the user left the floating window.
+///
+/// While the main window process runs it is the one writer of the
+/// configuration, so the host hands the place to it over the pipe instead of
+/// writing a second copy of the file; without a window process the host
+/// writes the place itself.
+pub(crate) fn remember_position(cx: &mut App, x: f32, y: f32) {
+    if crate::role::is_window_process() {
+        return;
+    }
+    if crate::window_process::save_floating_position(cx, x, y) {
+        return;
+    }
+    crate::features::application_config::ApplicationSettings::set_floating_window_position(
+        cx, x, y,
+    );
+}
+
 /// Opens the floating window, or closes it when it is open already.
 pub fn toggle(cx: &mut App) {
     if is_open(cx) {
@@ -399,7 +438,7 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
             cx.update(|cx| match event {
                 mac::Event::OpenMainWindow => crate::tray::open_main_window(cx),
                 mac::Event::Moved(x, y) => {
-                    ApplicationSettings::set_floating_window_position(cx, x, y);
+                    remember_position(cx, x, y);
                 }
             });
         }

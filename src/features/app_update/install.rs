@@ -139,7 +139,12 @@ pub fn apply(
             extract_executable(&archive, &staged)?;
             let current = current_executable()?;
             replace_executable(&staged, &current)?;
-            restart(&current)?;
+            // The window process lets the host quit first and starts the new
+            // program itself once the host is gone (`window_ipc`), so two
+            // programs with a tray icon never run at the same time.
+            if !crate::role::is_window_process() {
+                restart(&current)?;
+            }
             let _ = fs::remove_file(&archive);
             Ok(Applied::Replaced { verified })
         }

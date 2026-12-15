@@ -783,7 +783,13 @@ impl ApplicationSettings {
         let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
         let yaml = serde_yaml::to_string(&wrap_application(overrides))
             .map_err(|error| error.to_string())?;
-        atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存程序配置失败：{error}"))
+        let result = atomic_write(path, yaml.as_bytes())
+            .map_err(|error| format!("保存程序配置失败：{error}"));
+        // The host reads the file again when the main-window process saved it.
+        if result.is_ok() {
+            crate::features::config_change::notify();
+        }
+        result
     }
 }
 
@@ -805,37 +811,19 @@ pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
     crate::features::system_proxy::dns_list(&servers)
 }
 
-/// Whether the program starts without its main window, answered from the
-/// configuration file alone.
+/// Reads the configuration file again, replacing what this process holds.
 ///
-/// The Dock icon belongs to the main window: a program that starts without
-/// its window must not show a Dock icon even for the first moment of its
-/// launch, and that is decided before the application exists and the settings
-/// are loaded into it. The file is read the same way [`init`] reads it.
-///
-/// The Dock icon belongs to macOS, so only macOS reads this before the
-/// application exists; the other systems do not compile it at all.
-#[cfg(target_os = "macos")]
-fn silent_launch_at(path: &Path) -> bool {
-    match ApplicationSettings::from_yaml_and_path(DEFAULT_CONFIG_YAML, path.to_path_buf()) {
-        Ok(settings) => settings.value("silent-launch").as_bool().unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
-impl ApplicationSettings {
-    /// Whether the program starts without its main window.
-    ///
-    /// Read before the application is created;
-    /// [`ApplicationSettings::silent_launch`] reads the same setting once the
-    /// application is running.
-    #[cfg(target_os = "macos")]
-    pub fn silent_launch_before_start() -> bool {
-        match core_manager::app_data_dir() {
-            Ok(directory) => silent_launch_at(&directory.join("application.yaml")),
-            Err(_) => false,
-        }
-    }
+/// The main-window process is the one that saves the configuration while it
+/// runs; the host calls this when the window process says the file changed.
+pub fn reload(cx: &mut App) -> Result<(), String> {
+    let directory = core_manager::app_data_dir().map_err(|error| error.to_string())?;
+    let settings = ApplicationSettings::from_yaml_and_path(
+        DEFAULT_CONFIG_YAML,
+        directory.join("application.yaml"),
+    )?;
+    cx.set_global(settings);
+    ApplicationSettings::apply_theme(cx);
+    Ok(())
 }
 
 pub fn init(cx: &mut App) {
@@ -1074,24 +1062,6 @@ mod tests {
             settings.value("subscription-restart-core"),
             &Value::from(false)
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_silent_start_is_read_before_the_application_exists() {
-        let path = temporary_settings_path();
-        // No file yet: the default of the program, which shows the window.
-        assert!(!silent_launch_at(&path));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "application:\n  silent-launch: true\n").unwrap();
-        assert!(silent_launch_at(&path));
-        std::fs::write(&path, "application:\n  silent-launch: false\n").unwrap();
-        assert!(!silent_launch_at(&path));
-        // A file that cannot be read as YAML falls back to the default, so a
-        // broken file never hides the program without a window.
-        std::fs::write(&path, "application: [\n").unwrap();
-        assert!(!silent_launch_at(&path));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

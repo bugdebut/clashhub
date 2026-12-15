@@ -16,7 +16,7 @@ pub mod writer;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{ChildStderr, ChildStdout};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::App;
 
@@ -168,21 +168,85 @@ impl log::Log for Logger {
     }
 
     fn log(&self, record: &log::Record) {
-        if is_framework_noise(&record.args().to_string()) {
+        let message = record.args().to_string();
+        if is_framework_noise(&message) {
             return;
         }
-        let now = datetime::now();
-        let line = format!(
-            "{} {:<5} [{}] {}",
-            now.timestamp_with_millis(),
-            record.level(),
-            record.target(),
-            record.args()
-        );
+        let line = format_line(&record.level().to_string(), record.target(), &message);
         write_to(&APP_WRITER, &line);
     }
 
     fn flush(&self) {}
+}
+
+/// The one line of the program's log, in the shape the log page reads.
+fn format_line(level: &str, scope: &str, message: &str) -> String {
+    let now = datetime::now();
+    format!(
+        "{} {:<5} [{}] {}",
+        now.timestamp_with_millis(),
+        level,
+        scope,
+        message
+    )
+}
+
+/// Where a line the main-window process writes goes.
+type LineSender = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// The logger of the main-window process: the lines go over its pipe to the
+/// host, which owns the log file and its rotation.
+struct BridgeLogger {
+    send: LineSender,
+}
+
+impl log::Log for BridgeLogger {
+    fn enabled(&self, _metadata: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let message = record.args().to_string();
+        if is_framework_noise(&message) {
+            return;
+        }
+        let level = record.level().to_string();
+        (self.send)(&level, record.target(), &message);
+    }
+
+    fn flush(&self) {}
+}
+
+/// Sets the log up for the main-window process.
+///
+/// This process does not open the log files: the host is the only writer, so
+/// the rotation stays one process's business. Every line is handed to `send`
+/// and travels over the pipe.
+pub fn init_window(cx: &App, send: impl Fn(&str, &str, &str) + Send + Sync + 'static) {
+    let logger = BridgeLogger {
+        send: Arc::new(send),
+    };
+    if log::set_boxed_logger(Box::new(logger)).is_err() {
+        eprintln!("日志的 logger 装不上去，主窗口进程不转发日志。");
+    }
+    log::set_max_level(log::LevelFilter::Info);
+    info(
+        "window",
+        &format!("主窗口进程启动（版本 {}）", env!("CARGO_PKG_VERSION")),
+    );
+    if let Some(error) = ApplicationSettings::persistence_error(cx) {
+        warn("config", &format!("程序配置有问题：{error}"));
+    }
+}
+
+/// Writes a line the main-window process sent over the pipe into the
+/// program's log.
+pub fn write_from_window(level: &str, scope: &str, message: &str) {
+    if is_framework_noise(message) {
+        return;
+    }
+    let line = format_line(level, scope, message);
+    write_to(&APP_WRITER, &line);
 }
 
 /// Sets the log up: the files are opened and the program starts writing.
@@ -368,7 +432,7 @@ fn is_framework_noise(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_framework_noise, parse_line};
+    use super::{format_line, is_framework_noise, parse_line};
 
     #[test]
     fn the_noise_of_a_window_that_is_gone_is_left_out() {
@@ -420,6 +484,14 @@ mod tests {
         assert_eq!(row.time, "something happened");
         assert_eq!(row.level, "");
         assert_eq!(row.message, "");
+    }
+
+    #[test]
+    fn a_line_from_the_window_process_has_the_same_shape() {
+        let row = parse_line(&format_line("WARN", "window", "主窗口进程退出"));
+        assert_eq!(row.level, "WARN");
+        assert_eq!(row.scope, "window");
+        assert_eq!(row.message, "主窗口进程退出");
     }
 
     #[test]
