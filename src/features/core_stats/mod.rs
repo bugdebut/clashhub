@@ -521,11 +521,11 @@ const REPAINT: Duration = Duration::from_millis(1000);
 /// How often the windows are repainted when nothing in them draws a curve.
 ///
 /// A new picture costs the system several milliseconds whatever is in it. On
-/// this machine a floating window that writes two numbers costs about six
-/// milliseconds per picture, and the size of the window hardly matters — the
-/// price is the new picture, not the drawing. The floating window and the icon
-/// of the menu bar only write numbers, so they are given a picture less often;
-/// the numbers they show are at most this old.
+/// this machine a window of the framework that writes two numbers costs about
+/// six milliseconds per picture, and the size of the window hardly matters —
+/// the price is the new picture, not the drawing. The floating window and the
+/// icon of the menu bar of macOS are windows of the system that follow every
+/// sample on their own, so this only paces the windows of the framework.
 const REPAINT_SLOW: Duration = Duration::from_millis(2000);
 
 /// How often the windows are repainted right now.
@@ -564,14 +564,19 @@ pub fn carry(
             if !changed {
                 continue;
             }
-            // The floating window of macOS is a window of the system: writing
-            // the two numbers into it costs about a tenth of a millisecond, so
-            // it follows every sample instead of waiting for the picture the
-            // windows of the framework are given below.
-            cx.update(crate::floating_window::paint_the_numbers);
+            // The floating window and the icon of the menu bar of macOS are
+            // windows of the system: writing the two numbers into the window
+            // costs about a tenth of a millisecond and drawing the icon a few
+            // milliseconds, so both follow every sample on the same beat
+            // instead of waiting for the picture the windows of the framework
+            // are given below. Each writes only when what it shows has
+            // changed.
+            cx.update(|cx: &mut App| {
+                crate::floating_window::paint_the_numbers(cx);
+                crate::tray::paint_the_speed(cx);
+            });
             let now = std::time::Instant::now();
-            // The main window and the panel draw the traffic as a curve; the
-            // floating window and the icon of the menu bar write two numbers.
+            // The main window and the panel draw the traffic as a curve.
             let drawn_as_a_curve = cx.update(crate::app::traffic_is_drawn_as_a_curve);
             let due = last_paint.is_none_or(|last| {
                 now.saturating_duration_since(last) >= repaint_interval(drawn_as_a_curve)
@@ -579,12 +584,9 @@ pub fn carry(
             if due {
                 last_paint = Some(now);
                 cx.update(|cx| {
-                    // The panel and the floating window show the traffic and
-                    // the memory as well, so every window is refreshed.
+                    // The panel shows the traffic and the memory as well, so
+                    // every window is refreshed.
                     cx.refresh_windows();
-                    // The icon of the menu bar is drawn here, so it needs no
-                    // timer of its own to wake the program for it.
-                    crate::tray::paint_the_speed(cx);
                 });
             }
         }

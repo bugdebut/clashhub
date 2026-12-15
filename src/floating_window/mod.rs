@@ -166,12 +166,60 @@ pub fn open(cx: &mut App) {
     gpui_window::open(cx);
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// Whether the screen was off the last time the window asked.
+    ///
+    /// Kept so the change goes into the log once instead of every sample.
+    static SCREEN_OFF: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether the floating window should hold its numbers back because the screen
+/// is off.
+///
+/// Nothing written while the screen is off is ever seen, so the window holds
+/// still with the icon of the menu bar. The change is written into the log
+/// once, not every sample: a screen that is wrongly taken for off would freeze
+/// the numbers, so there has to be something to look at from outside.
+#[cfg(target_os = "macos")]
+fn the_screen_is_off() -> bool {
+    let off = crate::screen::is_asleep();
+    let changed = SCREEN_OFF.with(|state| {
+        let changed = state.get() != Some(off);
+        state.set(Some(off));
+        changed
+    });
+    if changed {
+        crate::features::logging::info(
+            "float",
+            if off {
+                "屏幕关着，浮窗先不画"
+            } else {
+                "屏幕亮了，浮窗接着画"
+            },
+        );
+    }
+    off
+}
+
+/// Remembers the state of the screen when the window opens.
+///
+/// The first sample after the window opens asks whether the screen is off; the
+/// state is taken here so that the first answer writes nothing into the log.
+#[cfg(target_os = "macos")]
+fn remember_screen_state() {
+    let off = crate::screen::is_asleep();
+    SCREEN_OFF.with(|state| state.set(Some(off)));
+}
+
 /// Opens the floating window as a window of the system.
 #[cfg(target_os = "macos")]
 fn open_on_the_desktop(cx: &mut App) {
     if mac::is_open() {
         return;
     }
+    remember_screen_state();
     let labels = labels(cx);
     if let Err(error) = mac::open(place(cx), &labels, events(cx)) {
         crate::features::logging::error("float", &format!("浮窗没打开：{error}"));
@@ -199,7 +247,7 @@ pub fn close(cx: &mut App) {
 pub fn paint_the_numbers(cx: &mut App) {
     #[cfg(target_os = "macos")]
     {
-        if !mac::is_open() || crate::screen::is_asleep() {
+        if !mac::is_open() || the_screen_is_off() {
             return;
         }
         let labels = labels(cx);

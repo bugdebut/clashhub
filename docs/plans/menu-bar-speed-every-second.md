@@ -1,5 +1,9 @@
 # 菜单栏测速回到每秒：规划
 
+> 后续（2026-12-15）：刷新触发在 `docs/plans/menu-bar-objc-image.md` 里改成与浮窗同一拍——
+> `SPEED_INTERVAL` 与 `the_icon_follows_every_sample` 测试已删除，菜单栏与浮窗在同一个有变化的
+> 样本上、同样「两行变了才画」；图标换图改走 objc 直设 `NSImage`。
+
 ## 规划
 
 **目标**

@@ -6,6 +6,24 @@ trailer.
 
 ## Unreleased
 
+- **菜单栏测速图标改走 objc 直设、刷新与浮窗对齐、浮窗熄屏也停** ✓：用户拍板改用基准里的 C 路径 ✓ ——
+  `src/tray.rs` 新增 `set_menu_bar_picture` ✓：RGBA 像素直接装进 `NSBitmapImageRep` ✓，再放进
+  `NSImage`（模板图 ✓、高 22pt 等比 ✓、`ImageLeft` ✓）设到 `NSStatusItem` 的按钮上 ✓，
+  跳过 `tray-icon` 的 RGBA→PNG→`NSImage::initWithData` 往返 ✓；每次更新（render → 造位图与 image →
+  setImage → 同步 tray-icon 的点击子视图帧 ✓）都在一层 `objc2::rc::autoreleasepool` 里 ✓，
+  `restore_the_icon` 的纯图标也走同一助手并套池 ✓；失败返回带原因信息 ✓，同一原因只写一行
+  `[tray]` 警告 ✓，第一次画上写一行 `[tray] 菜单栏测速图标已画上（objc 直设 NSImage）` ✓。
+  刷新节奏对齐浮窗 ✓：`core_stats::carry` 在每个「状态真的变了」的样本上并排调用
+  `floating_window::paint_the_numbers` 与 `tray::paint_the_speed` ✓，删掉 `SPEED_INTERVAL`、
+  `TrayTarget.last_paint` 与时间门 ✓，`needs_painting` 只看两行是否变了 ✓（与浮窗同规则 ✓）；
+  `cx.refresh_windows()` 仍按原 `repaint_interval` ✓。浮窗的熄屏门保留 ✓，补上状态翻转日志 ✓：
+  `[float] 屏幕关着，浮窗先不画` / `[float] 屏幕亮了，浮窗接着画` ✓（开窗时先记当前状态不误报 ✓）。
+  测试改为不依赖时间的 4 条断言 ✓；四道门禁退出码都是 0 ✓：**826 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；
+  release 重建并原子安装 ✓（pid 13858 ✓，启动日志确认首次画上 ✓，浮窗 `layer=21 128x46` ✓，
+  内核服务 pid 44193 未动 ✓）；同一实现的上一实例（pid 11810）在 55 次每秒变化流量的更新里
+  进程占用 24→25 MB 平线 ✓（每次一层池生效 ✓）；
+  菜单栏数字与熄屏翻转未实测（本机没有截屏权限 ✓，熄屏需先征得同意 ✓）。规划与设计分别写在
+  `docs/plans/menu-bar-objc-image.md` ✓、`docs/designs/menu-bar-objc-image.md` ✓。
 - **直接用 objc 设 NSStatusItem 图片的基准（CPU / GPU / 内存 / 能耗）**（临时基准已删，不改代码 ✓）：
   三路对照（现状 `tray-icon` ✓、objc+PNG ✓、objc+原始 RGBA 经 `NSBitmapImageRep` ✓）。CPU：同步调用本身
   **1.75 / 1.45 / 0.92 ms** ✓，加 AppKit 延后重绘后总计 **8.1 / 7.9 / 6.8 ms** ✓（4 样本均值 ✓，约 6 ms
