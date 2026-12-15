@@ -82,7 +82,24 @@ fn main() {
     // The program that an update replaced cannot be deleted while it runs ✓,
     // so it is deleted the next time the program starts ✓.
     features::app_update::install::clean_leftover();
-    application().with_assets(AppAssets).run(|cx| {
+    // Whether the program starts without its main window is read once more
+    // here, before the application exists: the Dock icon belongs to the main
+    // window, so an application that starts without its window must not
+    // register in the Dock at all, not even for the first moment of its launch.
+    #[cfg(target_os = "macos")]
+    let silent_start =
+        features::application_config::ApplicationSettings::silent_launch_before_start();
+    let runner = application().with_assets(AppAssets);
+    // On macOS a platform asked to start headless applies the accessory
+    // activation policy before its run loop, which keeps the application out
+    // of the Dock; opening the main window puts the Dock icon back.
+    #[cfg(target_os = "macos")]
+    let runner = if silent_start {
+        runner.with_windowing(WindowingRequest::Headless)
+    } else {
+        runner
+    };
+    runner.run(|cx| {
         init(cx);
         features::application_config::init(cx);
         // The interfaces of the computer, for the settings of the core.
@@ -121,7 +138,8 @@ fn main() {
         tray::set_application_icon();
         // The tray icon keeps the application alive when the main window is
         // closed; without it the application quits with the window, as before.
-        if tray::install(cx) {
+        let tray_ready = tray::install(cx);
+        if tray_ready {
             cx.set_quit_mode(QuitMode::Explicit);
         }
         // The login item of the program is kept in step with the setting ✓:
@@ -144,8 +162,10 @@ fn main() {
         }
         // The window is opened when the program starts ✓, unless it is set to
         // start silently ✓: then the icon in the menu bar ✓ is the only way
-        // into the program ✓.
-        if !features::application_config::ApplicationSettings::silent_launch(cx) {
+        // into the program ✓. Without the icon of the menu bar there would be
+        // no way in at all, so the window opens then even when it was set to
+        // start silently ✓.
+        if !features::application_config::ApplicationSettings::silent_launch(cx) || !tray_ready {
             tray::open_main_window(cx);
         }
     });

@@ -8,8 +8,11 @@
 //! the footprint of the program stays where it was.
 //!
 //! `mi_collect(true)` makes mimalloc hand the free pages back to the system.
-//! It is expensive, so it is only asked for when nothing is drawn any more:
-//! when the main window is closed.
+//! The system allocator has zones of its own as well — the text system, the
+//! windows of the framework — which mimalloc knows nothing about;
+//! `malloc_zone_pressure_relief` asks those of macOS to give back every page
+//! they can spare. Both are expensive, so they are only asked for when nothing
+//! is drawn any more: when the main window is closed.
 
 use std::time::Duration;
 
@@ -37,12 +40,29 @@ unsafe extern "C" {
     fn mi_collect(force: bool);
 }
 
+// The system allocator of macOS has zones of its own, and this asks all of
+// them at once to give back what they can spare: a null zone means every
+// zone, and a goal of zero as much as they can.
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// Asks the malloc zones of the system to give back their free pages and
+    /// returns how many bytes they gave back.
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
 /// Gives the free memory of the program back to the system.
 pub fn give_back() {
-    // SAFETY: the function belongs to the mimalloc the program is linked with.
-    // It takes a plain value and gives nothing back, so there is nothing to
-    // keep in step with it.
-    unsafe { mi_collect(true) }
+    // SAFETY: the functions belong to the allocators the program uses: the
+    // mimalloc it is linked with and, on macOS, the C library of the system.
+    // They take plain values and give nothing back that has to be kept in
+    // step with them.
+    unsafe {
+        mi_collect(true);
+        #[cfg(target_os = "macos")]
+        {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
 }
 
 /// Gives the free memory back a moment after it is asked for.

@@ -6,6 +6,25 @@ trailer.
 
 ## Unreleased
 
+- **静默启动不显示 Dock 图标、关窗后补系统 malloc 区压力释放** ✓：静默启动（`silent-launch: true`、
+  没有主窗口）原来仍以 `Foreground` 注册在 Dock 里 ✓，用户要求没有主窗口就不要 Dock 图标 ✓。
+  现在 `src/main.rs` 在创建应用平台前从配置读一次 `silent-launch`（`ApplicationSettings::silent_launch_before_start` ✓，
+  与 `init` 同一套读法 ✓，文件缺失/损坏退回默认 false ✓），为 true 时在 macOS 上
+  `with_windowing(WindowingRequest::Headless)` ✓ —— gpui-fast 的 macOS 平台在 `NSApp.run` 之前就
+  `setActivationPolicy: Accessory` ✓，启动第一刻起不进 Dock ✓；从菜单栏打开主窗口时原有的
+  `show_in_dock`（`Regular` + 激活）把图标带回来 ✓，关窗 `hide_from_dock` 再消掉 ✓；托盘装不上时
+  即使静默启动也打开主窗口 ✓（避免无窗口无托盘）。`src/memory.rs` 的 `give_back()` 在既有
+  `mi_collect(true)` 之外补上 macOS 的 `malloc_zone_pressure_relief(null, 0)` ✓（系统 malloc 区 ✓，
+  后台线程 500 ms 与 3.5 s 各一次 ✓）。新增配置单元测试 ✓；四道门禁退出码都是 0 ✓：
+  **827 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；release 重建并原子安装 ✓（pid 17795 ✓，内核服务 pid 44193 未动 ✓）。
+  实机（`CGEvent` 右键菜单开主窗口 ✓、辅助功能按关闭按钮 ✓）：静默启动 `lsappinfo` 为
+  `UIElement` ✓（改前 `Foreground` ✓），开窗变 `Foreground` ✓、关窗回 `UIElement` ✓、进程与浮窗都在 ✓；
+  全新静默基线 footprint 21 MB / RSS 82,640 KB ✓ → 开主窗口 119 MB / 134,768 KB ✓ → 关窗 t+9
+  **46 MB / 126,864 KB** ✓（footprint −73 MB / −61% ✓，RSS −7,904 KB / −6% ✓）；关窗后
+  `Malloc Small` 13 MB（旧构建同场景 19 MB ✓，`IOAccelerator` 18 MB ✓）；第二轮开关 44 → 119 → 49 MB ✓
+  （`IOAccelerator` 21 MB ✓，已知每轮增加 ✓，`Malloc Small` 仍 13 MB ✓）。Dock 图标未目视 ✓
+  （以 `lsappinfo` 类型为准 ✓）；非静默启动分支未在场复测 ✓。规划与设计分别写在
+  `docs/plans/dock-icon-and-memory-relief.md` ✓、`docs/designs/dock-icon-and-memory-relief.md` ✓。
 - **菜单栏测速图标改走 objc 直设、刷新与浮窗对齐、浮窗熄屏也停** ✓：用户拍板改用基准里的 C 路径 ✓ ——
   `src/tray.rs` 新增 `set_menu_bar_picture` ✓：RGBA 像素直接装进 `NSBitmapImageRep` ✓，再放进
   `NSImage`（模板图 ✓、高 22pt 等比 ✓、`ImageLeft` ✓）设到 `NSStatusItem` 的按钮上 ✓，

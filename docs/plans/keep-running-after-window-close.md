@@ -2,6 +2,9 @@
 
 日期：2026-11-08
 
+> 后续（2026-12-15）：静默启动（`silent-launch: true`、没有主窗口）现在也从启动第一刻起就是 Accessory，
+> 不显示 Dock 图标，打开主窗口才切回 Regular；见 `docs/plans/dock-icon-and-memory-relief.md`。
+
 ## 目标
 
 1. 关闭主窗口后，程序继续运行：macOS 上留在菜单栏，Windows 上留在系统托盘。
