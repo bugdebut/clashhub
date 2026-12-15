@@ -209,6 +209,32 @@ pub fn paint_the_numbers(cx: &mut App) {
     let _ = cx;
 }
 
+/// The speed of one direction as the floating window writes it, without the
+/// arrow: `1.2 KB/s`, or `0 B/s` below the floor of the menu bar.
+///
+/// The floor comes from `core_stats::shown_rate`: the menu bar writes the same
+/// rates as `0B`, so the two displays never disagree while the machine is idle.
+/// The wording stays the one of the pages (`format_bytes`), only the floor is
+/// shared.
+pub fn speed_text(bytes: u64) -> String {
+    format!(
+        "{}/s",
+        crate::pages::components::core_charts::format_bytes(
+            crate::features::core_stats::shown_rate(bytes) as f64
+        )
+    )
+}
+
+/// One rate of the window as one line: the arrow and the speed.
+///
+/// The window of the system on macOS takes each line as a whole; the window of
+/// the framework on the other systems writes the arrow and the speed as two
+/// pieces and uses [`speed_text`] for the second one.
+#[cfg(target_os = "macos")]
+fn rate_label(arrow: char, bytes: u64) -> String {
+    format!("{arrow} {}", speed_text(bytes))
+}
+
 /// What the floating window shows at this moment.
 #[cfg(target_os = "macos")]
 fn labels(cx: &mut App) -> Labels {
@@ -254,14 +280,8 @@ fn labels(cx: &mut App) -> Labels {
         font,
     };
     Labels {
-        up: format!(
-            "\u{2191} {}/s",
-            crate::pages::components::core_charts::format_bytes(up as f64)
-        ),
-        down: format!(
-            "\u{2193} {}/s",
-            crate::pages::components::core_charts::format_bytes(down as f64)
-        ),
+        up: rate_label('\u{2191}', up),
+        down: rate_label('\u{2193}', down),
         score: match score {
             Some(score) => score.to_string(),
             None => "\u{2014}".to_string(),
@@ -376,7 +396,26 @@ pub fn has_to_be_put_back(miniaturized: bool, visible: bool, app_hidden: bool) -
 
 #[cfg(test)]
 mod tests {
-    use super::{has_to_be_put_back, place_in, HEIGHT, SIDE_GAP, WIDTH};
+    use super::{has_to_be_put_back, place_in, speed_text, HEIGHT, SIDE_GAP, WIDTH};
+
+    /// The floating window shows nothing under a kilobyte a second, like the
+    /// menu bar, and the same rate from there on.
+    #[test]
+    fn a_rate_below_a_kilobyte_is_written_as_zero() {
+        assert_eq!(speed_text(0), "0 B/s");
+        assert_eq!(speed_text(340), "0 B/s");
+        assert_eq!(speed_text(1023), "0 B/s");
+        assert_eq!(speed_text(1024), "1.0 KB/s");
+        assert_eq!(speed_text(1024 * 1024), "1.0 MB/s");
+    }
+
+    /// The line of the window of the system carries the arrow in front.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_line_carries_its_arrow() {
+        assert_eq!(super::rate_label('\u{2191}', 340), "\u{2191} 0 B/s");
+        assert_eq!(super::rate_label('\u{2193}', 2048), "\u{2193} 2.0 KB/s");
+    }
 
     /// The note goes to the top right corner of the display when it has never
     /// been moved ✓.

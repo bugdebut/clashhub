@@ -57,6 +57,26 @@ pub const MAX_SAMPLES: usize = 120;
 /// more.
 pub const MAX_CLOSED_CONNECTIONS: usize = 500;
 
+/// The rate under which the always-on displays show nothing.
+///
+/// An idle machine still has the heartbeat of its own programs going through
+/// the core, a few hundred bytes a second, and those change every second. The
+/// menu bar writes everything under a kilobyte a second as `0B` so that the
+/// picture is not drawn again every second for a number nobody reads
+/// (`docs/plans/menu-bar-speed-energy.md`); the floating window uses the same
+/// floor so that the two numbers agree
+/// (`docs/plans/floating-window-speed-floor.md`).
+pub const SHOWN_RATE_FLOOR: u64 = 1024;
+
+/// The rate the always-on displays show: zero below [`SHOWN_RATE_FLOOR`].
+pub fn shown_rate(bytes: u64) -> u64 {
+    if bytes < SHOWN_RATE_FLOOR {
+        0
+    } else {
+        bytes
+    }
+}
+
 /// The state of the connections of the core.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectionsState {
@@ -738,8 +758,8 @@ fn wait_before_retry(stop: &AtomicBool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        repaint_interval, ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS, MAX_SAMPLES,
-        REPAINT, REPAINT_SLOW,
+        repaint_interval, shown_rate, ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS,
+        MAX_SAMPLES, REPAINT, REPAINT_SLOW,
     };
     use crate::features::core_stats::connections::Snapshot;
     use crate::features::core_stats::traffic::{Memory, Traffic};
@@ -750,6 +770,17 @@ mod tests {
             start: start.to_string(),
             ..Default::default()
         }
+    }
+
+    /// The menu bar and the floating window show nothing under a kilobyte a
+    /// second, and the same rate from there on.
+    #[test]
+    fn a_rate_below_a_kilobyte_is_nothing_for_the_always_on_displays() {
+        assert_eq!(shown_rate(0), 0);
+        assert_eq!(shown_rate(1), 0);
+        assert_eq!(shown_rate(1023), 0);
+        assert_eq!(shown_rate(1024), 1024);
+        assert_eq!(shown_rate(1024 * 1024), 1024 * 1024);
     }
 
     #[test]
