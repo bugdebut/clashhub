@@ -133,17 +133,46 @@ const HIT: &str = "命中";
 /// The words the report uses for a thing that was not found.
 const NOT_FOUND: &str = "未检出";
 
-/// The words the report uses for an address that is not on a list.
-const NOT_LISTED: &str = "未命中";
+/// A signal IPOK found, as the result page shows it in a chip.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signal {
+    /// The words of the program for the signal ("近期有滥用记录").
+    pub label: String,
+    /// Whether the signal is good news (the relay) rather than a risk.
+    pub good: bool,
+}
 
-/// A service the address can be used with.
-const USABLE: &str = "可用";
+/// One scene of the result page, with its stars.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneRow {
+    /// The name of the scene ("TikTok", "跨境电商").
+    pub name: String,
+    /// How many stars the scene has, 0 to 5.
+    pub stars: u32,
+    /// The verdict in the words of the program ("IP 层不利证据较弱").
+    pub verdict: String,
+    /// The tone of the verdict ("suitable", "try", "risky").
+    pub tone: String,
+    /// Whether the datacenter cap applied ("机房封顶").
+    pub cap: Option<String>,
+}
 
-/// A service the address is partly held back from.
-const RESTRICTED: &str = "受限";
-
-/// A service the address cannot be used with.
-const BLOCKED: &str = "不可用";
+/// One source of the risk table, as the result page lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRow {
+    /// The name of the source ("ip-api", "IPOK-DB").
+    pub source: String,
+    /// Whether the source answered this time.
+    pub ok: bool,
+    /// Whether the answer of the source is stale.
+    pub stale: bool,
+    /// The risk the source gives the address, 0 to 100.
+    pub risk: Option<u32>,
+    /// Whether the source whitelists the address.
+    pub whitelisted: bool,
+    /// The positive flags of the source ("滥用记录", "机房", "代理").
+    pub flags: Vec<String>,
+}
 
 /// The report of the address the machine goes out by, as the card shows it.
 ///
@@ -151,6 +180,9 @@ const BLOCKED: &str = "不可用";
 /// program, and the cases the interface leaves out are left out here too. So the
 /// windows do not have to know what IPOK says, and a change of its document does
 /// not reach them.
+///
+/// The fields added after the first release carry `#[serde(default)]`, so a
+/// report kept on disk by an older run can still be read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// The address the report is about.
@@ -161,23 +193,53 @@ pub struct Report {
     pub place: String,
     /// The network the address belongs to ("AS48266 · Example Networks").
     pub network: String,
-    /// What the address is ("住宅", "机房", "移动"), when IPOK says.
+    /// What the address is ("家庭宽带", "数据中心 / 机房"), when IPOK says.
     pub kind: Option<String>,
-    /// How the address is used ("运营商"), when IPOK says.
+    /// How the address is used ("家庭宽带"), when IPOK says.
     pub usage: Option<String>,
+    /// The code IPOK writes for the use of the address ("ISP", "IDC").
+    #[serde(default)]
+    pub usage_code: Option<String>,
     /// The risk IPOK gives the address, from 0 to 100, where `a higher number
     /// is a worse address`.
     ///
     /// `None` when the sources did not have enough to go on: then there is no
     /// score at all, and the card says why instead of inventing one.
     pub score: Option<u32>,
-    /// The band of the score, in the words IPOK uses ("高风险").
+    /// The band of the score, in the words IPOK uses ("高风险", "证据不足").
     pub band: Option<String>,
-    /// The colour IPOK gives the band ("red", "orange", "green").
+    /// The colour IPOK gives the band ("red", "amber", "green", "emerald", "slate").
     pub tone: Option<String>,
+    /// The conclusion IPOK draws from the evidence.
+    #[serde(default)]
+    pub verdict: Option<String>,
+    /// What the band means for the address.
+    #[serde(default)]
+    pub consequence: Option<String>,
+    /// The signals IPOK found, as chips.
+    #[serde(default)]
+    pub signals: Vec<Signal>,
+    /// The scenes of the address, with their stars.
+    #[serde(default)]
+    pub scene_rows: Vec<SceneRow>,
+    /// What each source of IPOK found.
+    #[serde(default)]
+    pub source_rows: Vec<SourceRow>,
+    /// The streaming services, as a region reference.
+    #[serde(default)]
+    pub media: Vec<(String, String)>,
+    /// Whether the registration country and the place agree ("国家一致").
+    #[serde(default)]
+    pub native: Option<String>,
+    /// The countries the comparison is made of ("注册国 HK · 定位 HK").
+    #[serde(default)]
+    pub native_basis: Option<String>,
+    /// The names of the blocklists the address is on.
+    #[serde(default)]
+    pub blocklist_hits: Vec<String>,
     /// What the score is made of, as rows of a list.
     pub dimensions: Vec<(String, String)>,
-    /// What the detection found, as rows of a list.
+    /// What the detection found, as rows of a list (kept for older caches).
     pub risks: Vec<(String, String)>,
     /// What the address can be used for, as rows of a list.
     ///
@@ -199,6 +261,59 @@ impl Report {
     pub fn scored(&self) -> bool {
         self.score.is_some()
     }
+
+    /// The signal chips of the report.
+    ///
+    /// A cache written before the signals were kept has none; the findings of
+    /// the older report stand in for them then.
+    pub fn signal_rows(&self) -> Vec<Signal> {
+        if !self.signals.is_empty() {
+            return self.signals.clone();
+        }
+        if !self.scored() {
+            return Vec::new();
+        }
+        self.risks
+            .iter()
+            .filter(|(_, value)| value == HIT)
+            .map(|(label, _)| {
+                let (text, good) = match label.as_str() {
+                    "VPN" => ("检测到 VPN", false),
+                    "代理" => ("检测到代理", false),
+                    "Tor" => ("Tor 出口节点", false),
+                    "中继" => ("iCloud 私密转发", true),
+                    "机房段" => ("数据中心 / 机房 IP", false),
+                    "滥用记录" => ("近期有滥用记录", false),
+                    other => (other, false),
+                };
+                Signal {
+                    label: text.to_string(),
+                    good,
+                }
+            })
+            .collect()
+    }
+}
+
+/// What the band of a score means, in the words of the result page.
+pub fn band_consequence(tone: Option<&str>) -> String {
+    let text = match tone {
+        Some("emerald") => "本次返回的不利 IP 证据很弱；账号、设备、行为与平台政策另算。",
+        Some("green") | Some("success") | Some("low") => {
+            "本次返回的不利 IP 证据较弱；账号、设备、行为与平台政策另算。"
+        }
+        Some("amber") | Some("orange") | Some("warning") | Some("medium") => {
+            "本次返回的不利 IP 证据中等；账号、设备、行为与平台政策另算。"
+        }
+        Some("red") | Some("danger") | Some("high") => {
+            "本次返回的不利 IP 证据很强；账号、设备、行为与平台政策另算。"
+        }
+        Some("slate") | Some("muted") | Some("gray") | Some("grey") | None => {
+            "缺少可确认时效的有效风险证据；缺席、过期或未知不能证明安全。"
+        }
+        Some(_) => "本站已汇总本次返回的 IP 层证据，详见下方评分与信号。",
+    };
+    text.to_string()
 }
 
 /// The document IPOK answers with.
@@ -233,7 +348,15 @@ struct Wire {
     #[serde(default)]
     services: Vec<Service>,
     #[serde(default)]
+    media: Vec<Service>,
+    #[serde(default)]
     sources: Vec<Source>,
+    #[serde(default)]
+    signals: Vec<String>,
+    #[serde(default)]
+    rdap: Rdap,
+    #[serde(default, rename = "nativeType")]
+    native_type: Option<String>,
     #[serde(default)]
     quota: Option<Quota>,
 }
@@ -277,6 +400,17 @@ struct Assessment {
 struct Breakdown {
     #[serde(default, rename = "weightedAvg")]
     weighted_avg: Option<u32>,
+    #[serde(default)]
+    floors: Vec<Floor>,
+}
+
+/// One hard floor the score was raised to.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Floor {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    floor: u32,
 }
 
 /// The blacklists the address was looked up in.
@@ -284,6 +418,17 @@ struct Breakdown {
 struct Blocklist {
     #[serde(default)]
     listed: Vec<String>,
+    #[serde(default)]
+    checked: Option<u32>,
+    #[serde(default)]
+    total: Option<u32>,
+}
+
+/// The registration data of the address.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Rdap {
+    #[serde(default)]
+    country: Option<String>,
 }
 
 /// The addresses around this one.
@@ -311,6 +456,8 @@ struct Band {
 struct SharedUsers {
     #[serde(default)]
     range: Option<String>,
+    #[serde(default)]
+    quality: Option<String>,
 }
 
 /// What the address can be used for.
@@ -319,7 +466,11 @@ struct Scenario {
     #[serde(default)]
     key: String,
     #[serde(default)]
+    stars: Option<u32>,
+    #[serde(default)]
     verdict: Option<String>,
+    #[serde(default)]
+    cap: Option<String>,
 }
 
 /// A service the address is judged by.
@@ -336,6 +487,14 @@ struct Service {
 /// What one source of IPOK found.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Source {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    ok: Option<bool>,
+    #[serde(default)]
+    stale: Option<bool>,
+    #[serde(default)]
+    risk: Option<u32>,
     #[serde(default)]
     flags: Option<Flags>,
 }
@@ -355,6 +514,12 @@ struct Flags {
     relay: Option<bool>,
     #[serde(default)]
     hosting: Option<bool>,
+    #[serde(default)]
+    mobile: Option<bool>,
+    #[serde(default)]
+    bot: Option<bool>,
+    #[serde(default)]
+    whitelisted: Option<bool>,
 }
 
 /// How much of the day's budget is left.
@@ -381,11 +546,41 @@ impl Report {
     fn from_wire(wire: Wire) -> Report {
         let scored = wire.risk_assessment.score_available;
         let score = if scored { wire.risk } else { None };
-        let band = wire
-            .purity_band
-            .as_ref()
-            .and_then(|band| band.label.clone());
-        let tone = wire.purity_band.as_ref().and_then(|band| band.tone.clone());
+        let hosting = wire.ip_type.as_deref() == Some("hosting")
+            || wire.usage_type.as_deref() == Some("hosting")
+            || wire.usage_type.as_deref() == Some("datacenter")
+            || wire.signals.iter().any(|signal| signal == "hosting");
+        let mut band = if scored {
+            wire.purity_band
+                .as_ref()
+                .and_then(|band| band.label.clone())
+        } else {
+            None
+        };
+        let mut tone = if scored {
+            wire.purity_band.as_ref().and_then(|band| band.tone.clone())
+        } else {
+            None
+        };
+        if scored {
+            if let Some(risk) = score {
+                let (fallback_band, fallback_tone) = band_of(risk, hosting);
+                if band.is_none() {
+                    band = Some(fallback_band.to_string());
+                }
+                if tone.is_none() {
+                    tone = Some(fallback_tone.to_string());
+                }
+            }
+        }
+        if !scored || tone.is_none() {
+            tone = Some("slate".to_string());
+            band = Some("证据不足".to_string());
+        }
+        let tone = tone.unwrap_or_else(|| "slate".to_string());
+        let band = band.unwrap_or_default();
+        let (native, native_basis) = native_of(&wire);
+        let dimensions = dimensions_of(&wire, native.as_deref(), native_basis.as_deref());
         let notes = notes_of(&wire);
         Report {
             ip: wire.geo.ip.clone().unwrap_or_default(),
@@ -394,13 +589,33 @@ impl Report {
             network: network_of(&wire.geo),
             kind: wire.ip_type.as_deref().and_then(kind_of),
             usage: wire.usage_type.as_deref().and_then(usage_of),
+            usage_code: usage_code_of(wire.usage_type.as_deref()),
             score,
-            band,
-            tone,
-            dimensions: dimensions_of(&wire),
-            risks: risks_of(&wire.sources),
+            band: Some(band),
+            tone: Some(tone.clone()),
+            verdict: verdict_of(
+                scored,
+                Some(tone.as_str()),
+                wire.usage_type.as_deref(),
+                wire.native_type.as_deref(),
+                &wire.signals,
+            ),
+            consequence: Some(band_consequence(Some(tone.as_str()))),
+            signals: signals_of(&wire.signals),
             // The interface does not judge the scenes of an address it cannot
             // score, and it says so by leaving them out.
+            scene_rows: if scored {
+                scene_rows_of(wire.scenarios.as_deref().unwrap_or(&[]))
+            } else {
+                Vec::new()
+            },
+            source_rows: source_rows_of(&wire.sources),
+            media: services_of(&wire.media),
+            native,
+            native_basis,
+            blocklist_hits: wire.blocklist.listed.clone(),
+            dimensions,
+            risks: risks_of(&wire.sources),
             scenes: if scored {
                 scenes_of(wire.scenarios.as_deref().unwrap_or(&[]))
             } else {
@@ -466,10 +681,10 @@ fn network_of(geo: &Geo) -> String {
 /// What the address is, in the words of the program.
 fn kind_of(kind: &str) -> Option<String> {
     let text = match kind {
-        "residential" => "住宅",
-        "hosting" => "机房",
-        "mobile" => "移动",
-        "business" => "企业",
+        "residential" => "家庭宽带",
+        "hosting" => "数据中心 / 机房",
+        "mobile" => "移动蜂窝",
+        "business" => "商业宽带",
         "unknown" | "" => return None,
         other => return Some(other.to_string()),
     };
@@ -479,47 +694,284 @@ fn kind_of(kind: &str) -> Option<String> {
 /// How the address is used, in the words of the program.
 fn usage_of(usage: &str) -> Option<String> {
     let text = match usage {
-        "isp" => "运营商",
-        "hosting" | "datacenter" => "机房",
-        "business" => "企业",
+        "isp" => "家庭宽带",
+        "dual_isp" => "静态住宅",
+        "hosting" | "datacenter" => "数据中心 / 机房",
+        "mobile" => "移动蜂窝",
+        "business" => "商业 / 企业",
         "education" => "教育网",
+        "government" => "政府",
         "unknown" | "" => return None,
         other => return Some(other.to_string()),
     };
     Some(text.to_string())
 }
 
-/// The rows of what the score is made of.
-fn dimensions_of(wire: &Wire) -> Vec<(String, String)> {
+/// The short code IPOK writes for the use of the address.
+fn usage_code_of(usage: Option<&str>) -> Option<String> {
+    let usage = usage?;
+    let text = match usage {
+        "isp" => "ISP",
+        "dual_isp" => "双ISP",
+        "business" => "BUS",
+        "hosting" | "datacenter" => "IDC",
+        "mobile" => "MOB",
+        "education" => "EDU",
+        "government" => "GOV",
+        "unknown" | "" => "N/A",
+        other => other,
+    };
+    Some(text.to_string())
+}
+
+/// The band of a score, by the thresholds of the result page.
+fn band_of(risk: u32, hosting: bool) -> (&'static str, &'static str) {
+    match risk {
+        0..=14 if hosting => ("较低风险迹象 · 机房", "green"),
+        0..=14 => ("低风险迹象", "emerald"),
+        15..=49 => ("较低风险迹象", "green"),
+        50..=69 => ("警惕", "amber"),
+        _ => ("高风险", "red"),
+    }
+}
+
+/// Whether the registration country and the place agree, and the two sides.
+fn native_of(wire: &Wire) -> (Option<String>, Option<String>) {
+    let place = wire
+        .geo
+        .country_code
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    let registered = wire
+        .rdap
+        .country
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    if place.is_empty() || registered.is_empty() {
+        return (Some("无法比较".to_string()), None);
+    }
+    let label = if place == registered {
+        "国家一致"
+    } else {
+        "国家不同"
+    };
+    (
+        Some(label.to_string()),
+        Some(format!("注册国 {registered} · 定位 {place}")),
+    )
+}
+
+/// The conclusion of the result page, from the evidence it was drawn from.
+fn verdict_of(
+    scored: bool,
+    tone: Option<&str>,
+    usage_type: Option<&str>,
+    native_type: Option<&str>,
+    signals: &[String],
+) -> Option<String> {
+    let has = |key: &str| signals.iter().any(|signal| signal == key);
+    let text = if !scored {
+        "证据不足，暂不能判断当前风险；下方保留已有观测和缺失状态。"
+    } else {
+        let tone = tone.unwrap_or_default();
+        let proxy_vpn = has("proxy") || has("vpn");
+        if has("tor") {
+            "Tor 出口节点——IP 层匿名信号很强；许多服务通常限制 Tor，但本站未实测具体平台结果。"
+        } else if has("abuser") {
+            "该 IP 有滥用举报记录——本站观察到较强不利 IP 证据，不能单独推断账号或操作结果。"
+        } else if proxy_vpn {
+            "检测到代理 / VPN 信号——这是明确的 IP 层出口特征，不是具体平台实测。"
+        } else if usage_type == Some("hosting") || usage_type == Some("datacenter") {
+            if tone == "red" || tone == "amber" {
+                "机房 / 数据中心 IP 且伴随其他风险信号——本站观察到较强不利 IP 证据。"
+            } else {
+                "机房 / 数据中心 IP——这是非住宅环境信号，不等于欺诈或平台封禁。"
+            }
+        } else if usage_type == Some("mobile") {
+            "移动蜂窝 IP——共享与地址轮换是网络拓扑特征，不代表 IP 一定干净或受限。"
+        } else if matches!(
+            usage_type,
+            Some("business") | Some("education") | Some("government")
+        ) {
+            "商业 / 机构 IP——这是网络用途分类，不代表具体平台适用性。"
+        } else if tone == "emerald" || tone == "green" {
+            if native_type == Some("native") {
+                "住宅标签且注册国与定位国一致；本次不利 IP 证据较弱，但不保证平台结果。"
+            } else {
+                "住宅标签且本次不利 IP 证据较弱；账号、设备、行为与平台政策仍需另行判断。"
+            }
+        } else if tone == "amber" {
+            "住宅标签但存在不利 IP 信号——请结合下方证据判断。"
+        } else {
+            "本站已汇总本次返回的 IP 层证据，详见下方评分与信号。"
+        }
+    };
+    Some(text.to_string())
+}
+
+/// The words of the program for one signal of the interface.
+fn signal_label(key: &str) -> &str {
+    match key {
+        "tor" => "Tor 出口节点",
+        "blocklisted" => "命中垃圾黑名单",
+        "proxy" => "检测到代理",
+        "vpn" => "检测到 VPN",
+        "hosting" => "数据中心 / 机房 IP",
+        "bot" => "疑似自动化 / 爬虫",
+        "abuser" => "近期有滥用记录",
+        "mobile" => "移动蜂窝网络",
+        "block" => "同段连坐风险",
+        "relay" => "iCloud 私密转发",
+        other => other,
+    }
+}
+
+/// The signal chips of the document.
+fn signals_of(signals: &[String]) -> Vec<Signal> {
+    signals
+        .iter()
+        .map(|key| Signal {
+            label: signal_label(key).to_string(),
+            good: key == "relay",
+        })
+        .collect()
+}
+
+/// The words of the program for one hard floor of the score.
+fn floor_label(key: &str) -> Option<&'static str> {
+    let label = match key {
+        "tor" => "Tor 出口节点",
+        "blocklisted" => "命中垃圾 / 滥用黑名单",
+        "proxyVpn" => "检测到代理 / VPN",
+        "abuser" => "近期滥用记录",
+        "hosting" => "数据中心 / 机房",
+        "block" => "同段大面积被标记（连坐）",
+        _ => return None,
+    };
+    Some(label)
+}
+
+/// The words of the program for how many people share the address.
+fn shared_quality_of(quality: &str) -> Option<String> {
+    let text = match quality {
+        "good" => "较好",
+        "ok" => "一般",
+        "poor" => "较差",
+        "unknown" => "未知",
+        other if !other.is_empty() => other,
+        _ => return None,
+    };
+    Some(text.to_string())
+}
+
+/// The rows of what the score is made of, in the words of the result page.
+fn dimensions_of(
+    wire: &Wire,
+    native: Option<&str>,
+    native_basis: Option<&str>,
+) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     if let Some(average) = wire.breakdown.weighted_avg {
-        rows.push(("来源评分".to_string(), average.to_string()));
+        rows.push(("多源加权平均".to_string(), average.to_string()));
     }
-    // A count is read as a count of findings, so the row of nothing found says
-    // "未命中" rather than "5 项未命中": the second one would be coloured as if
-    // five things had been found ✓.
+    if !wire.breakdown.floors.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        for floor in &wire.breakdown.floors {
+            if let Some(label) = floor_label(&floor.key) {
+                parts.push(format!("{label} {}", floor.floor));
+            }
+        }
+        if !parts.is_empty() {
+            rows.push(("硬性下限".to_string(), parts.join(" · ")));
+        }
+    }
     let listed = wire.blocklist.listed.len();
-    let text = if listed == 0 {
-        NOT_LISTED.to_string()
-    } else {
-        format!("{listed} 项{HIT}")
-    };
-    rows.push(("黑名单".to_string(), text));
-    if let Some(segment) = &wire.segment {
-        let text = match (segment.flagged, segment.total, segment.verdict.as_deref()) {
-            (Some(flagged), Some(total), _) if flagged > 0 => format!("{flagged}/{total} {HIT}"),
-            (_, _, Some("clean")) => "干净".to_string(),
-            (_, _, Some(other)) => other.to_string(),
-            (_, _, None) => "未测".to_string(),
+    let checked = wire.blocklist.checked.unwrap_or(0);
+    let total = wire.blocklist.total.unwrap_or(checked);
+    if listed > 0 {
+        let of = if checked > 0 { checked } else { total };
+        rows.push(("黑名单".to_string(), format!("命中 {listed} / {of} 个列表")));
+    } else if checked > 0 && checked == total {
+        rows.push((
+            "黑名单".to_string(),
+            "✓ 已完成查询的列表均未命中".to_string(),
+        ));
+    } else if checked > 0 {
+        rows.push((
+            "黑名单".to_string(),
+            format!("仅 {checked} / {total} 个列表返回有效结果，不能据此判定全部未命中"),
+        ));
+    }
+    if let Some(native) = native {
+        let text = match native_basis {
+            Some(basis) if !basis.is_empty() => format!("{native} · {basis}"),
+            _ => native.to_string(),
         };
-        rows.push(("号段".to_string(), text));
+        rows.push(("注册地与定位比较".to_string(), text));
+    }
+    if let Some(segment) = &wire.segment {
+        let verdict = match segment.verdict.as_deref() {
+            Some("clean") => "邻里干净",
+            Some("ok") => "邻里尚可",
+            Some("dirty") => "邻里偏脏",
+            Some("toxic") => "高连坐风险",
+            Some(other) if !other.is_empty() => other,
+            _ => "未测",
+        };
+        let text = match (segment.flagged, segment.total) {
+            (Some(flagged), Some(total)) => format!("{verdict} · {flagged}/{total}"),
+            _ => verdict.to_string(),
+        };
+        rows.push(("C 段邻居".to_string(), text));
     }
     if let Some(shared) = &wire.shared_users {
         if let Some(range) = shared.range.as_deref().filter(|range| !range.is_empty()) {
-            rows.push(("共享用户".to_string(), format!("{range} 人")));
+            let text = match shared.quality.as_deref().and_then(shared_quality_of) {
+                Some(quality) => format!("{range} 人 · {quality}"),
+                None => format!("{range} 人"),
+            };
+            rows.push(("共享人数".to_string(), text));
         }
     }
     rows
+}
+
+/// The source table of the result page: what each source found.
+fn source_rows_of(sources: &[Source]) -> Vec<SourceRow> {
+    sources
+        .iter()
+        .filter(|source| !source.source.is_empty())
+        .map(|source| {
+            let flags = source.flags.clone().unwrap_or_default();
+            let mut labels: Vec<String> = Vec::new();
+            for (found, label) in [
+                (flags.relay, "iCloud 私密转发"),
+                (flags.proxy, "代理"),
+                (flags.vpn, "VPN"),
+                (flags.tor, "Tor"),
+                (flags.hosting, "机房"),
+                (flags.mobile, "移动网络"),
+                (flags.bot, "爬虫"),
+                (flags.abuser, "滥用记录"),
+            ] {
+                if found == Some(true) {
+                    labels.push(label.to_string());
+                }
+            }
+            SourceRow {
+                source: source.source.clone(),
+                ok: source.ok.unwrap_or(true),
+                stale: source.stale.unwrap_or(false),
+                risk: source.risk,
+                whitelisted: flags.whitelisted == Some(true),
+                flags: labels,
+            }
+        })
+        .collect()
 }
 
 /// The rows of what the detection found.
@@ -573,33 +1025,104 @@ fn scenes_of(scenarios: &[Scenario]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The name of a scene, in the words of the program.
+/// The scenes of the result page, with their stars and verdicts.
+fn scene_rows_of(scenarios: &[Scenario]) -> Vec<SceneRow> {
+    scenarios
+        .iter()
+        .map(|scenario| {
+            let (verdict, tone) = scene_verdict(scenario.verdict.as_deref());
+            SceneRow {
+                name: scene_name(&scenario.key),
+                stars: scenario.stars.unwrap_or(0).min(5),
+                verdict,
+                tone,
+                cap: scenario
+                    .cap
+                    .as_deref()
+                    .filter(|cap| !cap.is_empty())
+                    .map(|cap| {
+                        if cap == "datacenter" {
+                            "机房封顶".to_string()
+                        } else {
+                            cap.to_string()
+                        }
+                    }),
+            }
+        })
+        .collect()
+}
+
+/// The name of a scene, in the words of the result page.
 fn scene_name(key: &str) -> String {
     let text = match key {
-        "tiktok" => "抖音",
-        "ecommerce" => "电商",
-        "social" => "社媒",
+        "tiktok" => "TikTok",
+        "ecommerce" => "跨境电商",
+        "social" => "社媒运营",
         "ai" => "AI 应用",
-        "netflix" => "流媒体",
+        "netflix" => "Netflix",
         "paypal" => "PayPal",
-        "stripe" => "收款",
-        "prolific" => "问卷",
-        "steam" => "游戏",
-        "google" => "谷歌",
-        "telegram" => "电报",
+        "stripe" => "Stripe",
+        "prolific" => "Prolific",
+        "steam" => "Steam",
+        "google" => "Google",
+        "telegram" => "Telegram",
         other => other,
     };
     text.to_string()
 }
 
-/// What the verdict of a scene means, in the words of the program.
+/// The verdict of a scene and its tone, in the words of the result page.
+fn scene_verdict(verdict: Option<&str>) -> (String, String) {
+    match verdict {
+        Some("suitable") | Some("good") | Some("ok") => {
+            ("IP 层不利证据较弱".to_string(), "suitable".to_string())
+        }
+        Some("try") | Some("fair") | Some("caution") => {
+            ("IP 层证据中等".to_string(), "try".to_string())
+        }
+        Some("risky") | Some("poor") | Some("bad") => {
+            ("IP 层不利证据较强".to_string(), "risky".to_string())
+        }
+        Some(other) if !other.is_empty() => (other.to_string(), other.to_string()),
+        _ => ("未测".to_string(), "unknown".to_string()),
+    }
+}
+
+/// What the verdict of a scene means, in the words of the result page.
 fn verdict_text(verdict: Option<&str>) -> String {
-    let text = match verdict {
-        Some("suitable") | Some("good") | Some("ok") => USABLE,
-        Some("try") | Some("fair") | Some("caution") => "可试",
-        Some("risky") | Some("poor") | Some("bad") => "不宜",
-        Some(other) if !other.is_empty() => other,
-        _ => "未测",
+    scene_verdict(verdict).0
+}
+
+/// The name of a service, from the interface or the key it is known by.
+fn service_name(service: &Service) -> String {
+    if let Some(name) = service.name.as_deref().filter(|name| !name.is_empty()) {
+        return name.to_string();
+    }
+    let name = match service.key.as_str() {
+        "chatgpt" => "ChatGPT",
+        "claude" => "Claude",
+        "gemini" => "Gemini",
+        "netflix" => "Netflix",
+        "youtube" => "YouTube",
+        "spotify" => "Spotify",
+        "tiktok" => "TikTok",
+        "disney" => "Disney+",
+        "prime" => "Prime Video",
+        "hbo" => "Max",
+        "apple" => "Apple TV+",
+        other => other,
+    };
+    name.to_string()
+}
+
+/// What a service or media status means, in the words of the result page.
+fn service_status(status: Option<&str>) -> String {
+    let text = match status {
+        Some("ok") | Some("available") | Some("clean") => "地区名单已列入",
+        Some("restricted") | Some("partial") | Some("limited") => "地区有条件 / IP 层需留意",
+        Some("blocked") | Some("unavailable") => "地区未列入 / 已知限制",
+        Some("unknown") | Some("") | None => "未知",
+        Some(other) => other,
     };
     text.to_string()
 }
@@ -609,19 +1132,10 @@ fn services_of(services: &[Service]) -> Vec<(String, String)> {
     services
         .iter()
         .map(|service| {
-            let name = service
-                .name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&service.key);
-            let text = match service.status.as_deref() {
-                Some("ok") | Some("available") | Some("clean") => USABLE,
-                Some("restricted") | Some("partial") | Some("limited") => RESTRICTED,
-                Some("blocked") | Some("unavailable") => BLOCKED,
-                Some(other) if !other.is_empty() => other,
-                _ => "未测",
-            };
-            (name.to_string(), text.to_string())
+            (
+                service_name(service),
+                service_status(service.status.as_deref()),
+            )
         })
         .collect()
 }
@@ -631,12 +1145,15 @@ fn notes_of(wire: &Wire) -> Vec<String> {
     let mut notes: Vec<String> = Vec::new();
     for reason in &wire.risk_assessment.reasons {
         let text = match reason.as_str() {
-            "source_missing" => "有数据源没答上来",
+            "source_missing" | "source_unavailable" => "有数据源没答上来",
             "independence_unverified" => "数据源独立性未验证",
-            "blocklisted" => "在被监测的黑名单里",
-            "abuser" => "有滥用记录",
-            "tor" => "命中 Tor 出口",
-            "hosting" => "属于机房号段",
+            "blocklisted" => "命中垃圾 / 滥用黑名单 (DNSBL)",
+            "abuser" => "近期被举报为滥用源（垃圾 / 攻击）",
+            "tor" => "该 IP 是 Tor 出口节点",
+            "proxy" => "检测到代理 / VPN 出口信号",
+            "datacenter" | "hosting" => "属于数据中心 / 机房线路，非住宅",
+            "broadcast" => "注册国与定位国字段不同；不能据此推断转发或广播",
+            "segment" => "本站按非 blanket /24 段级被标记比例计入环境下限",
             other => other,
         };
         if !notes.iter().any(|note| note == text) {
@@ -1259,8 +1776,9 @@ mod tests {
         assert_eq!(report.country_code, "HK");
         assert_eq!(report.place, "Tsuen Wan · Hong Kong");
         assert_eq!(report.network, "AS48266 · Example Networks");
-        assert_eq!(report.kind.as_deref(), Some("住宅"));
-        assert_eq!(report.usage.as_deref(), Some("运营商"));
+        assert_eq!(report.kind.as_deref(), Some("家庭宽带"));
+        assert_eq!(report.usage.as_deref(), Some("家庭宽带"));
+        assert_eq!(report.usage_code.as_deref(), Some("ISP"));
         assert_eq!(report.score, Some(70));
         assert_eq!(report.band.as_deref(), Some("高风险"));
         assert_eq!(report.tone.as_deref(), Some("red"));
@@ -1273,17 +1791,83 @@ mod tests {
     }
 
     #[test]
+    fn the_report_carries_the_verdict_of_the_result_page() {
+        let report = parse(DOCUMENT).expect("the report");
+        assert!(report
+            .verdict
+            .as_deref()
+            .expect("the verdict")
+            .contains("滥用举报记录"));
+        assert!(report
+            .consequence
+            .as_deref()
+            .expect("the consequence")
+            .contains("很强"));
+        assert_eq!(
+            report.signals,
+            vec![
+                Signal {
+                    label: "命中垃圾黑名单".to_string(),
+                    good: false,
+                },
+                Signal {
+                    label: "近期有滥用记录".to_string(),
+                    good: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn what_the_score_is_made_of_is_written_down() {
         let report = parse(DOCUMENT).expect("the report");
         assert_eq!(
             report.dimensions,
             vec![
-                ("来源评分".to_string(), "27".to_string()),
-                ("黑名单".to_string(), "1 项命中".to_string()),
-                ("号段".to_string(), "干净".to_string()),
-                ("共享用户".to_string(), "1-5 人".to_string()),
+                ("多源加权平均".to_string(), "27".to_string()),
+                (
+                    "硬性下限".to_string(),
+                    "命中垃圾 / 滥用黑名单 70 · 近期滥用记录 55".to_string()
+                ),
+                ("黑名单".to_string(), "命中 1 / 5 个列表".to_string()),
+                (
+                    "注册地与定位比较".to_string(),
+                    "国家一致 · 注册国 HK · 定位 HK".to_string()
+                ),
+                ("C 段邻居".to_string(), "邻里干净 · 0/256".to_string()),
+                ("共享人数".to_string(), "1-5 人 · 较好".to_string()),
             ]
         );
+        assert_eq!(report.native.as_deref(), Some("国家一致"));
+        assert_eq!(report.native_basis.as_deref(), Some("注册国 HK · 定位 HK"));
+        assert_eq!(report.blocklist_hits, vec!["S5H".to_string()]);
+    }
+
+    #[test]
+    fn a_blacklist_nothing_was_found_on_says_so_without_a_count() {
+        // A count of findings is coloured as bad news, so nothing found must not
+        // be written as a count.
+        let document = r#"{"blocklist": {"listed": [], "checked": 5, "total": 5}}"#;
+        let report = parse(document).expect("the report");
+        assert_eq!(
+            report.dimensions,
+            vec![
+                (
+                    "黑名单".to_string(),
+                    "✓ 已完成查询的列表均未命中".to_string()
+                ),
+                ("注册地与定位比较".to_string(), "无法比较".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blacklist_that_only_answered_in_part_does_not_claim_a_clean_bill() {
+        let document = r#"{"blocklist": {"listed": [], "checked": 2, "total": 5}}"#;
+        let report = parse(document).expect("the report");
+        assert!(report.dimensions.iter().any(|(label, value)| {
+            label == "黑名单" && value.contains("仅 2 / 5 个列表返回有效结果")
+        }));
     }
 
     #[test]
@@ -1303,14 +1887,36 @@ mod tests {
     }
 
     #[test]
-    fn a_blacklist_nothing_was_found_on_says_so_without_a_count() {
-        // A count of findings is coloured as bad news, so nothing found must not
-        // be written as a count.
-        let document = r#"{"blocklist": {"listed": [], "checked": 5}}"#;
-        let report = parse(document).expect("the report");
+    fn the_sources_are_listed_with_what_each_one_found() {
+        let report = parse(DOCUMENT).expect("the report");
         assert_eq!(
-            report.dimensions,
-            vec![("黑名单".to_string(), "未命中".to_string())]
+            report.source_rows,
+            vec![
+                SourceRow {
+                    source: "ip-api".to_string(),
+                    ok: true,
+                    stale: false,
+                    risk: Some(10),
+                    whitelisted: false,
+                    flags: Vec::new(),
+                },
+                SourceRow {
+                    source: "StopForumSpam".to_string(),
+                    ok: true,
+                    stale: false,
+                    risk: Some(73),
+                    whitelisted: false,
+                    flags: vec!["滥用记录".to_string()],
+                },
+                SourceRow {
+                    source: "IPOK-DB".to_string(),
+                    ok: true,
+                    stale: false,
+                    risk: Some(0),
+                    whitelisted: false,
+                    flags: Vec::new(),
+                },
+            ]
         );
     }
 
@@ -1320,14 +1926,51 @@ mod tests {
         assert_eq!(report.scenes.len(), 11);
         assert_eq!(
             report.scenes.first(),
-            Some(&("抖音".to_string(), "可用".to_string()))
+            Some(&("TikTok".to_string(), "IP 层不利证据较弱".to_string()))
         );
+        assert_eq!(report.scene_rows.len(), 11);
+        assert_eq!(
+            report.scene_rows.first(),
+            Some(&SceneRow {
+                name: "TikTok".to_string(),
+                stars: 4,
+                verdict: "IP 层不利证据较弱".to_string(),
+                tone: "suitable".to_string(),
+                cap: None,
+            })
+        );
+        assert!(report
+            .scene_rows
+            .iter()
+            .any(|row| row.name == "AI 应用" && row.stars == 1 && row.tone == "risky"));
+        assert!(report
+            .scene_rows
+            .iter()
+            .any(|row| row.name == "Telegram" && row.tone == "try"));
         assert_eq!(
             report.services,
             vec![
-                ("ChatGPT".to_string(), "不可用".to_string()),
-                ("Claude".to_string(), "不可用".to_string()),
-                ("Gemini".to_string(), "受限".to_string()),
+                ("ChatGPT".to_string(), "地区未列入 / 已知限制".to_string()),
+                ("Claude".to_string(), "地区未列入 / 已知限制".to_string()),
+                ("Gemini".to_string(), "地区有条件 / IP 层需留意".to_string()),
+            ]
+        );
+        assert_eq!(
+            report.media,
+            vec![
+                (
+                    "Netflix".to_string(),
+                    "地区有条件 / IP 层需留意".to_string()
+                ),
+                (
+                    "YouTube".to_string(),
+                    "地区有条件 / IP 层需留意".to_string()
+                ),
+                (
+                    "Spotify".to_string(),
+                    "地区有条件 / IP 层需留意".to_string()
+                ),
+                ("TikTok".to_string(), "地区未列入 / 已知限制".to_string()),
             ]
         );
     }
@@ -1339,14 +1982,163 @@ mod tests {
         let report = parse(&document).expect("the report");
         assert_eq!(report.score, None, "the old risk number is not a verdict");
         assert!(!report.scored());
+        assert_eq!(report.band.as_deref(), Some("证据不足"));
+        assert_eq!(report.tone.as_deref(), Some("slate"));
         assert!(
             report.scenes.is_empty(),
             "the scenes of an address that could not be judged are not shown"
         );
+        assert!(report.scene_rows.is_empty());
         // The rows of the sources keep being shown: they are evidence, not a
         // verdict.
         assert!(!report.risks.is_empty());
         assert!(report.notes.iter().any(|note| note.contains("没有总分")));
+        assert!(report
+            .verdict
+            .as_deref()
+            .expect("the verdict")
+            .contains("证据不足"));
+        assert!(report
+            .consequence
+            .as_deref()
+            .expect("the consequence")
+            .contains("缺席"));
+    }
+
+    #[test]
+    fn a_band_missing_from_the_document_is_written_from_the_thresholds() {
+        let parse_risk = |document: &str| parse(document).expect("the report");
+        let low = parse_risk(r#"{"risk": 5, "riskAssessment": {"scoreAvailable": true}}"#);
+        assert_eq!(low.band.as_deref(), Some("低风险迹象"));
+        assert_eq!(low.tone.as_deref(), Some("emerald"));
+        let lower = parse_risk(r#"{"risk": 30, "riskAssessment": {"scoreAvailable": true}}"#);
+        assert_eq!(lower.band.as_deref(), Some("较低风险迹象"));
+        assert_eq!(lower.tone.as_deref(), Some("green"));
+        let caution = parse_risk(r#"{"risk": 55, "riskAssessment": {"scoreAvailable": true}}"#);
+        assert_eq!(caution.band.as_deref(), Some("警惕"));
+        assert_eq!(caution.tone.as_deref(), Some("amber"));
+        let hosting = parse_risk(
+            r#"{"risk": 10, "ipType": "hosting", "riskAssessment": {"scoreAvailable": true}}"#,
+        );
+        assert_eq!(hosting.band.as_deref(), Some("较低风险迹象 · 机房"));
+        assert_eq!(hosting.tone.as_deref(), Some("green"));
+    }
+
+    #[test]
+    fn the_band_the_site_gives_is_kept() {
+        let document = r#"{
+            "risk": 70,
+            "purityBand": { "label": "警惕", "tone": "amber" },
+            "riskAssessment": { "scoreAvailable": true }
+        }"#;
+        let report = parse(document).expect("the report");
+        assert_eq!(report.band.as_deref(), Some("警惕"));
+        assert_eq!(report.tone.as_deref(), Some("amber"));
+        assert!(report
+            .consequence
+            .as_deref()
+            .expect("the sentence")
+            .contains("中等"));
+    }
+
+    #[test]
+    fn the_registration_country_and_the_place_are_compared() {
+        let document = r#"{"geo": {"countryCode": "HK"}, "rdap": {"country": "GB"}}"#;
+        let report = parse(document).expect("the report");
+        assert_eq!(report.native.as_deref(), Some("国家不同"));
+        assert_eq!(report.native_basis.as_deref(), Some("注册国 GB · 定位 HK"));
+        assert!(report
+            .dimensions
+            .iter()
+            .any(|(label, value)| label == "注册地与定位比较" && value.contains("国家不同")));
+    }
+
+    #[test]
+    fn a_scene_keeps_its_stars_and_its_cap() {
+        let document = r#"{
+            "risk": 20,
+            "riskAssessment": { "scoreAvailable": true },
+            "scenarios": [{ "key": "ai", "stars": 9, "verdict": "risky", "cap": "datacenter" }]
+        }"#;
+        let report = parse(document).expect("the report");
+        assert_eq!(
+            report.scene_rows,
+            vec![SceneRow {
+                name: "AI 应用".to_string(),
+                stars: 5,
+                verdict: "IP 层不利证据较强".to_string(),
+                tone: "risky".to_string(),
+                cap: Some("机房封顶".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_verdict_follows_the_evidence() {
+        let text = |tone: &str, usage: Option<&str>, native: Option<&str>, signals: &[&str]| {
+            let owned: Vec<String> = signals.iter().map(|signal| signal.to_string()).collect();
+            verdict_of(true, Some(tone), usage, native, &owned).expect("the verdict")
+        };
+        assert!(verdict_of(false, Some("slate"), None, None, &[])
+            .expect("the verdict")
+            .contains("证据不足"));
+        assert!(text("red", Some("isp"), None, &["tor"]).contains("Tor 出口节点"));
+        assert!(text("red", Some("isp"), None, &["abuser"]).contains("滥用举报记录"));
+        assert!(text("green", Some("isp"), None, &["proxy"]).contains("检测到代理 / VPN"));
+        assert!(text("yellow", Some("hosting"), None, &["vpn"]).contains("检测到代理 / VPN"));
+        assert!(text("amber", Some("hosting"), None, &[]).contains("伴随其他风险信号"));
+        assert!(text("green", Some("hosting"), None, &[]).contains("非住宅环境信号"));
+        assert!(text("green", Some("mobile"), None, &[]).contains("移动蜂窝 IP"));
+        assert!(text("green", Some("business"), None, &[]).contains("商业 / 机构 IP"));
+        assert!(text("green", Some("isp"), Some("native"), &[]).contains("注册国与定位国一致"));
+        assert!(text("green", Some("isp"), Some("broadcast"), &[])
+            .contains("账号、设备、行为与平台政策"));
+        assert!(text("amber", Some("isp"), None, &[]).contains("请结合下方证据判断"));
+        assert!(text("red", Some("isp"), None, &[]).contains("详见下方评分与信号"));
+    }
+
+    #[test]
+    fn a_cache_written_before_the_new_fields_still_reads() {
+        let old = r#"{
+            "ip": "198.51.100.9",
+            "country_code": "HK",
+            "place": "Hong Kong",
+            "network": "AS1 · Example",
+            "kind": "住宅",
+            "usage": "运营商",
+            "score": 70,
+            "band": "高风险",
+            "tone": "red",
+            "dimensions": [["来源评分", "27"]],
+            "risks": [["VPN", "未检出"], ["滥用记录", "命中"], ["中继", "命中"]],
+            "scenes": [["抖音", "可用"]],
+            "services": [["ChatGPT", "不可用"]],
+            "notes": [],
+            "quota_remaining": 3,
+            "assessed_at": "2026-12-14T12:23:18.529Z"
+        }"#;
+        let report: Report = serde_json::from_str(old).expect("the old report");
+        assert_eq!(report.usage_code, None);
+        assert!(report.signals.is_empty());
+        assert!(report.scene_rows.is_empty());
+        assert!(report.source_rows.is_empty());
+        assert!(report.media.is_empty());
+        assert!(report.blocklist_hits.is_empty());
+        assert_eq!(report.verdict, None);
+        assert_eq!(report.consequence, None);
+        assert_eq!(
+            report.signal_rows(),
+            vec![
+                Signal {
+                    label: "近期有滥用记录".to_string(),
+                    good: false,
+                },
+                Signal {
+                    label: "iCloud 私密转发".to_string(),
+                    good: true,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -1358,6 +2150,24 @@ mod tests {
                 "有数据源没答上来".to_string(),
                 "数据源独立性未验证".to_string(),
                 "结论有限".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_source_that_did_not_answer_is_named_as_such() {
+        let document = r#"{
+            "riskAssessment": {
+                "scoreAvailable": false,
+                "reasons": ["source_unavailable"]
+            }
+        }"#;
+        let report = parse(document).expect("the report");
+        assert_eq!(
+            report.notes,
+            vec![
+                "证据不足，没有总分".to_string(),
+                "有数据源没答上来".to_string(),
             ]
         );
     }

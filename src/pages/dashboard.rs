@@ -287,79 +287,31 @@ fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
     text_card(title, content, app.highlight_report, cx)
 }
 
-/// The report itself: the address, the score and what the report says.
-///
-/// The address is big, because it is what the report is about; the grade and
-/// the score sit to the right of it, the score in a circle. Under it is where
-/// the address is, with the flag of the country. What the report says about
-/// the address is under that, every section of it.
+/// The report itself, laid out the way the result page of ipok.io lays it
+/// out: the address and its use, the conclusion, the score with the band and
+/// its consequence, where the address is, the signals that were found, what the
+/// score is made of, the scenes, the sources, the services and the streaming
+/// reference.
 fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
-    // The place, the network and what the address is: one line, because the
-    // card has one line for it.
-    let mut parts = vec![report.place.clone(), report.network.clone()];
-    parts.extend(report.kind.clone());
-    parts.extend(report.usage.clone());
-    let place = parts
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-
-    // The flag follows the country code IPOK gives ✓, drawn from the icon set
-    // the rest of the program draws flags with ✓.
-    let flag_picture = ip_report::flag(report, cx);
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .truncate()
-                        .child(report.ip.clone()),
-                )
-                .child(ip_report::risk_with_band(report, cx)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .children(flag_picture.map(|image| {
-                    img(ImageSource::Render(image))
-                        .size(px(16.0))
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element()
-                }))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate()
-                        .child(place),
-                ),
-        )
-        .when(!report.dimensions.is_empty(), |this| {
-            this.child(items_view("参考维度", &report.dimensions, cx))
-        })
-        .when(!report.risks.is_empty(), |this| {
-            this.child(items_view("风险检测", &report.risks, cx))
-        })
-        .when(!report.scenes.is_empty(), |this| {
-            this.child(items_view("场景适配", &report.scenes, cx))
-        })
-        .when(!report.services.is_empty(), |this| {
-            this.child(items_view("服务可用性", &report.services, cx))
-        })
+        .gap_3()
+        .min_w_0()
+        .child(header_row(report, cx))
+        .children(verdict_banner(report, cx))
+        .child(score_card(report, cx))
+        .children(location_row(report, cx))
+        .child(signals_section(report, cx))
+        .children(breakdown_section(report, cx))
+        .children(scenes_section(report, cx))
+        .children(sources_section(report, cx))
+        .children(services_section(
+            "AI 服务地区快照与 IP 证据",
+            &report.services,
+            cx,
+        ))
+        .children(media_section(report, cx))
         .when(!report.notes.is_empty(), |this| {
             this.child(
                 div()
@@ -386,6 +338,605 @@ fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
         )
 }
 
+/// The address and the badge of its use: one line, because the card has one
+/// line for it.
+fn header_row(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .min_w_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xl()
+                .font_semibold()
+                .truncate()
+                .child(report.ip.clone()),
+        )
+        .children(usage_badge(report, cx))
+}
+
+/// The badge of the use of the address: the short code in its colour and the
+/// words of the report beside it.
+///
+/// A report kept by an older run has no code; its words are shown in slate.
+fn usage_badge(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    let (code, text) = match report.usage_code.as_deref().filter(|code| !code.is_empty()) {
+        Some(code) => (
+            code.to_string(),
+            report.usage.clone().filter(|text| !text.is_empty()),
+        ),
+        None => {
+            let text = report
+                .usage
+                .clone()
+                .or_else(|| report.kind.clone())
+                .filter(|text| !text.is_empty())?;
+            (String::new(), Some(text))
+        }
+    };
+    let color = if code.is_empty() {
+        ip_report::ink(0x94a3b8)
+    } else {
+        ip_report::ink(ip_report::usage_hex(&code))
+    };
+    let mut badge = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .flex_shrink_0();
+    if !code.is_empty() {
+        badge = badge.child(
+            div()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .border_1()
+                .border_color(color.opacity(0.3))
+                .bg(color.opacity(0.1))
+                .text_xs()
+                .font_medium()
+                .text_color(color)
+                .child(code),
+        );
+    }
+    if let Some(text) = text {
+        badge = badge.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(text),
+        );
+    }
+    Some(badge.into_any_element())
+}
+
+/// The conclusion of the result page, in a banner of the colour of the band.
+fn verdict_banner(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    let text = report.verdict.as_deref()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let color = ip_report::report_color(report, cx);
+    Some(
+        div()
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(color.opacity(0.25))
+            .bg(color.opacity(0.05))
+            .text_xs()
+            .text_color(color)
+            .child(text.to_string())
+            .into_any_element(),
+    )
+}
+
+/// The score: the number, the band, a bar as far as the risk goes and what the
+/// band means for the address.
+fn score_card(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
+    let color = ip_report::report_color(report, cx);
+    let fraction = report.score.unwrap_or(0).min(100) as f32 / 100.0;
+    let muted = cx.theme().muted_foreground;
+    let border = cx.theme().border;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(color.opacity(0.25))
+        .bg(color.opacity(0.05))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child("风险分 · 越低越好"))
+                .child(ip_report::risk_with_band(report, cx)),
+        )
+        .when(report.score.is_some(), |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(border)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(color)
+                            .w(relative(fraction)),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(ip_report::consequence(report)),
+        )
+}
+
+/// Where the address is and what network it belongs to.
+fn location_row(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    let mut parts = Vec::new();
+    if !report.place.is_empty() {
+        parts.push(report.place.clone());
+    }
+    if !report.network.is_empty() {
+        parts.push(report.network.clone());
+    }
+    let flag_picture = ip_report::flag(report, cx);
+    if parts.is_empty() && flag_picture.is_none() {
+        return None;
+    }
+    let text = parts.join(" · ");
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .children(flag_picture.map(|image| {
+                img(ImageSource::Render(image))
+                    .size(px(16.0))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            }))
+            .when(!text.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// The signals of the report, as the chips of the result page.
+fn signals_section(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
+    let mut chips = div().flex().flex_wrap().items_center().gap_1p5();
+    if !report.scored() {
+        chips = chips.child(chip(
+            "暂无足够的现时风险证据",
+            ip_report::ink(ip_report::signal_slate_hex()),
+        ));
+    } else {
+        let signals = report.signal_rows();
+        if signals.is_empty() {
+            chips = chips.child(chip(
+                "✓ 本次返回数据未发现风险信号",
+                ip_report::ink(ip_report::signal_hex(true)),
+            ));
+        } else {
+            for signal in signals {
+                chips = chips.child(chip(
+                    &signal.label,
+                    ip_report::ink(ip_report::signal_hex(signal.good)),
+                ));
+            }
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(section_title("风险信号", cx))
+        .child(chips)
+}
+
+/// A chip of a signal or of a mark.
+fn chip(text: &str, color: Hsla) -> impl IntoElement {
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(color.opacity(0.15))
+        .text_xs()
+        .text_color(color)
+        .child(text.to_string())
+}
+
+/// The title of a section of the report.
+fn section_title(title: &str, cx: &mut Context<App>) -> impl IntoElement {
+    div()
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(title.to_string())
+}
+
+/// What the score is made of, as pills, and the lists the address is on.
+fn breakdown_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    if report.dimensions.is_empty() && report.blocklist_hits.is_empty() {
+        return None;
+    }
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(section_title("评分依据", cx));
+    if !report.dimensions.is_empty() {
+        let mut pills = div().flex().flex_wrap().gap_1p5();
+        for (label, value) in &report.dimensions {
+            let color = value_color(value, cx).unwrap_or(cx.theme().foreground);
+            pills = pills.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().accent.opacity(0.08))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(color)
+                            .child(value.clone()),
+                    ),
+            );
+        }
+        section = section.child(pills);
+    }
+    if !report.blocklist_hits.is_empty() {
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(ip_report::ink(0xffd236))
+                .child(format!("命中黑名单：{}", report.blocklist_hits.join(" · "))),
+        );
+    }
+    Some(section.into_any_element())
+}
+
+/// The scenes of the address, with their stars and verdicts.
+///
+/// A report kept by an older run has only the verdict words; they are shown as
+/// the list they were.
+fn scenes_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    if !report.scene_rows.is_empty() {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let background = cx.theme().background;
+        let radius = cx.theme().radius;
+        let star = ip_report::ink(0xeab308);
+        let mut cards = div().flex().flex_wrap().gap_2();
+        for row in &report.scene_rows {
+            let color = ip_report::ink(ip_report::scene_hex(&row.tone));
+            let stars = row.stars.min(5) as usize;
+            let mut star_row = div()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .flex_shrink_0()
+                .child(div().text_xs().text_color(star).child("★".repeat(stars)));
+            if stars < 5 {
+                star_row = star_row.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("☆".repeat(5 - stars)),
+                );
+            }
+            cards = cards.child(
+                div()
+                    .w(px(SCENE_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_2()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .bg(background)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .truncate()
+                                    .child(row.name.clone()),
+                            )
+                            .child(star_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(color.opacity(0.1))
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(color)
+                                    .child(row.verdict.clone()),
+                            )
+                            .when(row.cap.is_some(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(row.cap.clone().unwrap_or_default()),
+                                )
+                            }),
+                    ),
+            );
+        }
+        return Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section_title("场景 IP 层参考", cx))
+                .child(cards)
+                .into_any_element(),
+        );
+    }
+    if !report.scenes.is_empty() {
+        return Some(items_view("场景 IP 层参考", &report.scenes, cx).into_any_element());
+    }
+    None
+}
+
+/// The width of one card of a scene.
+const SCENE_WIDTH: f32 = 150.0;
+
+/// The width of one card of a service. It is a little wider than a scene so
+/// that the longer status words stay on one line.
+const SERVICE_WIDTH: f32 = 176.0;
+
+/// What each source of the report found, with its dot and its marks.
+///
+/// A report kept by an older run has only the findings; they are shown as the
+/// list they were.
+fn sources_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    if !report.source_rows.is_empty() {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let radius = cx.theme().radius;
+        let bad = ip_report::ink(ip_report::signal_hex(false));
+        let good = ip_report::ink(ip_report::status_hex("可用"));
+        let mut rows = div().flex().flex_col().gap_2();
+        for row in &report.source_rows {
+            let color = ip_report::ink(ip_report::source_hex(
+                row.risk, row.ok, row.stale, &row.flags,
+            ));
+            let risk_text = match row.risk {
+                Some(risk) => format!("风险 {risk}"),
+                None => "未返回风险值".to_string(),
+            };
+            let mut marks = div().flex().flex_wrap().items_center().gap_1();
+            let mut has_mark = false;
+            if row.whitelisted {
+                marks = marks.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(good.opacity(0.15))
+                        .text_xs()
+                        .text_color(good)
+                        .child("可信白名单"),
+                );
+                has_mark = true;
+            }
+            for flag in &row.flags {
+                marks = marks.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(bad.opacity(0.15))
+                        .text_xs()
+                        .text_color(bad)
+                        .child(flag.clone()),
+                );
+                has_mark = true;
+            }
+            if row.stale {
+                marks = marks.child(div().text_xs().text_color(muted).child("过期"));
+                has_mark = true;
+            }
+            if !row.ok {
+                marks = marks.child(div().text_xs().text_color(muted).child("未返回"));
+                has_mark = true;
+            }
+            if !has_mark {
+                marks = marks.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("本来源未返回阳性标记"),
+                );
+            }
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_2()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().size(px(8.)).rounded_full().bg(color).flex_shrink_0())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .truncate()
+                                    .child(row.source.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(color)
+                                    .child(risk_text),
+                            ),
+                    )
+                    .child(marks),
+            );
+        }
+        let title = format!("风险源明细（{} 个数据源）", report.source_rows.len());
+        return Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section_title(&title, cx))
+                .child(rows)
+                .into_any_element(),
+        );
+    }
+    if !report.risks.is_empty() {
+        return Some(items_view("风险检测", &report.risks, cx).into_any_element());
+    }
+    None
+}
+
+/// The services the address was judged by, with their status mark and words.
+fn services_section(
+    title: &str,
+    items: &[(String, String)],
+    cx: &mut Context<App>,
+) -> Option<AnyElement> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut cards = div().flex().flex_wrap().gap_2();
+    for (name, status) in items {
+        let color = ip_report::ink(ip_report::status_hex(status));
+        let mark = ip_report::status_mark(status);
+        cards = cards.child(
+            div()
+                .w(px(SERVICE_WIDTH))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .py_2()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(color.opacity(0.25))
+                .bg(color.opacity(0.05))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(color)
+                                .child(mark),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .truncate()
+                                .child(name.clone()),
+                        ),
+                )
+                .child(div().text_xs().text_color(color).child(status.clone())),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(title, cx))
+            .child(cards)
+            .into_any_element(),
+    )
+}
+
+/// The streaming services as a region reference.
+///
+/// The result page leaves the section out when every service is unknown; the
+/// card does the same.
+fn media_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
+    if report.media.is_empty() {
+        return None;
+    }
+    let any_known = report
+        .media
+        .iter()
+        .any(|(_, status)| !matches!(status.as_str(), "未知" | "未测" | "—" | ""));
+    if !any_known {
+        return None;
+    }
+    services_section("流媒体地区参考", &report.media, cx)
+}
+
 /// When IPOK judged the address.
 fn assessed_text(report: &Report) -> String {
     match report.assessed_at.as_deref() {
@@ -404,10 +955,8 @@ fn refresh_tip(quota_remaining: &Option<u32>) -> String {
     }
 }
 
-/// One section of the report: the name of it and what it found.
-///
-/// The values are coloured by how good they are, so the section can be read
-/// at a glance.
+/// One section of a report kept by an older run: the name of it and what it
+/// found.
 fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) -> impl IntoElement {
     // Every item is a small block: the name of the item above, what was found
     // below. The blocks stand next to each other as long as there is room, and
@@ -442,51 +991,14 @@ fn items_view(title: &str, items: &[(String, String)], cx: &mut Context<App>) ->
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        )
+        .child(section_title(title, cx))
         .child(blocks)
 }
 
-/// The width of one item of a section of the report.
-///
-/// The name of the item is above the finding, so the block only has to be as
-/// wide as the longest name.
+/// The width of one item of a section of a report kept by an older run.
 const ITEM_WIDTH: f32 = 72.0;
 
 /// The colour of a value of the report.
-fn value_color(value: &str, cx: &mut Context<App>) -> Option<Hsla> {
-    let text = value.trim();
-    if let Ok(number) = text.parse::<u32>() {
-        // The number is a risk: the higher it is, the worse the address.
-        return Some(ip_report::risk_color(number, None, cx));
-    }
-    // A count of something ("2 项").
-    if let Some(count) = text
-        .split_whitespace()
-        .next()
-        .and_then(|first| first.parse::<u32>().ok())
-    {
-        return Some(if count == 0 {
-            cx.theme().success
-        } else {
-            cx.theme().danger
-        });
-    }
-    match text {
-        // Nothing was found: that is good news.
-        "未检出" | "未命中" => Some(cx.theme().success),
-        "未测" | "—" => Some(cx.theme().muted_foreground),
-        // Not suitable.
-        "不宜" => Some(cx.theme().danger),
-        // Use with care.
-        "谨慎" => Some(cx.theme().warning),
-        // Fine.
-        "可试" | "适合" => Some(cx.theme().success),
-        _ => None,
-    }
+fn value_color(value: &str, _cx: &mut Context<App>) -> Option<Hsla> {
+    ip_report::value_hex(value).map(ip_report::ink)
 }

@@ -15,7 +15,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::features::core_stats::{StatsReader, StatsState};
-use crate::features::ipok::IpReportState;
+use crate::features::ipok::{IpReportState, Report};
 use crate::features::panel::{self, PanelItem};
 use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
@@ -23,7 +23,7 @@ use crate::pages::components::ip_report;
 /// The width of the panel.
 const WIDTH: f32 = 320.0;
 /// The height of the item of the report: the address is big and the score has
-/// a circle around it, so the item is taller than the others.
+/// the band beside it, so the item is taller than the others.
 const REPORT_HEIGHT: f32 = 70.0;
 /// The height of the item of the traffic: the plot of it and the rates.
 const TRAFFIC_HEIGHT: f32 = 60.0;
@@ -297,13 +297,13 @@ fn traffic_view(stats: &StatsState, cx: &mut Context<PanelView>) -> AnyElement {
         .into_any_element()
 }
 
-/// The report of the address: the address itself, the grade and the score in a
-/// circle, and where the address is.
+/// The report of the address: the address itself, the score with its band, and
+/// where the address is.
 ///
-/// The address is the thing the panel is about, so it is big; the grade and the
-/// score sit to the right of it, the score in a circle, so that it can be read
-/// at a glance; the place is small, under the address, with the flag of the
-/// country and the brand of the site.
+/// The address is the thing the panel is about, so it is big; the score and the
+/// band sit to the right of it, in the colours of the result page, so that it
+/// can be read at a glance; the place is small, under the address, with the
+/// flag of the country, the use of the address and the brand of the site.
 fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement {
     let Some(report) = state.report.as_ref() else {
         return div()
@@ -363,6 +363,7 @@ fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement
                         .items_center()
                         .gap_2()
                         .min_w_0()
+                        .flex_1()
                         .children(flag_picture.map(|image| {
                             img(ImageSource::Render(image))
                                 .size(px(14.))
@@ -371,15 +372,40 @@ fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement
                         }))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .truncate()
                                 .child(place),
-                        ),
+                        )
+                        .children(usage_code_badge(report, cx)),
                 )
                 .child(ip_report::site_brand_short(cx)),
         )
         .into_any_element()
+}
+
+/// The short code of the use of the address, when IPOK gives one.
+fn usage_code_badge(report: &Report, _cx: &mut Context<PanelView>) -> Option<AnyElement> {
+    let code = report
+        .usage_code
+        .as_deref()
+        .filter(|code| !code.is_empty())?;
+    let color = ip_report::ink(ip_report::usage_hex(code));
+    Some(
+        div()
+            .px_1p5()
+            .py_0p5()
+            .rounded_full()
+            .bg(color.opacity(0.12))
+            .text_xs()
+            .font_medium()
+            .text_color(color)
+            .flex_shrink_0()
+            .child(code.to_string())
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]
