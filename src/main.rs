@@ -112,16 +112,19 @@ fn main() {
         // The system proxy is watched by the program and not by a window, so
         // it keeps pointing at the core while the main window is closed.
         features::system_proxy::start_guard(cx);
-        // The traffic and the memory of the core belong to the program and not
-        // to a window: the icon of the menu bar, the panel and the floating
-        // window show them while the main window is closed. They are read
-        // while something shows them, and not otherwise.
-        app::sync_core_stats(cx);
         // The log of the program and of the core.
         features::logging::init(cx);
         // The main window lives in a process of its own; the host supervises
-        // it over the pipe its standard input and output are.
+        // it over the pipe its standard input and output are. Its forwarder of
+        // the stats is registered here, before the reader can start below.
         window_process::init(cx);
+        // The traffic and the memory of the core belong to the program and not
+        // to a window: the icon of the menu bar, the panel and the floating
+        // window show them while the main window is closed, and the host is
+        // the only reader of the streams of the core; the window process gets
+        // them over the pipe. They are read while something shows them, and
+        // not otherwise.
+        app::sync_core_stats(cx);
         // The report of the address the machine goes out by belongs to the
         // program and not to a window: the panel of the menu bar icon and the
         // floating window show it while the main window is closed. It is read

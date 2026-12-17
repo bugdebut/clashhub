@@ -64,14 +64,14 @@
 ## 5. 子进程主窗口（`src/main_window.rs`）
 
 - `run()`：`application().with_assets(AppAssets).run(|cx| { ... })`。初始化顺序：`gpui_kit::init` → `application_config::init` → `window_ipc::init_child`（安装 stdout 写入器、日志桥、配置/报告钩子、stdin 读取线程与命令处理任务）→ `network_interfaces::init` → `mihomo_config::init` → `icons::init` → 应用图标与卡死监视器 → `cx.set_quit_mode(QuitMode::Explicit)` → 打开主窗口。不调用 `system_proxy::start_guard`，不安装托盘、不打开浮窗、不调用 `ipok::start_watch`。
-- 窗口创建沿用原 `tray.rs` 的尺寸策略与 `window_options`（迁移到本模块并带走纯函数测试）：读取 `ApplicationSettings::window_size`、`open_window` 中 `cx.new(app::build)`、bounds observer 更新全局 `MainWindowState.size`，完成后记录 window/app handle、应用挂起的 `show_report`、激活窗口并 `sync_core_stats`。
+- 窗口创建沿用原 `tray.rs` 的尺寸策略与 `window_options`（迁移到本模块并带走纯函数测试）：读取 `ApplicationSettings::window_size`、`open_window` 中 `cx.new(app::build)`、bounds observer 更新全局 `MainWindowState.size`，完成后记录 window/app handle、应用挂起的 `show_report`、激活窗口。统计流由宿主单一读取并经 `window_ipc` 转发，子进程不调用 `sync_core_stats`（ADR 0051，`docs/designs/host-single-traffic-stream.md`）。
 - `MainWindowState`：window handle、app entity、size、pending_show_report、quit_cause（None/WindowClosed/HostRequested）、size_saved。
 - 关闭/退出：
   - 主窗口 `on_window_closed`（仅匹配主窗口 id）→ 保存窗口尺寸 → `quit_cause = WindowClosed` → `cx.quit()`；
   - 收到 `HostCommand::Quit` 或 stdin EOF → `quit_cause = HostRequested` → 保存尺寸 → `cx.quit()`；
   - `on_app_quit`：保存尺寸；若 `quit_cause == None`（macOS Cmd+Q / Dock 退出等平台级退出）→ 发送 `QuitApp` 给宿主；窗口关闭与宿主请求的退出不回发。
 - 命令处理：`Focus`/`ShowReport` 在窗口尚未就绪时记为 pending；`IpReportChanged` 调 `ipok::reload_cache(cx)`，`IpReportFailed` 调 `ipok::report_failed(cx, error)`；`FloatingMoved` 调 `ApplicationSettings::set_floating_window_position` 落盘；`CoreStarted` 把结果交给等待中的 `start_managed_core` 线程。
-- `main_window::is_open(cx)` 供 `app::stats_are_wanted` / `traffic_is_drawn_as_curve` 判断主窗口是否打开：宿主恒为 false（宿主不再因主窗口而读连接/内存），子进程在窗口打开后为 true。
+- `main_window::is_open(cx)` 在子进程判断主窗口是否打开（供 `traffic_is_drawn_as_curve` 等使用），宿主恒为 false。`app::stats_are_wanted` 另把宿主的 `window_process::is_running(cx)` 算作主窗口在显示统计（ADR 0051），`app::sync_core_stats` 在 `MainWindow` 角色空操作；子进程的命令处理把统计消息交给 `core_stats::accept_relayed`。
 
 ## 6. 状态一致性
 
@@ -90,8 +90,8 @@
 - 子进程 `ipok::follow_host(request_refresh)`：`ensure_report` 只读本地缓存不请求外部；`refresh` 触发时在子进程置 loading 并发送 `RefreshIpReport`，收到宿主 `IpReportChanged` 后 `reload_cache` 更新自身全局并刷新窗口，收到 `IpReportFailed` 后清除 loading 并显示原因。父进程先启动刷新，子进程只等缓存/事件，避免消耗双份日配额。
 
 ### 后台任务归属
-- 宿主：`system_proxy::start_guard`、`ipok::start_watch`、`ipok::ensure_report`、`core_stats`（托盘/浮窗/面板所需）、托盘/浮窗/面板事件、日志写入、托管内核的实际启动与其输出管道。
-- 子进程：`app::build` 原有窗口期任务（初始化/内核检查/核心服务状态监视/订阅自动更新/核心自启）与页面读者（连接、核心日志、统计）；随主窗口退出全部结束——与拆分前“关窗后 App 被丢弃”的行为一致。子进程需要启动托管内核时通过 IPC 请求宿主；提权（TUN）路径仍由子进程调用内核服务后通知宿主刷新系统代理。
+- 宿主：`system_proxy::start_guard`、`ipok::start_watch`、`ipok::ensure_report`、`core_stats`（`/traffic` 与 `/memory` 的唯一读取方：托盘/浮窗/面板所需，主窗口子进程存在时也读并把样本经 `window_ipc` 转发）、托盘/浮窗/面板事件、日志写入、托管内核的实际启动与其输出管道。
+- 子进程：`app::build` 原有窗口期任务（初始化/内核检查/核心服务状态监视/订阅自动更新/核心自启）与页面读者（连接、核心日志；统计样本由宿主转发）；随主窗口退出全部结束——与拆分前“关窗后 App 被丢弃”的行为一致。子进程需要启动托管内核时通过 IPC 请求宿主；提权（TUN）路径仍由子进程调用内核服务后通知宿主刷新系统代理。
 
 ## 7. 平台差异处理
 

@@ -6138,12 +6138,33 @@ pub fn stop_window_readers(cx: &mut gpui_kit::App) {
 ///
 /// The main window shows both in its status bar, the panel shows both on the
 /// desktop, and the floating window and the icon of the menu bar show the speed
-/// alone. While none of them is there nothing has to be read.
+/// alone. On the host the main window is a child process of its own, so the
+/// child being there counts as the main window showing them. While none of them
+/// is there nothing has to be read.
 pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
-    let main = crate::main_window::is_open(cx);
+    let main_window = crate::main_window::is_open(cx);
+    let window_child = crate::window_process::is_running(cx);
     let panel = crate::panel::is_open(cx);
-    let speed = crate::floating_window::is_open(cx) || ApplicationSettings::menu_bar_speed(cx);
-    (main || panel || speed, main || panel)
+    let floating = crate::floating_window::is_open(cx);
+    let menu_bar_speed = ApplicationSettings::menu_bar_speed(cx);
+    stats_wanted(main_window, window_child, panel, floating, menu_bar_speed)
+}
+
+/// What has to be read, given every place that can show the stats.
+///
+/// `main_window` is this process being the main window with its window open;
+/// `window_child` is this process being the host with the main-window child
+/// running. The memory is shown by the main window and the panel alone; the
+/// floating window and the menu bar icon show the speed alone.
+fn stats_wanted(
+    main_window: bool,
+    window_child: bool,
+    panel: bool,
+    floating: bool,
+    menu_bar_speed: bool,
+) -> (bool, bool) {
+    let main = main_window || window_child;
+    (main || panel || floating || menu_bar_speed, main || panel)
 }
 
 /// Keeps the reader of the traffic and of the memory in step with what shows
@@ -6154,13 +6175,63 @@ pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
 /// so a new picture every second is what they are there for. The floating
 /// window and the icon of the menu bar only write the two numbers, and a new
 /// picture is paid for whatever it shows.
+///
+/// On the systems where the main window lives in a process of its own, the
+/// host learns that it is open from the child it started: while the child is
+/// there the floating window of the host keeps the same one-second beat as the
+/// status bar of the window, so the two readings follow the same sample; once
+/// the window is closed the host goes back to the slower beat.
 pub fn traffic_is_drawn_as_a_curve(cx: &mut gpui_kit::App) -> bool {
-    crate::main_window::is_open(cx) || crate::panel::is_open(cx)
+    crate::main_window::is_open(cx)
+        || crate::window_process::is_running(cx)
+        || crate::panel::is_open(cx)
 }
 
 pub fn sync_core_stats(cx: &mut gpui_kit::App) {
+    // The host is the only reader of the streams of the core: the main-window
+    // process gets the samples over the pipe from it and opens no stream of
+    // its own.
+    if crate::role::is_window_process() {
+        return;
+    }
     let (wanted, memory) = stats_are_wanted(cx);
     core_stats::sync(cx, wanted, memory);
+}
+
+#[cfg(test)]
+mod stats_wanted_tests {
+    use super::stats_wanted;
+
+    /// Every place that shows the stats asks for what it needs: the main
+    /// window (even as a child of the host) and the panel ask for the memory
+    /// as well, the floating window and the menu bar icon ask for the speed
+    /// alone, and with nothing open nothing is read.
+    #[test]
+    fn the_wanted_streams_follow_the_places_that_show_them() {
+        // Nothing shows anything.
+        assert_eq!(
+            stats_wanted(false, false, false, false, false),
+            (false, false)
+        );
+        // Only the floating window or only the menu bar icon: speed alone.
+        assert_eq!(
+            stats_wanted(false, false, false, true, false),
+            (true, false)
+        );
+        assert_eq!(
+            stats_wanted(false, false, false, false, true),
+            (true, false)
+        );
+        assert_eq!(stats_wanted(false, false, false, true, true), (true, false));
+        // The panel shows the speed and the memory.
+        assert_eq!(stats_wanted(false, false, true, false, false), (true, true));
+        // The main window itself reads both; on the host the child process of
+        // the window counts as the window being open.
+        assert_eq!(stats_wanted(true, false, false, false, false), (true, true));
+        assert_eq!(stats_wanted(false, true, false, false, false), (true, true));
+        // The child and the floating window together: still both.
+        assert_eq!(stats_wanted(false, true, false, true, false), (true, true));
+    }
 }
 
 /// Forgets what only the main window shows.

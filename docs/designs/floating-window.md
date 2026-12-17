@@ -17,7 +17,7 @@
 浮窗画的东西都是现成的：
 
 - 评分来自 `CleanIpState` 的报告（`cleanip_report::score_with_grade` 画评分与等级 ✓）；
-- 上下行速度来自 `StatsReader` 的最后一个流量样本（`core_charts::format_bytes` ✓）。
+- 上下行速度来自 `StatsReader` 的最后一个流量样本（`floating_window::speed_text` → `core_charts::speed_text`，低于 1 KB/s 过 `core_stats::shown_rate` 写 `0 B/s` ✓，与菜单栏、状态栏同一门槛 ✓）。
 
 内核每秒来一个样本，程序每秒 `cx.refresh_windows()` 一次 ✓，所以浮窗跟着重画，
 和面板是同一套办法 ✓。

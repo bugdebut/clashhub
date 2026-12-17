@@ -15,6 +15,9 @@ use futures::StreamExt as _;
 use gpui_kit::App;
 use serde::{Deserialize, Serialize};
 
+use crate::features::core_stats::traffic::{Memory, Traffic};
+use crate::features::core_stats::{StatsEvent, StatsState};
+
 /// What the host tells the main-window process.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -37,6 +40,22 @@ pub enum HostToChild {
         /// The pid of the core, or why it did not start.
         result: Result<u32, String>,
     },
+    /// The host's stream of the traffic and the memory of the core is
+    /// connected.
+    StatsConnected,
+    /// A sample of the traffic the host read; `time` is the second the host
+    /// read it at, so both processes carry the same moment.
+    StatsTraffic {
+        up: u64,
+        down: u64,
+        up_total: u64,
+        down_total: u64,
+        time: u64,
+    },
+    /// A sample of the memory the host read.
+    StatsMemory { inuse: u64, oslimit: u64, time: u64 },
+    /// The host's stream of the stats broke; the window shows why.
+    StatsError { reason: String },
     /// Stop and exit.
     Quit,
 }
@@ -81,6 +100,82 @@ pub(crate) fn parse_child_message(line: &str) -> Option<ChildToHost> {
 /// Reads one line from the host.
 pub(crate) fn parse_command(line: &str) -> Option<HostToChild> {
     serde_json::from_str(line.trim()).ok()
+}
+
+/// The message the host sends to the window for one event of the stats.
+///
+/// The host is the only reader of the streams of the core; every event that
+/// changes the state is passed on to the window process so both processes
+/// apply the same event with the same timestamp.
+pub(crate) fn stats_command(event: &StatsEvent) -> HostToChild {
+    match event {
+        StatsEvent::Connected => HostToChild::StatsConnected,
+        StatsEvent::Traffic(sample) => HostToChild::StatsTraffic {
+            up: sample.up,
+            down: sample.down,
+            up_total: sample.up_total,
+            down_total: sample.down_total,
+            time: sample.time,
+        },
+        StatsEvent::Memory(sample) => HostToChild::StatsMemory {
+            inuse: sample.inuse,
+            oslimit: sample.oslimit,
+            time: sample.time,
+        },
+        StatsEvent::Error(reason) => HostToChild::StatsError {
+            reason: reason.clone(),
+        },
+    }
+}
+
+/// The event a message of the host carries, when it is one of the stats.
+pub(crate) fn stats_event(command: &HostToChild) -> Option<StatsEvent> {
+    match command {
+        HostToChild::StatsConnected => Some(StatsEvent::Connected),
+        HostToChild::StatsTraffic {
+            up,
+            down,
+            up_total,
+            down_total,
+            time,
+        } => Some(StatsEvent::Traffic(Traffic {
+            up: *up,
+            down: *down,
+            up_total: *up_total,
+            down_total: *down_total,
+            time: *time,
+        })),
+        HostToChild::StatsMemory {
+            inuse,
+            oslimit,
+            time,
+        } => Some(StatsEvent::Memory(Memory {
+            inuse: *inuse,
+            oslimit: *oslimit,
+            time: *time,
+        })),
+        HostToChild::StatsError { reason } => Some(StatsEvent::Error(reason.clone())),
+        _ => None,
+    }
+}
+
+/// Where the host stands right now, for a window process that has just
+/// started.
+///
+/// The host only sends events that change the state, so a window opened while
+/// the reader is already connected (or already in error) hears nothing until
+/// the next change; this snapshot tells it at once. `None` when there is no
+/// state to pass on yet.
+pub(crate) fn stats_status_command(state: &StatsState) -> Option<HostToChild> {
+    if let Some(reason) = state.error.as_ref() {
+        Some(HostToChild::StatsError {
+            reason: reason.clone(),
+        })
+    } else if state.running {
+        Some(HostToChild::StatsConnected)
+    } else {
+        None
+    }
 }
 
 /// The request number of the next [`start_managed_core`].
@@ -237,6 +332,10 @@ fn receive_commands(cx: &mut App) {
 
 /// Does what a command of the host says.
 fn handle_command(command: HostToChild, cx: &mut App) {
+    if let Some(event) = stats_event(&command) {
+        crate::features::core_stats::accept_relayed(cx, event);
+        return;
+    }
     match command {
         HostToChild::Focus => crate::main_window::focus(cx),
         HostToChild::ShowReport => crate::main_window::show_report(cx),
@@ -252,6 +351,11 @@ fn handle_command(command: HostToChild, cx: &mut App) {
             );
         }
         HostToChild::CoreStarted { request, result } => deliver_core_result(request, result),
+        // The stats messages were handled above.
+        HostToChild::StatsConnected
+        | HostToChild::StatsTraffic { .. }
+        | HostToChild::StatsMemory { .. }
+        | HostToChild::StatsError { .. } => {}
         HostToChild::Quit => crate::main_window::quit_from_host(cx),
     }
 }
@@ -277,6 +381,22 @@ mod tests {
             HostToChild::CoreStarted {
                 request: 4,
                 result: Err("内核未安装".to_string()),
+            },
+            HostToChild::StatsConnected,
+            HostToChild::StatsTraffic {
+                up: 120,
+                down: 240,
+                up_total: 1200,
+                down_total: 2400,
+                time: 1_700_000_000,
+            },
+            HostToChild::StatsMemory {
+                inuse: 4096,
+                oslimit: 0,
+                time: 1_700_000_000,
+            },
+            HostToChild::StatsError {
+                reason: "内核没开".to_string(),
             },
             HostToChild::Quit,
         ];
@@ -312,5 +432,69 @@ mod tests {
         assert_eq!(parse_child_message("not json"), None);
         assert_eq!(parse_child_message(" {\"type\":\"unknown\"} "), None);
         assert_eq!(parse_command("some noise"), None);
+    }
+
+    /// Every event of the stats becomes one message of the pipe and comes
+    /// back as the very same event, with the time the host read it.
+    #[test]
+    fn the_stats_events_travel_as_commands_and_back() {
+        let events = [
+            StatsEvent::Connected,
+            StatsEvent::Traffic(Traffic {
+                up: 120,
+                down: 240,
+                up_total: 1200,
+                down_total: 2400,
+                time: 1_700_000_000,
+            }),
+            StatsEvent::Memory(Memory {
+                inuse: 4096,
+                oslimit: 0,
+                time: 1_700_000_001,
+            }),
+            StatsEvent::Error("内核没开".to_string()),
+        ];
+        for event in events {
+            let command = stats_command(&event);
+            let line = serde_json::to_string(&command).unwrap();
+            let parsed = parse_command(&line).expect("the line reads back");
+            assert_eq!(parsed, command);
+            assert_eq!(stats_event(&parsed), Some(event));
+        }
+        assert_eq!(stats_event(&HostToChild::Focus), None);
+        assert_eq!(stats_event(&HostToChild::Quit), None);
+    }
+
+    /// A window opened while the host is already connected, or already in
+    /// error, is told so at once; an error wins over a running flag.
+    #[test]
+    fn the_status_snapshot_tells_a_new_window_where_the_host_stands() {
+        let mut state = StatsState::default();
+        assert_eq!(stats_status_command(&state), None);
+
+        state.running = true;
+        assert_eq!(
+            stats_status_command(&state),
+            Some(HostToChild::StatsConnected)
+        );
+
+        state.running = false;
+        state.error = Some("内核没开".to_string());
+        assert_eq!(
+            stats_status_command(&state),
+            Some(HostToChild::StatsError {
+                reason: "内核没开".to_string(),
+            })
+        );
+
+        // A running flag left over from a previous stream does not hide the
+        // reason the stream is down.
+        state.running = true;
+        assert_eq!(
+            stats_status_command(&state),
+            Some(HostToChild::StatsError {
+                reason: "内核没开".to_string(),
+            })
+        );
     }
 }

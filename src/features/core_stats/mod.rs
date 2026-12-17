@@ -19,8 +19,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AsyncApp, Global, Task};
 
@@ -216,6 +216,7 @@ pub enum ConnectionEvent {
 }
 
 /// What the reader of the traffic and of the memory reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatsEvent {
     /// The core answered the handshake.
     Connected,
@@ -352,6 +353,11 @@ impl ConnectionsReader {
 pub struct StatsReader {
     /// The samples and the state of the streams.
     pub state: StatsState,
+    /// When the windows of this process were drawn last for a sample.
+    ///
+    /// The host paces the pictures of its windows by it, and the main-window
+    /// process paces its own by the same rule.
+    pub last_paint: Option<Instant>,
     /// The task that reads the streams.
     ///
     /// Replacing it cancels the task before it.
@@ -537,6 +543,67 @@ fn repaint_interval(drawn_as_a_curve: bool) -> Duration {
     }
 }
 
+/// What the host does with an event that changed the state of the stats.
+type EventWatcher = Box<dyn Fn(&mut App, &StatsEvent) + Send + std::marker::Sync>;
+
+/// The forwarder the host registered for the window process.
+static EVENT_WATCHER: OnceLock<EventWatcher> = OnceLock::new();
+
+/// Registers what to do with every event that changes the state.
+///
+/// The host registers the forwarder that writes the samples into the pipe of
+/// the main-window process; this feature knows nothing about that process.
+/// Only the first registration is kept.
+pub fn watch_events(callback: impl Fn(&mut App, &StatsEvent) + Send + std::marker::Sync + 'static) {
+    let _ = EVENT_WATCHER.set(Box::new(callback));
+}
+
+/// Hands an event that changed the state to the registered forwarder.
+fn notify_watcher(cx: &mut App, event: &StatsEvent) {
+    if let Some(callback) = EVENT_WATCHER.get() {
+        callback(cx, event);
+    }
+}
+
+/// Whether a sample is due for a new picture of the windows.
+fn refresh_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
+}
+
+/// Redraws the windows of this process when the time for a new picture is
+/// due.
+///
+/// The host and the main-window process both pace their pictures through
+/// here: the curves get one every second, plain numbers one every other
+/// second. Each process keeps its own time.
+fn refresh_if_due(cx: &mut App) {
+    let now = Instant::now();
+    let due = {
+        // The main window and the panel draw the traffic as a curve.
+        let drawn_as_a_curve = crate::app::traffic_is_drawn_as_a_curve(cx);
+        let interval = repaint_interval(drawn_as_a_curve);
+        let reader = cx.default_global::<StatsReader>();
+        let due = refresh_due(reader.last_paint, now, interval);
+        if due {
+            reader.last_paint = Some(now);
+        }
+        due
+    };
+    if due {
+        // Only the windows of this process are asked for a new picture; the
+        // host reading for the main-window process alone, with neither the
+        // floating window nor the panel open, has nothing of its own to draw.
+        let shows = crate::main_window::is_open(cx)
+            || crate::panel::is_open(cx)
+            || crate::floating_window::is_open(cx);
+        if shows {
+            // The panel shows the traffic and the memory as well, so every
+            // window of this process is refreshed.
+            cx.refresh_windows();
+        }
+    }
+}
+
 /// Carries what the reader sends into the state of the program.
 ///
 /// The task belongs to the application and not to a window: the icon of the
@@ -545,7 +612,8 @@ fn repaint_interval(drawn_as_a_curve: bool) -> Duration {
 /// at all. It only ends when the program does.
 ///
 /// The samples come over a channel of `futures`, so nothing wakes the
-/// program between two samples.
+/// program between two samples. Every event that changes the state is passed
+/// on to the registered watcher, which hands it to the main-window process.
 pub fn carry(
     mut samples: futures::channel::mpsc::UnboundedReceiver<StatsEvent>,
     cx: &mut App,
@@ -554,8 +622,10 @@ pub fn carry(
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         let cx = cx.clone();
-        let mut last_paint: Option<std::time::Instant> = None;
         while let Some(event) = samples.next().await {
+            // The event is cloned only because the forwarder needs it after
+            // the state took it over; a sample is a handful of numbers.
+            let forward = event.clone();
             let mut changed = false;
             cx.update(|cx| {
                 let reader = cx.default_global::<StatsReader>();
@@ -574,23 +644,30 @@ pub fn carry(
             cx.update(|cx: &mut App| {
                 crate::floating_window::paint_the_numbers(cx);
                 crate::tray::paint_the_speed(cx);
+                notify_watcher(cx, &forward);
+                refresh_if_due(cx);
             });
-            let now = std::time::Instant::now();
-            // The main window and the panel draw the traffic as a curve.
-            let drawn_as_a_curve = cx.update(crate::app::traffic_is_drawn_as_a_curve);
-            let due = last_paint.is_none_or(|last| {
-                now.saturating_duration_since(last) >= repaint_interval(drawn_as_a_curve)
-            });
-            if due {
-                last_paint = Some(now);
-                cx.update(|cx| {
-                    // The panel shows the traffic and the memory as well, so
-                    // every window is refreshed.
-                    cx.refresh_windows();
-                });
-            }
         }
     })
+}
+
+/// Takes one event relayed by the host into the state of the main window.
+///
+/// The host is the only reader of the streams when the main window has a
+/// process of its own; the window applies the very same events the host
+/// applied and paces its pictures by the same rule, so the status bar, the
+/// cards and the curves follow the sample the host shows.
+pub fn accept_relayed(cx: &mut App, event: StatsEvent) {
+    let changed = {
+        let reader = cx.default_global::<StatsReader>();
+        reader.state.apply(event)
+    };
+    if !changed {
+        return;
+    }
+    // The floating window and the menu bar icon belong to the host; there is
+    // nothing to paint here before the windows of the framework are refreshed.
+    refresh_if_due(cx);
 }
 
 /// Starts reading the traffic and the memory of the core, for the whole
@@ -606,10 +683,25 @@ pub fn start(cx: &mut App, memory: bool) {
         // The streams are already being read.
         return;
     }
-    let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
+    // A fresh stream has not connected yet. The samples that are there stay
+    // for the cards, but the state of the old connection is not news any
+    // more; otherwise a window opened now would be told it is connected when
+    // it is not.
+    {
         let reader = cx.default_global::<StatsReader>();
+        reader.last_paint = None;
         reader.state.running = false;
-        reader.state.error = Some("找不到内核的运行配置".to_string());
+        reader.state.error = None;
+    }
+    let Ok(config_path) = crate::features::core_manager::runtime_config_path() else {
+        let event = StatsEvent::Error("找不到内核的运行配置".to_string());
+        let changed = {
+            let reader = cx.default_global::<StatsReader>();
+            reader.state.apply(event.clone())
+        };
+        if changed {
+            notify_watcher(cx, &event);
+        }
         return;
     };
     let receiver = cx
@@ -760,11 +852,12 @@ fn wait_before_retry(stop: &AtomicBool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        repaint_interval, shown_rate, ConnectionsState, StatsState, MAX_CLOSED_CONNECTIONS,
-        MAX_SAMPLES, REPAINT, REPAINT_SLOW,
+        refresh_due, repaint_interval, shown_rate, ConnectionsState, StatsState,
+        MAX_CLOSED_CONNECTIONS, MAX_SAMPLES, REPAINT, REPAINT_SLOW,
     };
     use crate::features::core_stats::connections::Snapshot;
     use crate::features::core_stats::traffic::{Memory, Traffic};
+    use std::time::{Duration, Instant};
 
     fn connection(start: &str) -> crate::features::core_stats::connections::Connection {
         crate::features::core_stats::connections::Connection {
@@ -899,6 +992,70 @@ mod tests {
         assert_eq!(repaint_interval(true), REPAINT);
         assert_eq!(repaint_interval(false), REPAINT_SLOW);
         assert!(REPAINT_SLOW > REPAINT);
+    }
+
+    /// A new picture is due when the interval has passed: the first sample
+    /// always gets one, a sample before the interval does not, and a curve
+    /// gets one after a second where two numbers wait two.
+    #[test]
+    fn a_new_picture_is_drawn_when_the_interval_passes() {
+        let start = Instant::now();
+        assert!(refresh_due(None, start, REPAINT));
+        assert!(!refresh_due(
+            Some(start),
+            start + Duration::from_millis(999),
+            REPAINT
+        ));
+        assert!(refresh_due(Some(start), start + REPAINT, REPAINT));
+        assert!(!refresh_due(Some(start), start + REPAINT, REPAINT_SLOW));
+        assert!(refresh_due(Some(start), start + REPAINT_SLOW, REPAINT_SLOW));
+    }
+
+    /// The events relayed by the host take the same road into the state of
+    /// the main window as the events the host reads itself.
+    #[gpui_kit::test]
+    fn the_relayed_events_go_into_the_state_of_the_window(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::features::application_config::init(cx);
+            super::accept_relayed(cx, super::StatsEvent::Connected);
+            super::accept_relayed(
+                cx,
+                super::StatsEvent::Traffic(Traffic {
+                    up: 7,
+                    down: 8,
+                    time: 9,
+                    ..Default::default()
+                }),
+            );
+            super::accept_relayed(
+                cx,
+                super::StatsEvent::Memory(Memory {
+                    inuse: 4096,
+                    time: 9,
+                    ..Default::default()
+                }),
+            );
+            super::accept_relayed(cx, super::StatsEvent::Error("内核没开".to_string()));
+            // The same error again is not news, just as on the host.
+            super::accept_relayed(cx, super::StatsEvent::Error("内核没开".to_string()));
+
+            let reader = cx.default_global::<super::StatsReader>();
+            assert_eq!(
+                reader
+                    .state
+                    .traffic
+                    .last()
+                    .map(|sample| (sample.up, sample.down, sample.time)),
+                Some((7, 8, 9))
+            );
+            assert_eq!(
+                reader.state.memory.last().map(|sample| sample.inuse),
+                Some(4096)
+            );
+            assert!(!reader.state.running);
+            assert_eq!(reader.state.error.as_deref(), Some("内核没开"));
+        });
     }
 
     /// The samples keep coming when there is no window at all: the speed on

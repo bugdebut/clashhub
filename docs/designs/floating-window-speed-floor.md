@@ -17,7 +17,11 @@
 
 - 菜单栏 `render()` / 字形绘制 / 亮灭屏与每秒刷新不变；浮窗布局、颜色、拖动不变。
 - 面板（`core_charts::traffic_text`）、主窗口仪表盘与状态栏仍显示精确字节 —— 它们有曲线，
-  不是菜单栏旁边那个只看量级的读数；本轮只统一浮窗与菜单栏。
+  不是菜单栏旁边那个只看量级的读数；本轮只统一浮窗与菜单栏。（后续：状态栏的速度文字改为与浮窗
+  同一门槛，`core_charts::traffic_parts` / `traffic_text` 一并走 `shown_rate()`，概览页流量卡
+  与面板文字随之统一，图表仍用原始样本，见 `docs/designs/status-bar-speed-consistency.md`。）之后
+  宿主成为 `/traffic` 与 `/memory` 的唯一读取方（ADR 0051，`docs/designs/host-single-traffic-stream.md`），
+  菜单栏、浮窗、状态栏与面板拿的是同一条样本，不再有两条连接各自计时的差别。
 
 ## 数据流
 

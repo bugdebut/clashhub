@@ -86,6 +86,17 @@ pub fn init(cx: &mut App) {
         };
         send_command(cx, &message);
     });
+    // The host is the only reader of the traffic and the memory of the core:
+    // every event that changes the state is handed to the window process over
+    // the pipe, so the status bar, the cards and the curves of the window
+    // follow the very sample and timestamp the host has.
+    crate::features::core_stats::watch_events(|cx: &mut App, event| {
+        if !is_running(cx) {
+            return;
+        }
+        let message = crate::window_ipc::stats_command(event);
+        let _ = send_command(cx, &message);
+    });
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(event) = receiver.next().await {
             cx.update(|cx: &mut App| handle_event(event, cx));
@@ -187,6 +198,19 @@ fn spawn_child(cx: &mut App, show_report: bool) -> bool {
         HostToChild::Focus
     };
     let _ = send_command(cx, &first);
+    // The host is the only reader of the stats: with the child there it has
+    // to read them even when neither the floating window, the menu bar speed
+    // nor the panel shows them. It starts by telling the child where the
+    // reader stands, so a window opened while the host is connected (or in
+    // error) does not stay in the empty state until the next change.
+    crate::app::sync_core_stats(cx);
+    let status = crate::window_ipc::stats_status_command(
+        &cx.default_global::<crate::features::core_stats::StatsReader>()
+            .state,
+    );
+    if let Some(status) = status {
+        let _ = send_command(cx, &status);
+    }
     true
 }
 
@@ -329,6 +353,9 @@ fn handle_event(event: Event, cx: &mut App) {
                 crate::tray::quit_the_program(cx);
                 return;
             }
+            // The main window is gone: the host stops reading the streams of
+            // the core when nothing else shows them.
+            crate::app::sync_core_stats(cx);
             // What the window held is gone with its process; the host gives
             // back whatever it held for it, and reads the configuration the
             // window may have written on its way out.

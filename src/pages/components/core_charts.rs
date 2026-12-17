@@ -183,11 +183,27 @@ pub fn traffic_text(state: &StatsState) -> String {
     }
 }
 
+/// A speed as every readout of the program writes it: the bytes per second
+/// with the floor shared with the menu bar and the floating window
+/// (`core_stats::shown_rate`), so the status bar, the cards, the panel and the
+/// floating window never disagree while the machine is idle.
+///
+/// The wording stays the one of the pages (`format_bytes`); only the floor is
+/// applied first. The charts keep the raw samples.
+pub fn speed_text(bytes: u64) -> String {
+    format!(
+        "{}/s",
+        format_bytes(crate::features::core_stats::shown_rate(bytes) as f64)
+    )
+}
+
 /// The upload and the download of the last sample, each as its own text.
 ///
 /// The status bar gives the two halves a colour of their own ✓, so the text
 /// has to be in two pieces. The wording is the one of [`traffic_text`] ✓, and
-/// the two halves with the "·" between them say the same thing.
+/// the two halves with the "·" between them say the same thing. Both pass
+/// through [`speed_text`] ✓, so the floor is the one the floating window and
+/// the menu bar use ✓.
 ///
 /// `None` when there is no speed to show: the core has not been reached yet,
 /// or it has gone away.
@@ -197,8 +213,8 @@ pub fn traffic_parts(state: &StatsState) -> Option<(String, String)> {
     }
     let traffic = state.traffic.last()?;
     Some((
-        format!("上传 {}/s", format_bytes(traffic.up as f64)),
-        format!("下载 {}/s", format_bytes(traffic.down as f64)),
+        format!("上传 {}", speed_text(traffic.up)),
+        format!("下载 {}", speed_text(traffic.down)),
     ))
 }
 
@@ -269,7 +285,8 @@ pub fn format_bytes(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_bytes, memory_points, memory_text, traffic_parts, traffic_points, traffic_text,
+        format_bytes, memory_points, memory_text, speed_text, traffic_parts, traffic_points,
+        traffic_text,
     };
     use crate::features::core_stats::traffic::{Memory, Traffic};
     use crate::features::core_stats::StatsState;
@@ -351,6 +368,36 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(traffic_parts(&state), None);
+    }
+
+    /// The status bar writes the same rates as the floating window: under a
+    /// kilobyte a second both are zero, from there on both use the same words.
+    #[test]
+    fn the_speed_uses_the_floor_shared_with_the_floating_window() {
+        assert_eq!(speed_text(0), "0 B/s");
+        assert_eq!(speed_text(340), "0 B/s");
+        assert_eq!(speed_text(1023), "0 B/s");
+        assert_eq!(speed_text(1024), "1.0 KB/s");
+        assert_eq!(speed_text(1024 * 1024), "1.0 MB/s");
+
+        let mut state = StatsState::default();
+        state.push_traffic(Traffic {
+            up: 340,
+            down: 1023,
+            ..Default::default()
+        });
+        assert_eq!(traffic_text(&state), "上传 0 B/s · 下载 0 B/s");
+        assert_eq!(
+            traffic_parts(&state),
+            Some(("上传 0 B/s".to_string(), "下载 0 B/s".to_string()))
+        );
+
+        state.push_traffic(Traffic {
+            up: 1024,
+            down: 2048,
+            ..Default::default()
+        });
+        assert_eq!(traffic_text(&state), "上传 1.0 KB/s · 下载 2.0 KB/s");
     }
 
     #[test]

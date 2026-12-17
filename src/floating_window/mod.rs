@@ -300,16 +300,12 @@ pub fn paint_the_numbers(cx: &mut App) {
 /// arrow: `1.2 KB/s`, or `0 B/s` below the floor of the menu bar.
 ///
 /// The floor comes from `core_stats::shown_rate`: the menu bar writes the same
-/// rates as `0B`, so the two displays never disagree while the machine is idle.
-/// The wording stays the one of the pages (`format_bytes`), only the floor is
+/// rates as `0B`, the status bar writes its two halves through the same
+/// function, so the displays never disagree while the machine is idle. The
+/// wording stays the one of the pages (`format_bytes`), only the floor is
 /// shared.
 pub fn speed_text(bytes: u64) -> String {
-    format!(
-        "{}/s",
-        crate::pages::components::core_charts::format_bytes(
-            crate::features::core_stats::shown_rate(bytes) as f64
-        )
-    )
+    crate::pages::components::core_charts::speed_text(bytes)
 }
 
 /// One rate of the window as one line: the arrow and the speed.

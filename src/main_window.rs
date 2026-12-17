@@ -215,7 +215,8 @@ fn open(cx: &mut App) {
             };
             let _ = handle.update(cx, |_, window, _| window.activate_window());
             cx.activate(true);
-            crate::app::sync_core_stats(cx);
+            // The stats of the core are read by the host and arrive over the
+            // pipe (window_ipc); this process opens no stream of its own.
             if pending_report {
                 app.update(cx, |app, cx| app.show_report(cx));
             }
