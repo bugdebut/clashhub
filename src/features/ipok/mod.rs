@@ -157,6 +157,16 @@ pub struct SceneRow {
     pub cap: Option<String>,
 }
 
+impl SceneRow {
+    /// Whether the datacenter cap applies to the scene.
+    ///
+    /// A report kept by an older run may still hold the raw key of the
+    /// document ("datacenter") instead of the words of the result page.
+    pub fn datacenter_capped(&self) -> bool {
+        matches!(self.cap.as_deref(), Some("机房封顶") | Some("datacenter"))
+    }
+}
+
 /// One source of the risk table, as the result page lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRow {
@@ -189,7 +199,11 @@ pub struct Report {
     pub ip: String,
     /// The two-letter code of the country the address is in, for the flag.
     pub country_code: String,
-    /// Where the address is, as the card writes it ("香港 · Hong Kong").
+    /// The name of the country the address is in, in the words of the result
+    /// page ("香港"), when IPOK says.
+    #[serde(default)]
+    pub country_name: Option<String>,
+    /// Where the address is, as the card writes it ("荃湾 · 香港").
     pub place: String,
     /// The network the address belongs to ("AS48266 · Example Networks").
     pub network: String,
@@ -219,6 +233,9 @@ pub struct Report {
     /// The signals IPOK found, as chips.
     #[serde(default)]
     pub signals: Vec<Signal>,
+    /// Whether the result page says there is not enough evidence for scenes.
+    #[serde(default)]
+    pub insufficient_evidence: bool,
     /// The scenes of the address, with their stars.
     #[serde(default)]
     pub scene_rows: Vec<SceneRow>,
@@ -314,6 +331,18 @@ pub fn band_consequence(tone: Option<&str>) -> String {
         Some(_) => "本站已汇总本次返回的 IP 层证据，详见下方评分与信号。",
     };
     text.to_string()
+}
+
+/// The title of the scene section of the result page.
+pub const SCENARIO_TITLE: &str = "场景 IP 层参考";
+/// The title of the AI services section of the result page.
+pub const AI_TITLE: &str = "AI 服务地区快照与 IP 证据";
+/// The title of the streaming section of the result page.
+pub const MEDIA_TITLE: &str = "流媒体地区参考";
+
+/// The small tag under a scene capped by the datacenter rule.
+pub fn scenario_cap_tag() -> &'static str {
+    "机房封顶"
 }
 
 /// The document IPOK answers with.
@@ -545,6 +574,8 @@ impl Report {
     /// The report out of the document IPOK answered with.
     fn from_wire(wire: Wire) -> Report {
         let scored = wire.risk_assessment.score_available;
+        let insufficient_evidence =
+            !scored || wire.risk_assessment.status.as_deref() == Some("insufficient");
         let score = if scored { wire.risk } else { None };
         let hosting = wire.ip_type.as_deref() == Some("hosting")
             || wire.usage_type.as_deref() == Some("hosting")
@@ -585,6 +616,13 @@ impl Report {
         Report {
             ip: wire.geo.ip.clone().unwrap_or_default(),
             country_code: wire.geo.country_code.clone().unwrap_or_default(),
+            country_name: wire
+                .geo
+                .country
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(|name| name.to_string()),
             place: place_of(&wire.geo),
             network: network_of(&wire.geo),
             kind: wire.ip_type.as_deref().and_then(kind_of),
@@ -603,11 +641,13 @@ impl Report {
             consequence: Some(band_consequence(Some(tone.as_str()))),
             signals: signals_of(&wire.signals),
             // The interface does not judge the scenes of an address it cannot
-            // score, and it says so by leaving them out.
-            scene_rows: if scored {
-                scene_rows_of(wire.scenarios.as_deref().unwrap_or(&[]))
-            } else {
+            // score, nor when the assessment itself says the evidence is not
+            // enough; the card says why instead.
+            insufficient_evidence,
+            scene_rows: if insufficient_evidence {
                 Vec::new()
+            } else {
+                scene_rows_of(wire.scenarios.as_deref().unwrap_or(&[]))
             },
             source_rows: source_rows_of(&wire.sources),
             media: services_of(&wire.media),
@@ -616,10 +656,10 @@ impl Report {
             blocklist_hits: wire.blocklist.listed.clone(),
             dimensions,
             risks: risks_of(&wire.sources),
-            scenes: if scored {
-                scenes_of(wire.scenarios.as_deref().unwrap_or(&[]))
-            } else {
+            scenes: if insufficient_evidence {
                 Vec::new()
+            } else {
+                scenes_of(wire.scenarios.as_deref().unwrap_or(&[]))
             },
             services: services_of(&wire.services),
             notes,
@@ -1271,6 +1311,9 @@ pub fn fetch() -> Result<Report, Failure> {
         .get(API_URL)
         .header("Accept", "application/json")
         .header("Accept-Version", API_VERSION)
+        // The interface answers with the country and city in the language the
+        // client asks for; the result page gives the Chinese names.
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
         .send()
         .map_err(|error| Failure::Network(error.to_string()))?;
     let status = response.status().as_u16();
@@ -2071,6 +2114,37 @@ mod tests {
                 cap: Some("机房封顶".to_string()),
             }]
         );
+        assert!(report.scene_rows[0].datacenter_capped());
+        // A report that kept the raw key of the document is understood too.
+        let raw = SceneRow {
+            cap: Some("datacenter".to_string()),
+            ..SceneRow::default()
+        };
+        assert!(raw.datacenter_capped());
+        assert!(!SceneRow::default().datacenter_capped());
+    }
+
+    #[test]
+    fn an_assessment_that_says_the_evidence_is_insufficient_gives_no_scenes() {
+        let document = r#"{
+            "risk": 20,
+            "riskAssessment": { "status": "insufficient", "scoreAvailable": true },
+            "scenarios": [{ "key": "ai", "stars": 3, "verdict": "try" }]
+        }"#;
+        let report = parse(document).expect("the report");
+        assert!(report.insufficient_evidence);
+        assert!(report.scene_rows.is_empty());
+        assert!(report.scenes.is_empty());
+    }
+
+    #[test]
+    fn the_name_of_the_country_is_kept() {
+        let report = parse(DOCUMENT).expect("the report");
+        assert_eq!(report.country_name.as_deref(), Some("Hong Kong"));
+        let report = parse(r#"{"geo": {"country": "香港"}}"#).expect("the report");
+        assert_eq!(report.country_name.as_deref(), Some("香港"));
+        let report = parse(r#"{"geo": {"country": "  "}}"#).expect("the report");
+        assert_eq!(report.country_name, None);
     }
 
     #[test]
@@ -2126,6 +2200,8 @@ mod tests {
         assert!(report.blocklist_hits.is_empty());
         assert_eq!(report.verdict, None);
         assert_eq!(report.consequence, None);
+        assert_eq!(report.country_name, None);
+        assert!(!report.insufficient_evidence);
         assert_eq!(
             report.signal_rows(),
             vec![

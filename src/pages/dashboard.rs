@@ -287,11 +287,9 @@ fn report_card(app: &App, cx: &mut Context<App>) -> impl IntoElement {
     text_card(title, content, app.highlight_report, cx)
 }
 
-/// The report itself, laid out the way the result page of ipok.io lays it
-/// out: the address and its use, the conclusion, the score with the band and
-/// its consequence, where the address is, the signals that were found, what the
-/// score is made of, the scenes, the sources, the services and the streaming
-/// reference.
+/// The report itself, compact: the address and the total score in a circle,
+/// where the address is and its use, then the sections with their items and
+/// values only.
 fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
     div()
         .flex()
@@ -299,27 +297,13 @@ fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
         .gap_3()
         .min_w_0()
         .child(header_row(report, cx))
-        .children(verdict_banner(report, cx))
-        .child(score_card(report, cx))
         .children(location_row(report, cx))
         .child(signals_section(report, cx))
         .children(breakdown_section(report, cx))
         .children(scenes_section(report, cx))
         .children(sources_section(report, cx))
-        .children(services_section(
-            "AI 服务地区快照与 IP 证据",
-            &report.services,
-            cx,
-        ))
+        .children(services_section(ipok::AI_TITLE, &report.services, cx))
         .children(media_section(report, cx))
-        .when(!report.notes.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(report.notes.join(" · ")),
-            )
-        })
         // The interface requires the source to be named and linked wherever its
         // data is shown ✓; the time says how old the judgement is ✓.
         .child(
@@ -338,8 +322,8 @@ fn report_view(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
         )
 }
 
-/// The address and the badge of its use: one line, because the card has one
-/// line for it.
+/// The address and the total score in a circle: one line, at the top of the
+/// card.
 fn header_row(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
     div()
         .flex()
@@ -356,7 +340,7 @@ fn header_row(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
                 .truncate()
                 .child(report.ip.clone()),
         )
-        .children(usage_badge(report, cx))
+        .child(ip_report::risk_with_band(report, cx))
 }
 
 /// The badge of the use of the address: the short code in its colour and the
@@ -415,80 +399,6 @@ fn usage_badge(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
     Some(badge.into_any_element())
 }
 
-/// The conclusion of the result page, in a banner of the colour of the band.
-fn verdict_banner(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
-    let text = report.verdict.as_deref()?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let color = ip_report::report_color(report, cx);
-    Some(
-        div()
-            .w_full()
-            .px_3()
-            .py_2()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(color.opacity(0.25))
-            .bg(color.opacity(0.05))
-            .text_xs()
-            .text_color(color)
-            .child(text.to_string())
-            .into_any_element(),
-    )
-}
-
-/// The score: the number, the band, a bar as far as the risk goes and what the
-/// band means for the address.
-fn score_card(report: &Report, cx: &mut Context<App>) -> impl IntoElement {
-    let color = ip_report::report_color(report, cx);
-    let fraction = report.score.unwrap_or(0).min(100) as f32 / 100.0;
-    let muted = cx.theme().muted_foreground;
-    let border = cx.theme().border;
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(color.opacity(0.25))
-        .bg(color.opacity(0.05))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(div().text_xs().text_color(muted).child("风险分 · 越低越好"))
-                .child(ip_report::risk_with_band(report, cx)),
-        )
-        .when(report.score.is_some(), |this| {
-            this.child(
-                div()
-                    .w_full()
-                    .h(px(6.))
-                    .rounded_full()
-                    .bg(border)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(color)
-                            .w(relative(fraction)),
-                    ),
-            )
-        })
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(ip_report::consequence(report)),
-        )
-}
-
 /// Where the address is and what network it belongs to.
 fn location_row(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
     let mut parts = Vec::new();
@@ -522,9 +432,11 @@ fn location_row(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
                         .min_w_0()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
+                        .truncate()
                         .child(text),
                 )
             })
+            .children(usage_badge(report, cx))
             .into_any_element(),
     )
 }
@@ -635,113 +547,99 @@ fn breakdown_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElemen
     Some(section.into_any_element())
 }
 
-/// The scenes of the address, with their stars and verdicts.
+/// The scenes of the address: a card per scene with its name, stars, verdict
+/// and, when the datacenter cap applies, its short tag.
 ///
 /// A report kept by an older run has only the verdict words; they are shown as
-/// the list they were.
+/// the list they were. A report without enough evidence for scenes shows none.
 fn scenes_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
     if !report.scene_rows.is_empty() {
-        let muted = cx.theme().muted_foreground;
+        let foreground = cx.theme().foreground;
         let border = cx.theme().border;
-        let background = cx.theme().background;
         let radius = cx.theme().radius;
-        let star = ip_report::ink(0xeab308);
+        let star = ip_report::ink(ip_report::scene_star_hex());
+        let empty_star = foreground.opacity(0.15);
+
         let mut cards = div().flex().flex_wrap().gap_2();
         for row in &report.scene_rows {
             let color = ip_report::ink(ip_report::scene_hex(&row.tone));
             let stars = row.stars.min(5) as usize;
-            let mut star_row = div()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .flex_shrink_0()
-                .child(div().text_xs().text_color(star).child("★".repeat(stars)));
+            let mut star_row = div().flex().items_center();
+            if stars > 0 {
+                star_row =
+                    star_row.child(div().text_sm().text_color(star).child("★".repeat(stars)));
+            }
             if stars < 5 {
                 star_row = star_row.child(
                     div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("☆".repeat(5 - stars)),
+                        .text_sm()
+                        .text_color(empty_star)
+                        .child("★".repeat(5 - stars)),
                 );
             }
-            cards = cards.child(
-                div()
-                    .w(px(SCENE_WIDTH))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .py_2()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(background)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .truncate()
-                                    .child(row.name.clone()),
-                            )
-                            .child(star_row),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_full()
-                                    .bg(color.opacity(0.1))
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(color)
-                                    .child(row.verdict.clone()),
-                            )
-                            .when(row.cap.is_some(), |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(row.cap.clone().unwrap_or_default()),
-                                )
-                            }),
-                    ),
-            );
+            let mut card = div()
+                .w(px(SCENE_WIDTH))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_2()
+                .rounded(radius)
+                .border_1()
+                .border_color(border)
+                .bg(cx.theme().accent.opacity(0.02))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(foreground.opacity(0.8))
+                        .child(row.name.clone()),
+                )
+                .child(star_row)
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(color.opacity(0.1))
+                        .text_xs()
+                        .font_medium()
+                        .text_color(color)
+                        .child(row.verdict.clone()),
+                );
+            if row.datacenter_capped() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(ip_report::ink(ip_report::cap_tag_hex()).opacity(0.8))
+                        .child(ipok::scenario_cap_tag()),
+                );
+            }
+            cards = cards.child(card);
         }
         return Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(section_title("场景 IP 层参考", cx))
+                .child(section_title(ipok::SCENARIO_TITLE, cx))
                 .child(cards)
                 .into_any_element(),
         );
     }
     if !report.scenes.is_empty() {
-        return Some(items_view("场景 IP 层参考", &report.scenes, cx).into_any_element());
+        return Some(items_view(ipok::SCENARIO_TITLE, &report.scenes, cx).into_any_element());
     }
     None
 }
 
 /// The width of one card of a scene.
-const SCENE_WIDTH: f32 = 150.0;
+const SCENE_WIDTH: f32 = 168.0;
 
-/// The width of one card of a service. It is a little wider than a scene so
-/// that the longer status words stay on one line.
-const SERVICE_WIDTH: f32 = 176.0;
+/// The width of one card of a service. It is the same as a scene so the two
+/// sections line up in the narrow report card.
+const SERVICE_WIDTH: f32 = 168.0;
 
 /// What each source of the report found, with its dot and its marks.
 ///
@@ -761,7 +659,7 @@ fn sources_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement>
             ));
             let risk_text = match row.risk {
                 Some(risk) => format!("风险 {risk}"),
-                None => "未返回风险值".to_string(),
+                None => "—".to_string(),
             };
             let mut marks = div().flex().flex_wrap().items_center().gap_1();
             let mut has_mark = false;
@@ -799,14 +697,6 @@ fn sources_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement>
                 marks = marks.child(div().text_xs().text_color(muted).child("未返回"));
                 has_mark = true;
             }
-            if !has_mark {
-                marks = marks.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("本来源未返回阳性标记"),
-                );
-            }
             rows = rows.child(
                 div()
                     .flex()
@@ -839,7 +729,7 @@ fn sources_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement>
                                     .child(risk_text),
                             ),
                     )
-                    .child(marks),
+                    .when(has_mark, |this| this.child(marks)),
             );
         }
         let title = format!("风险源明细（{} 个数据源）", report.source_rows.len());
@@ -859,7 +749,8 @@ fn sources_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement>
     None
 }
 
-/// The services the address was judged by, with their status mark and words.
+/// The services the address was judged by: a centered card per service whose
+/// name sits above the pill of its status.
 fn services_section(
     title: &str,
     items: &[(String, String)],
@@ -877,19 +768,29 @@ fn services_section(
                 .w(px(SERVICE_WIDTH))
                 .flex()
                 .flex_col()
-                .gap_1()
-                .px_2()
+                .items_center()
+                .gap_2()
                 .py_2()
                 .rounded(cx.theme().radius)
                 .border_1()
-                .border_color(color.opacity(0.25))
-                .bg(color.opacity(0.05))
+                .border_color(cx.theme().border)
+                .bg(cx.theme().accent.opacity(0.02))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(cx.theme().foreground.opacity(0.8))
+                        .child(name.clone()),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
-                        .min_w_0()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(color.opacity(0.1))
                         .child(
                             div()
                                 .text_xs()
@@ -899,13 +800,13 @@ fn services_section(
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_xs()
                                 .font_semibold()
-                                .truncate()
-                                .child(name.clone()),
+                                .text_color(color)
+                                .child(status.clone()),
                         ),
-                )
-                .child(div().text_xs().text_color(color).child(status.clone())),
+                ),
         );
     }
     Some(
@@ -921,20 +822,18 @@ fn services_section(
 
 /// The streaming services as a region reference.
 ///
-/// The result page leaves the section out when every service is unknown; the
-/// card does the same.
+/// The section is left out when every service is unknown.
 fn media_section(report: &Report, cx: &mut Context<App>) -> Option<AnyElement> {
-    if report.media.is_empty() {
-        return None;
-    }
-    let any_known = report
-        .media
-        .iter()
-        .any(|(_, status)| !matches!(status.as_str(), "未知" | "未测" | "—" | ""));
+    let any_known = report.media.iter().any(|(_, status)| !is_unknown(status));
     if !any_known {
         return None;
     }
-    services_section("流媒体地区参考", &report.media, cx)
+    services_section(ipok::MEDIA_TITLE, &report.media, cx)
+}
+
+/// Whether a service status says nothing was judged for the place.
+fn is_unknown(status: &str) -> bool {
+    matches!(status.trim(), "未知" | "未测" | "—" | "")
 }
 
 /// When IPOK judged the address.

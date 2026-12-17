@@ -8,7 +8,8 @@
 //! as it does on the site.
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -115,6 +116,16 @@ pub fn scene_hex(verdict: &str) -> u32 {
         "risky" | "poor" | "bad" | "不宜" | "不可用" | "IP 层不利证据较强" => BAND_RED,
         _ => BAND_SLATE,
     }
+}
+
+/// The colour of the filled stars of a scene (amber 400).
+pub fn scene_star_hex() -> u32 {
+    0xfbbf24
+}
+
+/// The colour of the small cap tag of a scene (orange 300).
+pub fn cap_tag_hex() -> u32 {
+    0xfdba74
 }
 
 /// The colour of a service or media status.
@@ -276,53 +287,50 @@ pub fn value_hex(value: &str) -> Option<u32> {
     }
 }
 
-/// The risk of the report with the band beside it, as the result page shows
-/// the score: the number big, "/ 100" small, and the band in a pill of the
-/// same colour.
+/// The risk of the report, in a circle.
+///
+/// The circle is filled as far as the risk goes, so it can be read at a glance.
+/// An address without a score gets an empty circle.
+pub fn risk_circle(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
+    let color = report_color(report, cx);
+    ProgressCircle::new("ipok-risk-circle")
+        .value(report.score.unwrap_or(0) as f32)
+        .color(color)
+        .with_size(ComponentSize::Size(px(56.)))
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(color)
+                .child(match report.score {
+                    Some(risk) => risk.to_string(),
+                    None => "—".to_string(),
+                }),
+        )
+}
+
+/// The risk of the report with the band beside it.
+///
+/// The band is the words IPOK puts the number in ("高风险"); it stands to the
+/// left of the circle, in the colour of the risk.
 pub fn risk_with_band(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
     let color = report_color(report, cx);
-    let number = match report.score {
-        Some(risk) => risk.to_string(),
-        None => "—".to_string(),
-    };
     let band = band_text(report);
     div()
         .flex()
         .items_center()
         .gap_2()
         .flex_shrink_0()
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .text_color(color)
-                        .child(number),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("/ 100"),
-                ),
-        )
         .when(!band.is_empty(), |this| {
             this.child(
                 div()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_full()
-                    .bg(color.opacity(0.1))
-                    .text_xs()
-                    .font_medium()
+                    .text_xl()
+                    .font_semibold()
                     .text_color(color)
                     .child(band),
             )
         })
+        .child(risk_circle(report, cx))
 }
 
 /// The band the interface puts the risk in.
@@ -334,17 +342,6 @@ pub fn band_text(report: &Report) -> String {
         report.band.clone().unwrap_or_default()
     } else {
         "证据不足".to_string()
-    }
-}
-
-/// What the band of the report means for the address.
-///
-/// A report kept by an older run has no sentence of its own, so it is written
-/// from the tone by the table of the result page.
-pub fn consequence(report: &Report) -> String {
-    match report.consequence.as_deref() {
-        Some(text) if !text.trim().is_empty() => text.to_string(),
-        _ => crate::features::ipok::band_consequence(report.tone.as_deref()),
     }
 }
 
@@ -391,8 +388,8 @@ mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
-        band_hex, band_text, consequence, scene_hex, signal_hex, source_hex, status_hex,
-        status_mark, usage_hex, value_hex,
+        band_hex, band_text, cap_tag_hex, scene_hex, scene_star_hex, signal_hex, source_hex,
+        status_hex, status_mark, usage_hex, value_hex,
     };
     use crate::features::ipok::Report;
 
@@ -482,6 +479,12 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_stars_and_the_datacenter_cap_take_their_colours() {
+        assert_eq!(scene_star_hex(), 0xfbbf24);
+        assert_eq!(cap_tag_hex(), 0xfdba74);
+    }
+
+    #[test]
     fn a_signal_and_a_source_take_their_colours() {
         assert_eq!(signal_hex(false), 0xffd236);
         assert_eq!(signal_hex(true), 0x5ee9b5);
@@ -534,20 +537,5 @@ mod tests {
         assert_eq!(value_hex("—"), Some(0x94a3b8));
         assert_eq!(value_hex(""), None);
         assert_eq!(value_hex("a word nobody knows"), None);
-    }
-
-    #[test]
-    fn the_consequence_is_written_from_the_tone_when_it_is_missing() {
-        let old = Report {
-            tone: Some("red".to_string()),
-            ..Report::default()
-        };
-        assert!(consequence(&old).contains("很强"));
-        let new = Report {
-            tone: Some("green".to_string()),
-            consequence: Some("一句自己的话".to_string()),
-            ..Report::default()
-        };
-        assert_eq!(consequence(&new), "一句自己的话");
     }
 }
