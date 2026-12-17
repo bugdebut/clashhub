@@ -22,10 +22,14 @@ use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
 
 #[cfg(not(target_os = "windows"))]
-use super::other::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
+use super::other::{
+    apply_display_fix, fit_to_display, put_back_on_screen, raise, remove_shadow,
+    state_of_the_floating_window, Drag,
+};
 #[cfg(target_os = "windows")]
 use super::windows::{
-    put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag,
+    apply_display_fix, fit_to_display, put_back_on_screen, raise, remove_shadow,
+    state_of_the_floating_window, Drag,
 };
 
 /// How often the window asks where the pointer is while it is dragged.
@@ -157,6 +161,9 @@ fn start_watch(cx: &mut App) {
     let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
         cx.background_executor().timer(WATCH_INTERVAL).await;
         cx.update(keep_on_screen);
+        // The fix runs outside the update ✓: the window procedure it sends to
+        // borrows the program again ✓, and the borrow is free only here ✓.
+        apply_display_fix();
     });
     cx.default_global::<FloatingTarget>().watch = Some(task);
 }
@@ -168,6 +175,18 @@ fn start_watch(cx: &mut App) {
 fn keep_on_screen(cx: &mut App) {
     if !is_open(cx) {
         return;
+    }
+    // The floating window follows the DPI of the display it is on ✓: the
+    // framework does that when the system says so ✓, and the window is looked
+    // at once a second for the times that message does not arrive ✓. The drag
+    // itself lets the system follow the pointer from display to display ✓.
+    if !cx.default_global::<FloatingTarget>().dragging {
+        let handle = cx.default_global::<FloatingTarget>().window;
+        if let Some(scale) =
+            handle.and_then(|handle| handle.update(cx, |_, window, _| window.scale_factor()).ok())
+        {
+            fit_to_display(scale);
+        }
     }
     // What the system says about the window ✓: whether it was minimized ✓,
     // whether it is on the screen ✓, and whether the program itself is
