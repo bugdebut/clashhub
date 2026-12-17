@@ -68,6 +68,18 @@ pub fn render(window: &mut Window, cx: &mut Context<crate::app::App>) -> Div {
                                     .label("菜单栏面板")
                                     .description("点菜单栏图标时弹出的面板里显示什么。")
                                     .child(panel_items_field(cx)),
+                                field()
+                                    .label("策略切换时断开全部连接")
+                                    .description(
+                                        "打开之后，在分流策略页手动切换策略组成员时，内核会断开全部连接；已经在用的连接不会自己换路，重连之后才按新成员匹配。",
+                                    )
+                                    .child(switch_field(
+                                        "close-connections-on-policy-change",
+                                        "策略切换时断开全部连接",
+                                        ApplicationSettings::close_connections_on_policy_change,
+                                        ApplicationSettings::set_close_connections_on_policy_change,
+                                        cx,
+                                    )),
                             ])
                     })),
             )
@@ -766,13 +778,12 @@ fn set_auto_launch(cx: &mut App, value: bool) {
 }
 
 /// Turns the floating window on or off, and opens or closes it right away.
+///
+/// The floating window belongs to the host: the setting is saved here and the
+/// host opens or closes the window when it reads the configuration again.
 fn set_floating_window(cx: &mut App, value: bool) {
     ApplicationSettings::set_floating_window(cx, value);
-    if value {
-        crate::floating_window::open(cx);
-    } else {
-        crate::floating_window::close(cx);
-    }
+    crate::floating_window::sync_with_setting(cx);
 }
 
 /// The transparency of the floating window, in percent: the least and the
@@ -904,11 +915,9 @@ fn set_menu_bar_speed(cx: &mut App, value: bool) {
     ApplicationSettings::set_menu_bar_speed(cx, value);
     // The speed is read for as long as it is shown.
     crate::app::sync_core_stats(cx);
-    if value {
-        crate::tray::paint_the_speed(cx);
-    } else {
-        crate::tray::restore_the_icon(cx);
-    }
+    // The tray belongs to the host, which redraws it when it reads the
+    // configuration again; the call does nothing in the window process.
+    crate::tray::apply_settings(cx);
 }
 
 /// A switch that cannot be moved.

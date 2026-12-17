@@ -1,0 +1,111 @@
+name: Docs
+
+# The site of the project: what the program does, one page per screen, in
+# Chinese, made from the template https://nuxt.com/templates/nuxt-ui-docs.
+#
+# A site of its own for every version would be a pile to keep: the newest is
+# one site, replaced on every tag, and the address stays the same.
+#
+# The tag is made by the build workflow with the token of the run, and a tag
+# made that way does not start another workflow, so the build workflow asks
+# for this one by name (see "Ask for the site" there). A tag pushed by a
+# person starts it by itself, and a hand run is possible too.
+#
+# The site is static: every page is written to a file while the job runs and
+# GitHub Pages hands out the files. Nothing of the program runs here, and no
+# subscription, node or address of a user is in this repository: the pictures
+# are taken from a copy of the program pointed at a data directory of its own,
+# with a subscription and nodes that are made up.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One site, one deployment: a newer run replaces an older one instead of
+# waiting behind it.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: website
+
+    steps:
+      - name: Take the code
+        uses: actions/checkout@v5
+
+      # The version of Node is written here and in nothing else: the site is
+      # built locally with the same one, so a package that installs here
+      # installs there.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The version of pnpm comes from `packageManager` in the package.json of
+      # the site, so the lockfile is read by the pnpm that wrote it.
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: website/package.json
+
+      - name: Read where the site is kept
+        id: base
+        run: echo "url=/${{ github.event.repository.name }}/" >> "$GITHUB_OUTPUT"
+
+      # The store of pnpm is kept between runs: the site holds about 800
+      # packages and most of them do not change from one tag to the next.
+      - name: Keep the store of pnpm
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('website/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-pnpm-
+
+      # `--frozen-lockfile` fails when the lockfile and the package.json
+      # disagree, which is the point: what is built here is what was tested.
+      - name: Install the packages
+        run: pnpm install --frozen-lockfile --store-dir ${{ runner.temp }}/pnpm-store
+
+      # GitHub Pages hands out the site below a path named after the
+      # repository, so every link and every picture is written with that path
+      # in front. The value is read by nuxt.config.ts.
+      - name: Write the site
+        env:
+          NUXT_APP_BASE_URL: ${{ steps.base.outputs.url }}
+        run: pnpm generate
+
+      - name: Set up Pages
+        uses: actions/configure-pages@v5
+
+      # The folder the template writes every page to.
+      - name: Keep the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/.output/public
+
+  deploy:
+    name: Deploy the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build]
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

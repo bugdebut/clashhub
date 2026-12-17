@@ -33,3 +33,10 @@ pub fn state_of_the_floating_window() -> Option<(bool, bool, bool)> {
 /// Puts the floating window back on the screen: there is no window of the
 /// system here to put back.
 pub fn put_back_on_screen(_miniaturized: bool) {}
+
+/// Keeps the floating window the size its display's DPI asks for: there is no
+/// window of the system here to look at.
+pub fn fit_to_display(_gpui_scale: f32) {}
+
+/// Puts right what the look at the window found: nothing was found here.
+pub fn apply_display_fix() {}

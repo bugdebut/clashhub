@@ -19,7 +19,7 @@ use crate::{
         self,
         download::{
             download_and_install, download_and_install_release, fetch_all_releases,
-            fetch_latest_release_tag, DownloadError, Release,
+            fetch_latest_release_tag, DownloadError, InstallFailure, InstallOutcome, Release,
         },
         geodata::{self, GeodataProgress},
         process::{probe_recorded, start_managed, stop_recorded, CoreRunState},
@@ -72,6 +72,15 @@ fn core_proxy(runtime: &str) -> Option<String> {
 /// only how often the program asks whether one of them is due.
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How many times the core is asked which member every group has picked ✓.
+///
+/// A core that is reloading its configuration answers nothing for a moment ✓,
+/// so the second question is the one that usually gets an answer ✓.
+const SELECTION_ATTEMPTS: usize = 2;
+
+/// How long the page waits before it asks the core again ✓.
+const SELECTION_RETRY_DELAY: Duration = Duration::from_millis(1500);
+
 /// The time between two automatic updates of a subscription, in hours.
 ///
 /// The value comes from the program settings, so it is clamped here: a
@@ -104,26 +113,41 @@ fn start_core_with_elevation(
     needs_root: bool,
 ) -> Result<u32, String> {
     if !needs_root {
+        // The core writes its log through the pipes of the process that
+        // started it, and the log belongs to the host: the window process
+        // asks the host to start the core. The core then stays running when
+        // the main window is closed.
+        if crate::role::is_window_process() {
+            return crate::window_ipc::start_managed_core();
+        }
         return start_managed(executable, data_dir, config, pid_path, log_path);
     }
-    if !core_service::is_running(data_dir) {
-        // The service is not there yet ✓: the system asks for the password ✓
-        // and remembers it afterwards ✓ ✓.
-        core_service::install(data_dir)?;
-        // The service takes a moment to come up ✓.
-        for _ in 0..100 {
-            if core_service::is_running(data_dir) {
-                break;
+    let result: Result<u32, String> = (|| {
+        if !core_service::is_running(data_dir) {
+            // The service is not there yet ✓: the system asks for the password ✓
+            // and remembers it afterwards ✓ ✓.
+            core_service::install(data_dir)?;
+            // The service takes a moment to come up ✓.
+            for _ in 0..100 {
+                if core_service::is_running(data_dir) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        core_service::send(data_dir, "start")?;
+        // The service wrote the PID file ✓.
+        match core_manager::process::probe_recorded(executable, pid_path, log_path) {
+            CoreRunState::Running { pid } => Ok(pid),
+            _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
+        }
+    })();
+    // The host owns the system proxy and the PAC file; it is told that a core
+    // runs now so it puts the proxy on the system again.
+    if result.is_ok() && crate::role::is_window_process() {
+        crate::window_ipc::send_to_host(&crate::window_ipc::ChildToHost::CoreRunning);
     }
-    core_service::send(data_dir, "start")?;
-    // The service wrote the PID file ✓.
-    match core_manager::process::probe_recorded(executable, pid_path, log_path) {
-        CoreRunState::Running { pid } => Ok(pid),
-        _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
-    }
+    result
 }
 
 /// The mihomo settings the runtime configuration is built from ✓.
@@ -268,15 +292,17 @@ pub struct PolicyPresetsState {
     pub pending: Option<PendingImport>,
 }
 
-/// An import that is waiting for the user to confirm the geo differences.
+/// An import that is waiting for the user to confirm the settings that differ.
 #[derive(Clone, Debug)]
 pub struct PendingImport {
     /// The name the configuration is kept under.
     pub name: String,
     /// The configuration that was read.
     pub config: policy_presets::PolicyConfig,
-    /// The settings that differ, so the user can pick a side for each of them.
+    /// The geo settings that differ, so the user can pick a side for each one.
     pub differences: Vec<policy_presets::GeoDifference>,
+    /// The DNS options that differ, so the user can pick a side for each one.
+    pub dns_differences: Vec<policy_presets::DnsDifference>,
     /// The difference of the two settings, for the diff component.
     pub diff: Entity<gpui_kit::component::diff::DiffState>,
     /// Which side the user keeps, by the path of the setting.
@@ -318,6 +344,12 @@ pub struct ConnectionsPageState {
     /// Which tab is shown: 0 is the connections that are open, 1 is the ones
     /// that are gone.
     pub tab: usize,
+    /// Whether the program is asking the core to close every connection ✓.
+    ///
+    /// The answer of the core takes a moment ✓, so the button is not taken
+    /// twice ✓. The page says nothing about what came of it ✓: the rows that
+    /// are gone are the answer ✓.
+    pub closing: bool,
 }
 
 /// The state of the log page.
@@ -351,7 +383,6 @@ pub struct App {
     pub policy_presets: PolicyPresetsState,
     /// The state of the connections page.
     pub connections: ConnectionsPageState,
-    /// The CleanIP report of the address the machine goes out by.
     /// The state of the log page.
     pub logs: LogsState,
     /// The state of the check for a new version of the program ✓.
@@ -387,6 +418,10 @@ pub struct App {
     _runtime_task: Option<Task<()>>,
     /// The task that looks for a new version of the program ✓.
     _app_update_task: Option<Task<()>>,
+    /// The task that downloads a new version of the program ✓.
+    _app_install_task: Option<Task<()>>,
+    /// The task that asks the core to close every connection ✓.
+    _close_all_connections_task: Option<Task<()>>,
     _core_process_task: Option<Task<()>>,
     _core_probe_task: Option<Task<()>>,
     /// The task that reads the state of the service in the background.
@@ -575,6 +610,8 @@ impl App {
             _subscription_round_task: None,
             _runtime_task: None,
             _app_update_task: None,
+            _app_install_task: None,
+            _close_all_connections_task: None,
             _core_process_task: None,
             _core_probe_task: None,
             _core_service_status_task: None,
@@ -624,7 +661,7 @@ impl App {
         let progress = Arc::new(RwLock::new(DownloadProgress::default()));
         let progress_for_task = Arc::clone(&progress);
 
-        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        let (tx, rx) = channel::<Result<InstallOutcome, InstallFailure>>();
 
         std::thread::spawn(move || {
             let result = download_and_install(progress);
@@ -654,10 +691,10 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             match result {
-                                Ok(version) => {
+                                Ok(outcome) => {
                                     this.update(&mut cx, |app, cx| {
                                         app.initialization = InitializationState::NotNeeded;
-                                        app.settings.current_version = version;
+                                        app.settings.current_version = outcome.version;
                                         app.current_page = Page::Dashboard;
                                         app.check_core_update(cx);
                                         cx.notify();
@@ -821,7 +858,7 @@ impl App {
         };
         cx.notify();
 
-        let (tx, rx) = channel::<Result<String, DownloadError>>();
+        let (tx, rx) = channel::<Result<InstallOutcome, InstallFailure>>();
         std::thread::spawn(move || {
             let _ = tx.send(download_and_install_release(&release, progress));
         });
@@ -849,19 +886,36 @@ impl App {
                     match rx.try_recv() {
                         Ok(result) => {
                             this.update(&mut cx, |app, cx| {
-                                app.settings.core_update = match result {
-                                    Ok(version) => {
+                                // The installer stops the core to replace its
+                                // file, so the core it stopped is started
+                                // again: the new version takes effect at once,
+                                // and a failed install does not leave the user
+                                // without a core.
+                                let stopped_core = match &result {
+                                    Ok(outcome) => {
                                         app.refresh_installed_version(cx);
-                                        CoreUpdateState::Succeeded(version)
+                                        app.settings.core_update =
+                                            CoreUpdateState::Succeeded(outcome.version.clone());
+                                        outcome.stopped_core
                                     }
-                                    Err(error) => CoreUpdateState::Failed {
-                                        version: version.clone(),
-                                        message: error.to_string(),
-                                    },
+                                    Err(failure) => {
+                                        app.settings.core_update = CoreUpdateState::Failed {
+                                            version: version.clone(),
+                                            message: failure.error.to_string(),
+                                        };
+                                        failure.stopped_core
+                                    }
                                 };
                                 if matches!(app.settings.core_update, CoreUpdateState::Succeeded(_))
                                 {
                                     app.check_core_update(cx);
+                                }
+                                if stopped_core {
+                                    // The core is started the way the page
+                                    // starts it, so a core that needs an
+                                    // administrator is started by the service.
+                                    app.core_run = CoreRunState::Stopped;
+                                    app.start_core(cx);
                                 }
                                 cx.notify();
                             })
@@ -1764,11 +1818,13 @@ impl App {
         let current = env!("CARGO_PKG_VERSION").to_string();
         self.app_update.checking = true;
         self.app_update.message = None;
+        self.app_update.release = None;
+        self.app_update.stage = app_update::UpdateStage::Idle;
         cx.notify();
 
-        let (tx, rx) = channel::<Result<String, String>>();
+        let (tx, rx) = channel::<Result<app_update::Release, String>>();
         std::thread::spawn(move || {
-            let _ = tx.send(app_update::fetch_latest_tag(&repository));
+            let _ = tx.send(app_update::fetch_latest_release(&repository));
         });
 
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
@@ -1787,10 +1843,11 @@ impl App {
                 };
                 this.update(&mut cx, |app, cx| {
                     app.app_update.checking = false;
-                    app.app_update.available = None;
+                    app.app_update.release = None;
                     app.app_update.message = Some(match result {
-                        Ok(tag) if core_manager::is_newer_version(&tag, &current) => {
-                            app.app_update.available = Some(tag.clone());
+                        Ok(release) if app_update::is_newer(&release.tag_name, &current) => {
+                            let tag = release.tag_name.clone();
+                            app.app_update.release = Some(release);
                             format!("有新版本：{tag}")
                         }
                         Ok(_) => format!("已经是最新了（{current}）"),
@@ -1804,6 +1861,130 @@ impl App {
             }
         });
         self._app_update_task = Some(task);
+    }
+
+    /// Downloads the new version of the program and puts it in place of this
+    /// one.
+    ///
+    /// The download runs on a thread of its own, and the page says how far it
+    /// has come. On Windows the program is replaced and started again, so this
+    /// one quits; on macOS the disk image is opened and the user moves the
+    /// program into place.
+    pub fn install_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.app_update.stage.is_running() {
+            return;
+        }
+        let Some(release) = self.app_update.release.clone() else {
+            return;
+        };
+        let platform = app_update::TargetPlatform::current();
+        let (plan, asset) = app_update::plan_for(&release.assets, platform);
+        let Some(asset) = asset else {
+            let app_update::UpdatePlan::Unavailable(reason) = plan else {
+                return;
+            };
+            self.app_update.stage = app_update::UpdateStage::Failed { message: reason };
+            cx.notify();
+            return;
+        };
+
+        let version = release.tag_name.clone();
+        let progress = Arc::new(RwLock::new(app_update::UpdateProgress::default()));
+        let progress_for_task = Arc::clone(&progress);
+        self.app_update.stage = app_update::UpdateStage::Running(Default::default());
+        cx.notify();
+
+        let (tx, rx) =
+            channel::<Result<app_update::install::Applied, app_update::install::InstallError>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(app_update::install::apply(&asset, &plan, progress));
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let mut last = app_update::UpdateProgress::default();
+                loop {
+                    if let Ok(progress) = progress_for_task.read() {
+                        if *progress != last {
+                            last = progress.clone();
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage =
+                                    app_update::UpdateStage::Running(last.clone());
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }
+
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            let mut restart = false;
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage = match result {
+                                    Ok(app_update::install::Applied::Replaced { verified }) => {
+                                        restart = true;
+                                        app_update::UpdateStage::Done {
+                                            version: version.clone(),
+                                            message: if verified {
+                                                format!("已更新到 {version}，程序正在用新版本重启")
+                                            } else {
+                                                format!(
+                                                    "已更新到 {version}（这个版本没有校验和可对），程序正在用新版本重启"
+                                                )
+                                            },
+                                        }
+                                    }
+                                    Ok(app_update::install::Applied::ImageOpened { path }) => {
+                                        app_update::UpdateStage::Done {
+                                            version: version.clone(),
+                                            message: format!(
+                                                "已下载 {version} 并打开镜像：把 ClashHub 拖进「应用程序」就装好了（{}）",
+                                                path.display()
+                                            ),
+                                        }
+                                    }
+                                    Err(error) => app_update::UpdateStage::Failed {
+                                        message: error.to_string(),
+                                    },
+                                };
+                                cx.notify();
+                                if restart {
+                                    if crate::role::is_window_process() {
+                                        // The new program is started once the
+                                        // host has quit, so the tray and the
+                                        // core are never run twice.
+                                        crate::window_ipc::hand_over_to_new_program();
+                                    } else {
+                                        // The new program is already started:
+                                        // this one goes away.
+                                        cx.quit();
+                                    }
+                                }
+                            })
+                            .ok();
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            this.update(&mut cx, |app, cx| {
+                                app.app_update.stage = app_update::UpdateStage::Failed {
+                                    message: "下载任务意外中断，请重试".to_string(),
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._app_install_task = Some(task);
     }
 
     /// Opens the PAC file of the system proxy in the editor of the system.
@@ -2397,15 +2578,18 @@ impl App {
         self.regenerate_runtime_with(cx, action);
     }
 
-    /// Reads the CleanIP report of the address the machine goes out by.
+    /// Reads the report of the address the machine goes out by again.
     ///
     /// The report belongs to the program and not to this window: the panel of
     /// the menu bar icon and the floating window show it, and they are there
     /// while the main window is closed. So the read is asked of the program,
     /// and the program reads the report again when the node the machine goes
     /// out by changes.
-    pub fn refresh_cleanip(&mut self, cx: &mut Context<Self>) {
-        crate::features::cleanip::refresh(cx);
+    ///
+    /// This is the button on the card: the user asked, so a read of the day is
+    /// spent even when the report is still fresh ✓.
+    pub fn refresh_ip_report(&mut self, cx: &mut Context<Self>) {
+        crate::features::ipok::refresh(cx);
     }
 
     /// Opens the overview and points at the card of the report.
@@ -2441,8 +2625,10 @@ impl App {
         }
         if page == Page::Dashboard {
             // The overview shows the report of the address the machine goes
-            // out by.
-            self.refresh_cleanip(cx);
+            // out by. The report that is here is shown at once ✓, and the site
+            // is asked only when it has aged ✓: opening the page does not spend
+            // a read of the day ✓.
+            crate::features::ipok::ensure_report(cx);
             // The traffic and the memory of the core are read in the background
             // all the time, so there is nothing to start here: the samples are
             // already there when the page opens.
@@ -3426,6 +3612,60 @@ impl App {
         });
     }
 
+    /// Asks the core to close every connection it has ✓.
+    ///
+    /// One request does it ✓: `DELETE /connections` makes the core walk its
+    /// own table of connections ✓, so the program does not send one request
+    /// per row ✓ — and a connection the program has not seen in a snapshot
+    /// yet is closed as well ✓. What is opened afterwards is matched by the
+    /// rules again ✓.
+    ///
+    /// The work happens on a thread of its own ✓, because the answer of the
+    /// core takes a moment ✓. The page says nothing about what came of it ✓ —
+    /// the rows that are gone are the answer ✓ — and why it could not be done
+    /// goes into the log ✓.
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+        if self.connections.closing {
+            return;
+        }
+        self.connections.closing = true;
+        cx.notify();
+
+        let (tx, rx) = channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(mihomo_controller::close_all_connections_now());
+        });
+
+        let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let result = loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(TryRecvError::Empty) => {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(100))
+                                .await;
+                        }
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                };
+                this.update(&mut cx, |app, cx| {
+                    app.connections.closing = false;
+                    if let Err(error) = result {
+                        crate::features::logging::warn(
+                            "connections",
+                            &format!("断开全部连接失败：{error}"),
+                        );
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._close_all_connections_task = Some(task);
+    }
+
     /// The members of a policy group, in the order the user picked them.
     /// Shows a theme while the pointer is over it.
     ///
@@ -3494,10 +3734,24 @@ impl App {
         policy_presets::GeoSettings {
             geodata_mode: settings.bool_at("geodata-mode"),
             geodata_loader: settings.text_at("geodata-loader"),
+            geosite_matcher: settings.text_at("geosite-matcher"),
             geo_auto_update: settings.bool_at("geo-auto-update"),
             geo_update_interval: settings.number_at("geo-update-interval") as u64,
             geox_url,
         }
+    }
+
+    /// The configuration of what is saved now.
+    /// The DNS settings the routing depends on: the section of the mihomo
+    /// configuration, without the nameservers the nodes are resolved with.
+    pub fn current_dns_settings(cx: &gpui_kit::App) -> policy_presets::DnsSettings {
+        Self::dns_settings(cx.global::<MihomoSettings>())
+    }
+
+    /// The DNS settings the routing depends on: the section of the mihomo
+    /// configuration, without the nameservers the nodes are resolved with.
+    fn dns_settings(settings: &MihomoSettings) -> policy_presets::DnsSettings {
+        policy_presets::DnsSettings::capture(&settings.mapping_at("dns"))
     }
 
     /// The configuration of what is saved now.
@@ -3514,6 +3768,7 @@ impl App {
         policy_presets::PolicyConfig::capture(
             name,
             Self::geo_settings(settings),
+            Self::dns_settings(settings),
             &self.node_groups.groups,
             &self.policy_groups.groups,
             &self.routing_rules.rules,
@@ -3545,7 +3800,9 @@ impl App {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
         let config = self.current_policy_config(&name, cx.global::<MihomoSettings>());
-        let text = match config.to_yaml() {
+        // The file is for someone else ✓, so it carries no node of this
+        // machine ✓: the names and the ids belong to the user ✓.
+        let text = match config.sharable().to_yaml() {
             Ok(text) => text,
             Err(error) => {
                 self.policy_presets.error = Some(format!("生成配置文件失败：{error}"));
@@ -3565,8 +3822,10 @@ impl App {
 
     /// Writes a saved configuration to a file, so it can be shared.
     ///
-    /// The file is copied as it is: a configuration that was saved before is
-    /// exported the way it was written.
+    /// A configuration that was saved before is written out the way it was
+    /// saved ✓, except for the nodes: it goes through the same sharing view as
+    /// the configuration that is running ✓, so a preset that carries node
+    /// names from this machine does not hand them to the file ✓.
     pub fn export_policy_preset(&mut self, name: String, path: String, cx: &mut Context<Self>) {
         self.policy_presets.error = None;
         self.policy_presets.notice = None;
@@ -3585,7 +3844,7 @@ impl App {
             // The configuration that comes with the program ✓ has no file ✓,
             // so it is written out from the default policy ✓.
             let geo = Self::geo_settings(cx.global::<MihomoSettings>());
-            match default_policy::preset(geo).and_then(|config| config.to_yaml()) {
+            match default_policy::preset(geo).and_then(|config| config.sharable().to_yaml()) {
                 Ok(text) => text,
                 Err(error) => {
                     self.policy_presets.error = Some(error);
@@ -3594,10 +3853,21 @@ impl App {
                 }
             }
         } else {
-            match policy_presets::store::read(&preset.path) {
+            let text = match policy_presets::store::read(&preset.path) {
                 Ok(text) => text,
                 Err(error) => {
                     self.policy_presets.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+            };
+            match policy_presets::PolicyConfig::from_yaml(&text)
+                .and_then(|config| config.sharable().to_yaml())
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    self.policy_presets.error =
+                        Some(format!("「{}」无法导出：{error}", preset.name));
                     cx.notify();
                     return;
                 }
@@ -3638,18 +3908,21 @@ impl App {
             }
         };
         // The rules may name geo sets, and those are read from the geo files
-        // the current configuration points at. A file that points elsewhere
-        // asks first.
+        // the current configuration points at ✓. The DNS section answers those
+        // names ✓, and it is the other half of the routing ✓. A file that says
+        // something else asks first ✓.
         let current = Self::geo_settings(cx.global::<MihomoSettings>());
         let differences = config.geo.differences(&current);
-        if differences.is_empty() {
+        let current_dns = Self::dns_settings(cx.global::<MihomoSettings>());
+        let dns_differences = config.dns.differences(&current_dns);
+        if differences.is_empty() && dns_differences.is_empty() {
             self.keep_policy_config(name, &config, cx);
         } else {
             // The difference is shown with the diff component, so the user can
             // see what the file would change.
             let patch = policy_presets::diff::unified_diff(
-                &current.to_yaml(),
-                &config.geo.to_yaml(),
+                &policy_presets::settings_yaml(&current, &current_dns),
+                &policy_presets::settings_yaml(&config.geo, &config.dns),
                 "当前配置",
                 "配置文件",
             );
@@ -3662,10 +3935,17 @@ impl App {
                     policy_presets::MergeChoice::Current,
                 );
             }
+            for difference in &dns_differences {
+                choices.insert(
+                    difference.path.clone(),
+                    policy_presets::MergeChoice::Current,
+                );
+            }
             self.policy_presets.pending = Some(PendingImport {
                 name,
                 config,
                 differences,
+                dns_differences,
                 diff,
                 choices,
             });
@@ -3673,7 +3953,7 @@ impl App {
         cx.notify();
     }
 
-    /// Picks the side of a geo setting the user keeps.
+    /// Picks the side of a setting the user keeps.
     pub fn set_geo_choice(
         &mut self,
         path: String,
@@ -3718,7 +3998,20 @@ impl App {
                 }
             }
         }
-        // The runtime configuration carries the geo settings.
+        // The DNS section is written as it is ✓: a mapping and a list of them
+        // are what the file has ✓, and one option of it is not ✓.
+        for difference in &pending.dns_differences {
+            let choice = pending
+                .choices
+                .get(&difference.path)
+                .copied()
+                .unwrap_or_default();
+            if choice != policy_presets::MergeChoice::Incoming {
+                continue;
+            }
+            MihomoSettings::replace_at(cx, &difference.path, difference.value.clone());
+        }
+        // The runtime configuration carries the geo settings and the DNS.
         self.regenerate_runtime(cx);
         self.keep_policy_config(pending.name, &pending.config, cx);
         cx.notify();
@@ -4374,45 +4667,64 @@ impl App {
     ///
     /// The core says which member a group has picked, so the page can show
     /// the delay of the node a group is really using. The core is asked on a
-    /// background thread; when it is not running, the page simply does not
-    /// know which node is picked.
+    /// background thread, and a question it did not answer is asked once more ✓
+    /// after a moment ✓; when it never answers, the page says it does not know
+    /// which node is picked ✓ rather than that there is none ✓.
     pub fn refresh_policy_selections(&mut self, cx: &mut Context<Self>) {
         let Ok(config_path) = core_manager::runtime_config_path() else {
             return;
         };
-        let (tx, rx) = channel::<Result<Vec<CoreProxy>, mihomo_controller::DelayError>>();
-        std::thread::spawn(move || {
-            let result = match mihomo_controller::read_controller(&config_path) {
-                Ok(controller) => mihomo_controller::fetch_proxies(&controller),
-                Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
-            };
-            let _ = tx.send(result);
-        });
         let task = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                loop {
-                    match rx.try_recv() {
-                        Ok(result) => {
-                            this.update(&mut cx, |app, cx| {
-                                if let Ok(proxies) = result {
-                                    // What the core says about every group is
-                                    // kept as it is ✓, so the page can show the
-                                    // member a group points at ✓.
-                                    app.policy_groups.selections =
-                                        policy_groups::selections_from_proxies(&proxies);
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                            break;
+                // The core reloads its configuration when something else
+                // changed it ✓, and it answers nothing while it does ✓: a
+                // question that failed is asked once more ✓.
+                for attempt in 0..SELECTION_ATTEMPTS {
+                    if attempt > 0 {
+                        cx.background_executor().timer(SELECTION_RETRY_DELAY).await;
+                    }
+                    let (tx, rx) =
+                        channel::<Result<Vec<CoreProxy>, mihomo_controller::DelayError>>();
+                    let path = config_path.clone();
+                    std::thread::spawn(move || {
+                        let result = match mihomo_controller::read_controller(&path) {
+                            Ok(controller) => mihomo_controller::fetch_proxies(&controller),
+                            Err(reason) => Err(mihomo_controller::DelayError::BadResponse(reason)),
+                        };
+                        let _ = tx.send(result);
+                    });
+                    let mut answered = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(result) => {
+                                // What the core says about every group is kept
+                                // as it is ✓, so the page can show the member a
+                                // group points at ✓.
+                                let selections = result
+                                    .as_ref()
+                                    .ok()
+                                    .map(|proxies| policy_groups::selections_from_proxies(proxies));
+                                answered = selections.is_some();
+                                this.update(&mut cx, |app, cx| {
+                                    if let Some(selections) = selections {
+                                        app.policy_groups.selections = selections;
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                                break;
+                            }
+                            Err(TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(100))
+                                    .await;
+                            }
+                            Err(TryRecvError::Disconnected) => break,
                         }
-                        Err(TryRecvError::Empty) => {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(100))
-                                .await;
-                        }
-                        Err(TryRecvError::Disconnected) => break,
+                    }
+                    if answered {
+                        break;
                     }
                 }
             }
@@ -4457,8 +4769,20 @@ impl App {
                                         app.refresh_policy_selections(cx);
                                         // The machine goes out by another node
                                         // now ✓, so the report of the address
-                                        // is read again ✓.
-                                        crate::features::cleanip::refresh(cx);
+                                        // is read again ✓ — unless it was read
+                                        // a moment ago ✓, and then the change is
+                                        // written down and read soon ✓.
+                                        crate::features::ipok::auto_refresh(cx);
+                                        // A connection that is already on its
+                                        // way keeps the member it was made with
+                                        // ✓; when the user asks for it ✓, they
+                                        // are dropped so the ones that come back
+                                        // are matched by the member in use now ✓.
+                                        if ApplicationSettings::close_connections_on_policy_change(
+                                            cx,
+                                        ) {
+                                            app.close_all_connections(cx);
+                                        }
                                     }
                                     Err(reason) => {
                                         app.policy_groups.error = Some(reason);
@@ -5814,12 +6138,33 @@ pub fn stop_window_readers(cx: &mut gpui_kit::App) {
 ///
 /// The main window shows both in its status bar, the panel shows both on the
 /// desktop, and the floating window and the icon of the menu bar show the speed
-/// alone. While none of them is there nothing has to be read.
+/// alone. On the host the main window is a child process of its own, so the
+/// child being there counts as the main window showing them. While none of them
+/// is there nothing has to be read.
 pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
-    let main = crate::tray::main_window_is_open(cx);
+    let main_window = crate::main_window::is_open(cx);
+    let window_child = crate::window_process::is_running(cx);
     let panel = crate::panel::is_open(cx);
-    let speed = crate::floating_window::is_open(cx) || ApplicationSettings::menu_bar_speed(cx);
-    (main || panel || speed, main || panel)
+    let floating = crate::floating_window::is_open(cx);
+    let menu_bar_speed = ApplicationSettings::menu_bar_speed(cx);
+    stats_wanted(main_window, window_child, panel, floating, menu_bar_speed)
+}
+
+/// What has to be read, given every place that can show the stats.
+///
+/// `main_window` is this process being the main window with its window open;
+/// `window_child` is this process being the host with the main-window child
+/// running. The memory is shown by the main window and the panel alone; the
+/// floating window and the menu bar icon show the speed alone.
+fn stats_wanted(
+    main_window: bool,
+    window_child: bool,
+    panel: bool,
+    floating: bool,
+    menu_bar_speed: bool,
+) -> (bool, bool) {
+    let main = main_window || window_child;
+    (main || panel || floating || menu_bar_speed, main || panel)
 }
 
 /// Keeps the reader of the traffic and of the memory in step with what shows
@@ -5830,13 +6175,63 @@ pub fn stats_are_wanted(cx: &mut gpui_kit::App) -> (bool, bool) {
 /// so a new picture every second is what they are there for. The floating
 /// window and the icon of the menu bar only write the two numbers, and a new
 /// picture is paid for whatever it shows.
+///
+/// On the systems where the main window lives in a process of its own, the
+/// host learns that it is open from the child it started: while the child is
+/// there the floating window of the host keeps the same one-second beat as the
+/// status bar of the window, so the two readings follow the same sample; once
+/// the window is closed the host goes back to the slower beat.
 pub fn traffic_is_drawn_as_a_curve(cx: &mut gpui_kit::App) -> bool {
-    crate::tray::main_window_is_open(cx) || crate::panel::is_open(cx)
+    crate::main_window::is_open(cx)
+        || crate::window_process::is_running(cx)
+        || crate::panel::is_open(cx)
 }
 
 pub fn sync_core_stats(cx: &mut gpui_kit::App) {
+    // The host is the only reader of the streams of the core: the main-window
+    // process gets the samples over the pipe from it and opens no stream of
+    // its own.
+    if crate::role::is_window_process() {
+        return;
+    }
     let (wanted, memory) = stats_are_wanted(cx);
     core_stats::sync(cx, wanted, memory);
+}
+
+#[cfg(test)]
+mod stats_wanted_tests {
+    use super::stats_wanted;
+
+    /// Every place that shows the stats asks for what it needs: the main
+    /// window (even as a child of the host) and the panel ask for the memory
+    /// as well, the floating window and the menu bar icon ask for the speed
+    /// alone, and with nothing open nothing is read.
+    #[test]
+    fn the_wanted_streams_follow_the_places_that_show_them() {
+        // Nothing shows anything.
+        assert_eq!(
+            stats_wanted(false, false, false, false, false),
+            (false, false)
+        );
+        // Only the floating window or only the menu bar icon: speed alone.
+        assert_eq!(
+            stats_wanted(false, false, false, true, false),
+            (true, false)
+        );
+        assert_eq!(
+            stats_wanted(false, false, false, false, true),
+            (true, false)
+        );
+        assert_eq!(stats_wanted(false, false, false, true, true), (true, false));
+        // The panel shows the speed and the memory.
+        assert_eq!(stats_wanted(false, false, true, false, false), (true, true));
+        // The main window itself reads both; on the host the child process of
+        // the window counts as the window being open.
+        assert_eq!(stats_wanted(true, false, false, false, false), (true, true));
+        assert_eq!(stats_wanted(false, true, false, false, false), (true, true));
+        // The child and the floating window together: still both.
+        assert_eq!(stats_wanted(false, true, false, true, false), (true, true));
+    }
 }
 
 /// Forgets what only the main window shows.
@@ -5887,7 +6282,9 @@ pub fn build(cx: &mut Context<App>) -> App {
     app.start_initialization(cx);
     app.check_core_update(cx);
     // The overview shows the report of the address the machine goes out by.
-    app.refresh_cleanip(cx);
+    // The answer of the last run is picked up first ✓, so starting the program
+    // does not spend a read of the day on an address read an hour ago ✓.
+    crate::features::ipok::ensure_report(cx);
     // Whether the service that runs the core as an administrator is there:
     // read once now ✓, so the page does not say 「没装上」 for the first
     // seconds ✓, and kept up to date afterwards ✓.

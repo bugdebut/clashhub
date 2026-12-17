@@ -1,9 +1,10 @@
 name: Build
 
 # Every push to `main` builds the programs a user can run: the Windows
-# executable (in a zip) and the macOS application bundle. They are kept as
-# artifacts of the run and put into the release of the version: the release of
-# the version is made first, and the two builds put their files into it.
+# executable (in a zip) and the macOS disk image (holding the application
+# bundle). They are kept as artifacts of the run and put into the release of
+# the version: the release of the version is made first, and the two builds put
+# their files into it.
 # The four checks of the project stay in `ci.yml`.
 
 on:
@@ -11,9 +12,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# The release is written ✓, so the workflow may write the repository.
+# The release is written ✓, so the workflow may write the repository ✓. The
+# site workflow is asked for by name at the end of the release job ✓, so that
+# one needs the rights to start a workflow ✓.
 permissions:
   contents: write
+  actions: write
 
 jobs:
   windows:
@@ -126,34 +130,36 @@ jobs:
         with:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: Build the application bundle
+      # The script builds the bundle and the disk image it is handed out in.
+      - name: Build the application bundle and the disk image
         run: scripts/build-macos-app.sh
 
-      # The zip is named like the Windows one: the program, the version, the
+      # The image is named like the Windows zip: the program, the version, the
       # system and the architecture.
-      - name: Name the zip
-        id: zip
+      - name: Name the disk image
+        id: dmg
         env:
           TAG: ${{ needs.release.outputs.tag }}
         run: |
-          echo "name=ClashHub-${TAG#v}-macos-$(uname -m).zip" >> "$GITHUB_OUTPUT"
+          echo "name=ClashHub-${TAG#v}-macos-$(uname -m).dmg" >> "$GITHUB_OUTPUT"
           echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
 
-      - name: Keep the bundle
+      # The bundle goes into the artifacts as well ✓: the image is made out of
+      # it ✓, and it is what a build that fails to make the image is looked at
+      # in ✓.
+      - name: Keep the disk image and the bundle
         uses: actions/upload-artifact@v6
         with:
-          name: ClashHub-macos-${{ steps.zip.outputs.arch }}
-          path: dist/ClashHub.app
+          name: ClashHub-macos-${{ steps.dmg.outputs.arch }}
+          path: |
+            dist/${{ steps.dmg.outputs.name }}
+            dist/ClashHub.app
           if-no-files-found: error
 
-      # A release takes files ✓, so the bundle is zipped ✓.
-      - name: Zip the application bundle
-        run: (cd dist && zip -r "${{ steps.zip.outputs.name }}" ClashHub.app)
-
-      - name: Put the bundle into the release
+      - name: Put the disk image into the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.release.outputs.tag }}" "dist/${{ steps.zip.outputs.name }}" --clobber
+        run: gh release upload "${{ needs.release.outputs.tag }}" "dist/${{ steps.dmg.outputs.name }}" --clobber
 
   # The release of the version is made before the builds ✓: two jobs that
   # create the same release at the same time would fight ✓.
@@ -184,5 +190,17 @@ jobs:
             gh release create "$tag" \
               --target "${{ github.sha }}" \
               --title "ClashHub ${tag#v}" \
-              --notes "由 GitHub Actions 自动构建：Windows x86_64 与 ARM64 的 zip、macOS 的应用包（zip）。"
+              --notes "由 GitHub Actions 自动构建：Windows x86_64 与 ARM64 的 zip、macOS 的 dmg（打开后把 ClashHub 拖进 Applications）。"
           fi
+
+      # A tag made with the token of the run does not start another workflow ✓
+      # (GitHub keeps workflows from calling each other in a loop ✓), so the
+      # site of the version is asked for by name here ✓. A tag pushed by a
+      # person starts that workflow by itself ✓ and this step is then just
+      # another build of the same site ✓.
+      - name: Ask for the site of the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The branch this run comes from ✓: the workflow has to exist there ✓,
+        # which it does, because this very file is committed on it ✓.
+        run: gh workflow run docs.yml --ref "${{ github.ref_name }}"

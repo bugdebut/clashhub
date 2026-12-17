@@ -11,7 +11,7 @@
 //! The artwork comes from `src/icon/` (the 猫头 icon pack) and is compiled into
 //! the executable, so the application does not have to look for the files.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::*;
 
@@ -38,54 +38,28 @@ const SHOW_FLOATING: &str = "show-floating";
 /// The id of the menu item that quits the application.
 const QUIT: &str = "quit";
 
-/// How long the icon of the menu bar waits between two drawings.
-///
-/// Drawing the icon is the whole energy cost of a program that shows nothing
-/// but the speed in the menu bar: about 8.3 milliseconds per drawing on this
-/// machine, measured with nothing but a status item and a picture handed to
-/// it. Nearly all of it is the work the system does for one new status item
-/// picture — a pass of Auto Layout, a redraw, a CoreAnimation commit, and the
-/// snapshot the menu bar keeps of the item — and not the drawing itself.
-///
-/// The samples of the core come once a second, and the icon follows them as
-/// often as that: the number on it is never older than one sample, so the two
-/// lines it shows are the ones the floating window shows. Waiting twice as
-/// long costs about half of the drawings, but then the number on the icon is a
-/// second behind the one in the floating window every other second; that is
-/// why it is one second again (`docs/plans/menu-bar-speed-every-second.md`).
-const SPEED_INTERVAL: Duration = Duration::from_secs(1);
-
-/// The main window of the application and the icon that keeps it alive.
+/// The icon of the application in the menu bar (macOS) or the system tray,
+/// and what it shows.
 #[derive(Default)]
 struct TrayTarget {
-    /// The main window, when it is open.
-    window: Option<AnyWindowHandle>,
-    /// Whether a main window is on its way. The window opens on a later turn
-    /// of the loop, so its handle is not there yet; asking again would open a
-    /// second one.
-    opening: bool,
     /// The tray icon, so it lives as long as the application does.
     tray: Option<tray_icon::TrayIcon>,
-    /// The size the main window has right now, in points.
-    size: Option<(f32, f32)>,
-    /// Watches the size of the main window. A subscription that is dropped
-    /// stops watching, so it lives as long as the window does.
-    bounds_observer: Option<gpui_kit::Subscription>,
     /// The two lines that were drawn on the icon of the menu bar the last time.
     ///
     /// The icon is drawn again only when these change: while the speed stays
     /// inside the same two lines the picture would be the very same picture,
-    /// and drawing it again would cost the same eight milliseconds for nothing.
+    /// and drawing it again would cost the system's own redraw of the item for
+    /// nothing. The floating window follows the same rule on the same samples.
     painted: Option<(String, String)>,
-    /// When the icon was drawn the last time.
-    ///
-    /// A line that is busy changes every second, and drawing it every second
-    /// is what costs; so it is drawn at most once per `SPEED_INTERVAL`.
-    last_paint: Option<Instant>,
     /// Whether the screen was off the last time it was asked.
     ///
     /// Kept so the change goes into the log once instead of every second.
     screen_off: Option<bool>,
+    /// Why the last picture of the speed could not be put on the icon.
+    ///
+    /// Kept so a failure that repeats with every sample goes into the log
+    /// once, not every second.
+    picture_error: Option<&'static str>,
 }
 
 impl Global for TrayTarget {}
@@ -131,144 +105,6 @@ fn menu_bar_scale() -> Option<f32> {
     }
     let scale: f64 = unsafe { msg_send![screen, backingScaleFactor] };
     (scale > 0.0).then_some(scale as f32)
-}
-
-/// Watches for the main window being closed.
-///
-/// When it closes, the handle is forgotten, so the next request opens a new
-/// window instead of a dead one. On macOS the Dock icon goes away with the
-/// window: the application turns into a menu bar tool until the window comes
-/// back.
-fn watch_window_closed(cx: &mut App) {
-    cx.on_window_closed(|cx, window_id| {
-        let target = cx.default_global::<TrayTarget>();
-        // Only the main window matters; the dialogs of the pages are windows
-        // of their own.
-        let main = target
-            .window
-            .as_ref()
-            .map(|handle| handle.window_id().as_u64());
-        if !is_main_window(main, window_id.as_u64()) {
-            return;
-        }
-        target.window = None;
-        // The size the user left behind is kept for the next start.
-        save_window_size(cx);
-        hide_from_dock(cx);
-        // Nothing shows the log of the core and its connections while the
-        // window is closed: the readers stop and what they hold is dropped.
-        crate::app::stop_window_readers(cx);
-        crate::app::sync_core_stats(cx);
-        // What only the window shows is forgotten as well, and the memory all
-        // of it held is given back to the system a moment later.
-        crate::app::forget_window_caches(cx);
-        crate::memory::give_back_later();
-    })
-    .detach();
-}
-
-/// Whether the window that closed is the main window.
-///
-/// The pages open dialogs, which are windows of their own; closing one of
-/// them must not take the main window's place in the tray.
-fn is_main_window(main: Option<u64>, closed: u64) -> bool {
-    main == Some(closed)
-}
-
-/// Takes the application out of the Dock (macOS).
-///
-/// The Dock icon belongs to the main window: with the window closed there is
-/// nothing to show it for, so the application keeps only its menu bar icon.
-/// Windows has no Dock, so there is nothing to do there.
-fn hide_from_dock(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    cx.set_activation_policy(ActivationPolicy::Accessory);
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
-}
-
-/// Puts the application back into the Dock (macOS) and brings it forward.
-///
-/// Switching back to a foreground application does not activate it, so the
-/// activation is asked for as well; otherwise the menu bar of the application
-/// may not appear until it is activated again.
-fn show_in_dock(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        cx.set_activation_policy(ActivationPolicy::Regular);
-        cx.activate(true);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
-}
-
-/// The smallest the main window can be: the pages with a table need the room,
-/// and a table that is too short to show a few rows is of no use to anyone.
-const MIN_WINDOW_WIDTH: f32 = 720.;
-const MIN_WINDOW_HEIGHT: f32 = 640.;
-/// The largest the window opens with, so it is not uselessly big on a 4K screen.
-const MAX_WINDOW_WIDTH: f32 = 1600.;
-const MAX_WINDOW_HEIGHT: f32 = 1000.;
-
-/// The size the main window opens with.
-///
-/// Without a remembered size the window takes 80% of the screen, at most
-/// 1600×1000 and at least 720×640. A size the user left behind is used as it
-/// is. Either way the window stays on the screen: a screen that is smaller
-/// than the window gets the window in its own size.
-fn initial_window_size(display: Size<Pixels>, saved: Option<(f32, f32)>) -> Size<Pixels> {
-    let (screen_width, screen_height) = (f32::from(display.width), f32::from(display.height));
-    // A screen that is smaller than the minimum: the window is the screen.
-    if screen_width < MIN_WINDOW_WIDTH || screen_height < MIN_WINDOW_HEIGHT {
-        return display;
-    }
-    let (width, height) = match saved {
-        Some((width, height)) => (width, height),
-        None => (
-            (screen_width * 0.8).round().min(MAX_WINDOW_WIDTH),
-            (screen_height * 0.8).round().min(MAX_WINDOW_HEIGHT),
-        ),
-    };
-    size(
-        px(width.max(MIN_WINDOW_WIDTH).min(screen_width)),
-        px(height.max(MIN_WINDOW_HEIGHT).min(screen_height)),
-    )
-}
-
-/// The options of the main window, with the icon of the application.
-fn window_options(cx: &App) -> WindowOptions {
-    let bounds = cx.primary_display().map(|display| {
-        let size = initial_window_size(display.bounds().size, ApplicationSettings::window_size(cx));
-        WindowBounds::centered(None, size, cx)
-    });
-    WindowOptions {
-        icon: app_icon(),
-        window_bounds: bounds,
-        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
-        ..WindowOptions::default()
-    }
-}
-
-/// Remembers the size the main window has now.
-///
-/// Only in memory: resizing sends many of these, so the file is written when
-/// the window is closed or the program quits.
-///
-/// The size is the one the window already knows. `window_bounds()` would ask
-/// the system for the placement of the window, which fails (and writes an
-/// error into the log) once the window is being destroyed.
-fn remember_window_size(window: &Window, cx: &mut Context<crate::app::App>) {
-    let bounds = window.bounds();
-    cx.default_global::<TrayTarget>().size =
-        Some((f32::from(bounds.size.width), f32::from(bounds.size.height)));
-}
-
-/// Writes the size of the main window into the program configuration.
-fn save_window_size(cx: &mut App) {
-    let size = cx.default_global::<TrayTarget>().size;
-    if let Some((width, height)) = size {
-        ApplicationSettings::set_window_size(cx, width, height);
-    }
 }
 
 /// Stops the core and the service when the program quits ✓, if the user
@@ -343,7 +179,7 @@ fn stop_the_core_at_quit(cx: &mut App) {
 }
 
 /// The icon of the application, as the window shows it.
-fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+pub(crate) fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     decode(APP_ICON).map(std::sync::Arc::new)
 }
 
@@ -446,7 +282,6 @@ pub fn install(cx: &mut App) -> bool {
     // answers the same thing and writes nothing into the log.
     target.screen_off = Some(crate::screen::is_asleep());
     watch_events(cx);
-    watch_window_closed(cx);
     watch_the_speed(cx);
     true
 }
@@ -497,37 +332,31 @@ fn the_screen_is_off(cx: &mut App) -> bool {
 ///
 /// `painted` is what was drawn the last time and `labels` what would be drawn
 /// now: the same two lines mean the same picture, so there is nothing to do.
-/// `last_paint` is when it was drawn the last time, and a drawing that is
-/// younger than `interval` waits for a later sample — the samples keep coming,
-/// so the number that is drawn a moment later is the newest one again.
-fn needs_painting(
-    painted: Option<&(String, String)>,
-    last_paint: Option<Instant>,
-    labels: &(String, String),
-    now: Instant,
-    interval: Duration,
-) -> bool {
-    if painted == Some(labels) {
-        return false;
-    }
-    match last_paint {
-        Some(last) => now.saturating_duration_since(last) >= interval,
-        None => true,
-    }
+/// There is no wait between two drawings: the floating window decides the same
+/// way on the same samples, and the two have to show the same numbers at the
+/// same time.
+fn needs_painting(painted: Option<&(String, String)>, labels: &(String, String)) -> bool {
+    painted != Some(labels)
 }
 
 /// Draws the speed on the icon of the menu bar.
 ///
 /// The icon of the menu bar is a picture with the speed on it, so it has to be
 /// drawn again whenever the two lines on it change — and drawing it is not
-/// cheap: one new status item picture costs the system about eight
+/// cheap: one new status item picture costs the system about seven
 /// milliseconds, however small the picture is. So nothing is drawn when the
-/// setting is off, when the screen is off and nothing would be seen, when the
-/// two lines are the ones already there, or when the last drawing is younger
-/// than `SPEED_INTERVAL`. When the system has no font to draw the letters
-/// with, nothing is drawn either: the plain icon of the application stays in
-/// the menu bar then.
+/// setting is off, when the screen is off and nothing would be seen, or when
+/// the two lines are the ones already there. It is called with the same
+/// samples the floating window is written on, so the two show the same numbers
+/// at the same time. When the system has no font to draw the letters with,
+/// nothing is drawn either: the plain icon of the application stays in the
+/// menu bar then.
 pub fn paint_the_speed(cx: &mut App) {
+    // Only the host has the icon of the menu bar; the main-window process
+    // keeps the stats for its pages and paints nothing on a tray.
+    if cx.default_global::<TrayTarget>().tray.is_none() {
+        return;
+    }
     if !ApplicationSettings::menu_bar_speed(cx) {
         return;
     }
@@ -538,70 +367,175 @@ pub fn paint_the_speed(cx: &mut App) {
     }
     let (up, down) = traffic(cx);
     let labels = crate::menu_bar_speed::labels(up, down);
-    let now = Instant::now();
     let due = {
         let target = cx.default_global::<TrayTarget>();
-        needs_painting(
-            target.painted.as_ref(),
-            target.last_paint,
-            &labels,
-            now,
-            SPEED_INTERVAL,
-        )
+        needs_painting(target.painted.as_ref(), &labels)
     };
     if !due {
         return;
     }
-    draw_the_speed(cx, &labels, now);
+    draw_the_speed(cx, &labels);
 }
 
-/// Draws the two lines on the icon of the menu bar.
+/// Draws the two lines on the icon of the menu bar and puts the picture on it.
+///
+/// Everything of one update — drawing the picture, wrapping its pixels into a
+/// bitmap and an image, and handing the image to the button — happens inside
+/// one autorelease pool. The objects AppKit makes along the way are released
+/// only when the pool is drained, and without a pool of its own this path grew
+/// by about 34 KB for every update
+/// (`docs/plans/menu-bar-icon-objc-bench.md`).
 ///
 /// What was drawn is recorded only once the system took the picture: a drawing
 /// that failed is tried again with the next sample instead of being taken for
 /// done.
 #[cfg(target_os = "macos")]
-fn draw_the_speed(cx: &mut App, labels: &(String, String), now: Instant) {
-    let Some(picture) = crate::menu_bar_speed::render(labels) else {
-        return;
-    };
-    let (width, height) = (picture.width(), picture.height());
-    let Ok(icon) = tray_icon::Icon::from_rgba(picture.into_raw(), width, height) else {
-        return;
-    };
+fn draw_the_speed(cx: &mut App, labels: &(String, String)) {
     let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
         return;
     };
-    let _ = tray.set_icon_templated(Some(icon));
+    let result = objc2::rc::autoreleasepool(|_| {
+        let Some(picture) = crate::menu_bar_speed::render(labels) else {
+            return Err("找不到可画的字体");
+        };
+        set_menu_bar_picture(tray, &picture)
+    });
     let target = cx.default_global::<TrayTarget>();
-    target.painted = Some(labels.clone());
-    target.last_paint = Some(now);
+    match result {
+        Ok(()) => {
+            if target.painted.is_none() {
+                crate::features::logging::info("tray", "菜单栏测速图标已画上（objc 直设 NSImage）");
+            }
+            if let Some(reason) = target.picture_error.take() {
+                crate::features::logging::info(
+                    "tray",
+                    &format!("菜单栏测速图标又能画了（之前：{reason}）"),
+                );
+            }
+            target.painted = Some(labels.clone());
+        }
+        Err(reason) => {
+            if target.picture_error != Some(reason) {
+                target.picture_error = Some(reason);
+                crate::features::logging::warn("tray", &format!("菜单栏测速图标没画上：{reason}"));
+            }
+        }
+    }
+}
+
+/// The tallest the picture of an icon is drawn, in points.
+///
+/// The system draws an icon of the menu bar at most 22 points tall; a taller
+/// picture is scaled down in proportion, the way the tray scales the icon it is
+/// given.
+#[cfg(target_os = "macos")]
+const MAX_ICON_HEIGHT: f64 = 22.0;
+
+/// Puts a picture on the button of the icon in the menu bar.
+///
+/// The pixels go straight into an `NSImage` built out of a bitmap: going
+/// through [`tray_icon::Icon`] would turn them into a PNG first and have the
+/// system read the PNG back, which costs about a millisecond more for every
+/// update (`docs/plans/menu-bar-icon-objc-bench.md`). The caller is inside an
+/// autorelease pool.
+///
+/// The system may change the width of the item with the picture, and the
+/// clicks of the icon are forwarded by the sub view the tray added to the
+/// button: that view is made as large as the button after every new picture,
+/// the way the tray does after a picture of its own, or the right part of a
+/// wider icon would not be clickable. Fails with the reason the picture could
+/// not be put on the button.
+#[cfg(target_os = "macos")]
+fn set_menu_bar_picture(
+    tray: &tray_icon::TrayIcon,
+    picture: &image::RgbaImage,
+) -> Result<(), &'static str> {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::{NSBitmapImageRep, NSCellImagePosition, NSDeviceRGBColorSpace, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSInteger, NSSize};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err("不在主线程上");
+    };
+    let Some(item) = tray.ns_status_item() else {
+        return Err("找不到菜单栏的状态栏项");
+    };
+    let Some(button) = item.button(mtm) else {
+        return Err("状态栏项上没有按钮");
+    };
+    let width = picture.width() as NSInteger;
+    let height = picture.height() as NSInteger;
+    let bytes = picture.as_raw();
+    // SAFETY: the planes are empty, so the bitmap keeps a buffer of its own,
+    // and the pixels are copied into it below after it was made for them:
+    // four bytes for each of the pixels the bitmap was told about.
+    let Some(bitmap) = (unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            width,
+            height,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            width * 4,
+            32,
+        )
+    }) else {
+        return Err("位图没建出来");
+    };
+    // SAFETY: the buffer of the bitmap holds four bytes for every pixel, and
+    // the picture holds one four-byte pixel for each of them too.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), bitmap.bitmapData(), bytes.len());
+    }
+    let scale = (MAX_ICON_HEIGHT / height as f64).min(1.0);
+    let image = NSImage::initWithSize(
+        NSImage::alloc(),
+        NSSize::new(width as f64 * scale, height as f64 * scale),
+    );
+    image.addRepresentation(&bitmap);
+    image.setTemplate(true);
+    button.setImage(Some(&image));
+    button.setImagePosition(NSCellImagePosition::ImageLeft);
+    let frame = button.frame();
+    for subview in button.subviews().iter() {
+        subview.setFrame(frame);
+    }
+    Ok(())
 }
 
 /// The other systems show no speed on the icon of the tray.
 #[cfg(not(target_os = "macos"))]
-fn draw_the_speed(_cx: &mut App, _labels: &(String, String), _now: Instant) {}
+fn draw_the_speed(_cx: &mut App, _labels: &(String, String)) {}
 
 /// Puts the plain icon of the application back on the tray.
 ///
 /// The icon of the menu bar carries the speed while the setting is on; when
-/// it is turned off, the plain icon comes back.
+/// it is turned off, the plain icon comes back. On macOS the plain icon goes
+/// through the same path as the speed: the pixels of the icon on the button,
+/// in a pool of its own.
 pub fn restore_the_icon(cx: &mut App) {
-    let Some(icon) = tray_icon() else {
-        return;
-    };
     let Some(tray) = cx.default_global::<TrayTarget>().tray.as_ref() else {
         return;
     };
     #[cfg(target_os = "macos")]
-    let _ = tray.set_icon_templated(Some(icon));
+    if let Some(picture) = decode(MENU_BAR_ICON) {
+        if let Err(reason) = objc2::rc::autoreleasepool(|_| set_menu_bar_picture(tray, &picture)) {
+            crate::features::logging::warn("tray", &format!("菜单栏的纯图标没放回去：{reason}"));
+        }
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = tray.set_icon(Some(icon));
+    if let Some(icon) = tray_icon() {
+        let _ = tray.set_icon(Some(icon));
+    }
     // The plain icon is there now, so the next speed is drawn at once: what was
     // recorded belongs to a picture that is no longer in the menu bar.
     let target = cx.default_global::<TrayTarget>();
     target.painted = None;
-    target.last_paint = None;
+    target.picture_error = None;
 }
 
 /// The traffic of the core at this moment, in bytes per second.
@@ -685,13 +619,7 @@ fn act_on(event: Event, cx: &mut App) {
                 SHOW_WINDOW => open_main_window(cx),
                 SHOW_PANEL => crate::panel::toggle(cx),
                 SHOW_FLOATING => crate::floating_window::toggle(cx),
-                QUIT => {
-                    save_window_size(cx);
-                    // The core is stopped before the program leaves ✓, when
-                    // the user says it should be ✓.
-                    stop_the_core_at_quit(cx);
-                    cx.quit();
-                }
+                QUIT => quit_the_program(cx),
                 _ => {}
             }
         }
@@ -737,194 +665,66 @@ fn opens_the_panel(
 /// the main window, and the card of the report on the overview is marked, so
 /// the user sees where the report is.
 pub fn show_report(cx: &mut App) {
-    open_main_window_and(cx, true);
-}
-
-/// The entity of the application, taken from the main window.
-///
-/// The panel is a window of its own, so it cannot ask its own window for the
-/// application; the main window is the one that holds it.
-fn app_entity(cx: &mut App) -> Option<Entity<crate::app::App>> {
-    let handle = cx.default_global::<TrayTarget>().window?;
-    let handle = handle.downcast::<gpui_kit::base::Root>()?;
-    let root = handle.read(cx).ok()?;
-    root.view().clone().downcast::<crate::app::App>().ok()
-}
-
-/// Whether the main window is open.
-pub fn main_window_is_open(cx: &mut App) -> bool {
-    cx.default_global::<TrayTarget>().window.is_some()
+    crate::window_process::open_or_focus(cx, true);
 }
 
 /// Opens the main window, or brings it to the front.
+///
+/// The window lives in a process of its own, so the host asks the child — or
+/// starts it when it is not running.
 pub fn open_main_window(cx: &mut App) {
-    open_main_window_and(cx, false);
+    crate::window_process::open_or_focus(cx, false);
 }
 
-/// Opens the main window, or brings it to the front, and marks the card of the
-/// report when `mark_report` is set.
+/// Puts the settings that changed in the window process into the tray.
 ///
-/// The window opens on a later turn of the loop: `open_window` hands back a
-/// task, and the handle and the application arrive when that task is done. So
-/// the window is asked for once, and what depends on it is done when the task
-/// has finished.
-fn open_main_window_and(cx: &mut App, mark_report: bool) {
-    if let Some(handle) = cx.default_global::<TrayTarget>().window {
-        // The window may be closed already; then a new one is opened.
-        let alive = handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok();
-        if alive {
-            // The window is still there, but it may be behind another
-            // application, and the application may still be a menu bar tool
-            // from the last time the window was closed.
-            show_in_dock(cx);
-            if mark_report {
-                if let Some(app) = app_entity(cx) {
-                    app.update(cx, |app, cx| app.show_report(cx));
-                }
-            }
-            return;
-        }
-    }
-    // A window that is on its way has no handle yet.
-    if cx.default_global::<TrayTarget>().opening {
-        show_in_dock(cx);
+/// The window process saves the configuration and tells the host; the host
+/// calls this after it read the file again. In the window process there is no
+/// tray to put in step.
+pub fn apply_settings(cx: &mut App) {
+    if crate::role::is_window_process() {
         return;
     }
-    // The Dock icon belongs to the window, so it comes back before the window
-    // appears.
-    show_in_dock(cx);
-    cx.default_global::<TrayTarget>().opening = true;
-    // The icon set was forgotten when the window was closed, so it is read
-    // again for the pages.
-    crate::features::icons::init(cx);
-    let opening = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        let app = cx.new(crate::app::build);
-        app.update(cx, |_, cx| {
-            let observer =
-                cx.observe_window_bounds(window, |_, window, cx| remember_window_size(window, cx));
-            cx.default_global::<TrayTarget>().bounds_observer = Some(observer);
-        });
-        app
-    });
-    cx.spawn(async move |cx: &mut AsyncApp| match opening.await {
-        Ok((handle, app)) => cx.update(|cx| {
-            cx.default_global::<TrayTarget>().window = Some(handle);
-            cx.default_global::<TrayTarget>().opening = false;
-            crate::app::sync_core_stats(cx);
-            if mark_report {
-                app.update(cx, |app, cx| app.show_report(cx));
-            }
-        }),
-        Err(error) => cx.update(|cx| {
-            cx.default_global::<TrayTarget>().opening = false;
-            crate::features::logging::error("app", &format!("主窗口没打开：{error}"));
-        }),
-    })
-    .detach();
+    if ApplicationSettings::menu_bar_speed(cx) {
+        paint_the_speed(cx);
+    } else {
+        restore_the_icon(cx);
+    }
+}
+
+/// Quits the whole program.
+///
+/// The main-window process is told to stop, the core is stopped when the user
+/// asked for that, and the host leaves. The tray menu and the window process
+/// (macOS Cmd+Q or the Dock menu) both come through here.
+pub fn quit_the_program(cx: &mut App) {
+    crate::window_process::request_quit(cx);
+    stop_the_core_at_quit(cx);
+    cx.quit();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        initial_window_size, is_a_click, is_main_window, needs_painting, opens_the_panel,
-        SPEED_INTERVAL,
-    };
+    use super::{is_a_click, needs_painting, opens_the_panel};
 
-    /// The icon follows every sample of the core.
-    ///
-    /// The samples come once a second, so the number on the icon is never a
-    /// sample behind the one in the floating window. This is a decision and
-    /// not an accident: the icon is drawn again only when its two lines
-    /// change, so a machine whose speeds stay inside one line pays nothing
-    /// for the shorter wait.
-    #[test]
-    fn the_icon_follows_every_sample() {
-        assert_eq!(SPEED_INTERVAL, std::time::Duration::from_secs(1));
-    }
-
-    /// The icon is drawn for the first time, when the two lines change, and
-    /// not more often than the interval allows.
+    /// The icon is drawn for the first time and again only when one of the two
+    /// lines changes: on the same samples the floating window decides the same
+    /// way, so the two show the same numbers at the same time.
     #[test]
     fn the_icon_is_drawn_again_only_when_the_lines_changed() {
-        use std::time::{Duration, Instant};
-
-        let interval = Duration::from_secs(2);
-        let start = Instant::now();
         let quiet = ("0B".to_string(), "0B".to_string());
         let up = ("1.0K".to_string(), "0B".to_string());
         let down = ("0B".to_string(), "1.0K".to_string());
-        let soon = start + Duration::from_millis(500);
-        let later = start + Duration::from_secs(10);
 
+        assert!(needs_painting(None, &quiet), "第一次要画");
         assert!(
-            needs_painting(None, None, &quiet, start, interval),
-            "第一次要画"
+            !needs_painting(Some(&quiet), &quiet),
+            "两行字一样，图就是同一张，不用画"
         );
-        assert!(
-            !needs_painting(Some(&quiet), Some(start), &quiet, later, interval),
-            "两行字一样，图就是同一张，隔多久都不用画"
-        );
-        assert!(
-            !needs_painting(Some(&quiet), Some(start), &up, soon, interval),
-            "字变了但刚画过：等下一个样本"
-        );
-        assert!(
-            needs_painting(Some(&quiet), Some(start), &up, later, interval),
-            "上行变了，也够久了"
-        );
-        assert!(
-            needs_painting(Some(&up), Some(start), &down, later, interval),
-            "下行变了，也够久了"
-        );
+        assert!(needs_painting(Some(&quiet), &up), "上行变了，要画");
+        assert!(needs_painting(Some(&up), &down), "下行变了，要画");
     }
-    use gpui_kit::{px, size};
     use tray_icon::{MouseButton, MouseButtonState};
-
-    #[test]
-    fn the_window_takes_eighty_percent_of_the_screen() {
-        assert_eq!(
-            initial_window_size(size(px(1920.), px(1080.)), None),
-            size(px(1536.), px(864.))
-        );
-    }
-
-    #[test]
-    fn the_window_does_not_grow_past_the_cap_on_a_big_screen() {
-        assert_eq!(
-            initial_window_size(size(px(3840.), px(2160.)), None),
-            size(px(1600.), px(1000.))
-        );
-    }
-
-    #[test]
-    fn the_window_is_never_smaller_than_the_minimum_unless_the_screen_is() {
-        // 80% of 1280×720 is 1024×576; the height is lifted to the minimum.
-        assert_eq!(
-            initial_window_size(size(px(1280.), px(720.)), None),
-            size(px(1024.), px(640.))
-        );
-        // A screen that is smaller than the minimum: the window is the screen.
-        assert_eq!(
-            initial_window_size(size(px(1024.), px(600.)), None),
-            size(px(1024.), px(600.))
-        );
-    }
-
-    #[test]
-    fn the_size_the_user_left_behind_is_used_and_kept_on_the_screen() {
-        assert_eq!(
-            initial_window_size(size(px(1920.), px(1080.)), Some((1000., 700.))),
-            size(px(1000.), px(700.))
-        );
-        // A screen that is smaller than the remembered size: the window is
-        // the screen.
-        assert_eq!(
-            initial_window_size(size(px(1280.), px(720.)), Some((1600., 1000.))),
-            size(px(1280.), px(720.))
-        );
-    }
 
     #[test]
     fn only_the_left_button_opens_the_panel() {
@@ -937,23 +737,6 @@ mod tests {
     #[test]
     fn the_left_button_going_down_does_not_open_the_panel() {
         assert!(!opens_the_panel(MouseButton::Left, MouseButtonState::Down));
-    }
-
-    #[test]
-    fn a_closed_dialog_is_not_the_main_window() {
-        // The main window is 7 and a dialog of a page is 9.
-        assert!(!is_main_window(Some(7), 9));
-    }
-
-    #[test]
-    fn the_closed_main_window_is_recognized() {
-        assert!(is_main_window(Some(7), 7));
-    }
-
-    #[test]
-    fn without_a_main_window_nothing_is_the_main_window() {
-        // The window was closed already, so there is no main window left.
-        assert!(!is_main_window(None, 7));
     }
 
     #[test]

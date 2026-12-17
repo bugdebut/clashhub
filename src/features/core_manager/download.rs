@@ -4,7 +4,7 @@ use std::{
     fmt,
     fs::{self, File},
     io::{self, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
@@ -23,6 +23,17 @@ use super::{
 const GITHUB_API_LATEST: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
 const GITHUB_API_RELEASES: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases";
 
+/// How long the core's file is retried while something else holds it.
+///
+/// Windows does not let a running program be written over (os error 32) until
+/// the program has ended; a virus scanner or the version check may hold the
+/// file for a moment as well. The wait is bounded, so a file that stays busy
+/// is reported instead of waited for forever.
+const REPLACE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long between two tries at replacing the core's file.
+const REPLACE_RETRY: Duration = Duration::from_millis(200);
+
 /// Errors that can occur during download or installation.
 #[derive(Debug)]
 pub enum DownloadError {
@@ -32,6 +43,67 @@ pub enum DownloadError {
     AssetNotFound(String),
     Io(io::Error),
     Decompress(String),
+    /// The installed core could not be replaced: something holds its file.
+    Busy {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+/// What installing a release did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallOutcome {
+    /// The tag of the release that was installed.
+    pub version: String,
+    /// Whether the core that was running was stopped to replace its file.
+    ///
+    /// The caller starts the core again: the new version takes effect at once,
+    /// and a failed install does not cost the user the core they had.
+    pub stopped_core: bool,
+}
+
+/// Why installing a release failed.
+#[derive(Debug)]
+pub struct InstallFailure {
+    pub error: DownloadError,
+    /// Whether the core that was running was stopped on the way.
+    ///
+    /// A failure before the stop leaves the core untouched: it is not started
+    /// again, because it never stopped.
+    pub stopped_core: bool,
+}
+
+impl fmt::Display for InstallFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl From<DownloadError> for InstallFailure {
+    fn from(error: DownloadError) -> Self {
+        Self {
+            error,
+            stopped_core: false,
+        }
+    }
+}
+
+impl From<io::Error> for InstallFailure {
+    fn from(error: io::Error) -> Self {
+        DownloadError::Io(error).into()
+    }
+}
+
+impl From<PlatformError> for InstallFailure {
+    fn from(error: PlatformError) -> Self {
+        DownloadError::Platform(error).into()
+    }
+}
+
+impl From<reqwest::Error> for InstallFailure {
+    fn from(error: reqwest::Error) -> Self {
+        DownloadError::Request(error).into()
+    }
 }
 
 impl fmt::Display for DownloadError {
@@ -43,6 +115,13 @@ impl fmt::Display for DownloadError {
             DownloadError::AssetNotFound(name) => write!(f, "release asset not found: {name}"),
             DownloadError::Io(e) => write!(f, "file system error: {e}"),
             DownloadError::Decompress(e) => write!(f, "decompression failed: {e}"),
+            // The file says what is wrong and what to do about it: a bare
+            // "os error 32" tells the user nothing.
+            DownloadError::Busy { path, error } => write!(
+                f,
+                "内核文件被占用，装不上去：{}（{error}）；先停掉正在用它的程序再试",
+                path.display()
+            ),
         }
     }
 }
@@ -298,11 +377,11 @@ fn set_executable(_path: &Path) -> Result<(), DownloadError> {
 
 /// Downloads and installs the latest mihomo core for the current platform.
 ///
-/// Progress is written to the shared `progress` value. On success the
-/// release tag (e.g. `v1.19.33`) is returned.
+/// Progress is written to the shared `progress` value. On success what was
+/// installed (and whether a running core was stopped for it) is returned.
 pub fn download_and_install(
     progress: Arc<RwLock<DownloadProgress>>,
-) -> Result<String, DownloadError> {
+) -> Result<InstallOutcome, InstallFailure> {
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(300))
         .build()?;
@@ -315,7 +394,7 @@ pub fn download_and_install(
 pub fn download_and_install_release(
     release: &Release,
     progress: Arc<RwLock<DownloadProgress>>,
-) -> Result<String, DownloadError> {
+) -> Result<InstallOutcome, InstallFailure> {
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
         .build()?;
@@ -326,7 +405,7 @@ fn download_release(
     client: &Client,
     release: &Release,
     progress: Arc<RwLock<DownloadProgress>>,
-) -> Result<String, DownloadError> {
+) -> Result<InstallOutcome, InstallFailure> {
     let platform = MihomoPlatform::current()?;
     let asset = find_asset(release, &platform)?;
 
@@ -338,25 +417,131 @@ fn download_release(
     let core_dir = super::core_dir()?;
     fs::create_dir_all(&core_dir)?;
 
-    let temp_path = core_dir.join("mihomo.tmp");
+    // The archive and the file unpacked from it sit beside the core, so the
+    // core is replaced by a rename inside one directory and nothing half
+    // written is ever in its place.
+    let archive_path = core_dir.join("mihomo.download");
+    let staged = core_dir.join("mihomo.new");
     let destination = mihomo_path()?;
 
-    let result = download_asset(
+    // The core keeps running while the archive downloads: only the moment of
+    // the replace needs the file.
+    let downloaded = download_asset(
         client,
         &asset.browser_download_url,
         Some(asset.size),
-        &temp_path,
+        &archive_path,
         &progress,
-    )
-    .and_then(|_| install_from_archive(&temp_path, &platform, &destination))
-    .and_then(|_| set_executable(&destination))
-    .map(|_| release.tag_name.clone());
+    );
+    let mut stopped_core = false;
+    let installed =
+        match downloaded.and_then(|()| install_beside_core(&archive_path, &platform, &staged)) {
+            Ok(()) => {
+                // The file is complete, so the core only has to be out of the way
+                // for the rename itself.
+                stopped_core = stop_core_for_install();
+                replace_core(&staged, &destination, REPLACE_TIMEOUT)
+            }
+            Err(error) => Err(error),
+        };
 
-    if temp_path.exists() {
-        fs::remove_file(&temp_path).ok();
+    for temporary in [&archive_path, &staged] {
+        if temporary.exists() {
+            let _ = fs::remove_file(temporary);
+        }
     }
 
-    result
+    match installed {
+        Ok(()) => Ok(InstallOutcome {
+            version: release.tag_name.clone(),
+            stopped_core,
+        }),
+        Err(error) => Err(InstallFailure {
+            error,
+            stopped_core,
+        }),
+    }
+}
+
+/// Stops the core whose file is about to be replaced.
+///
+/// Returns whether the core is known to be stopped, because the caller starts
+/// it again. A stop that does not work is not a failure here: the replace then
+/// says the file is busy, which is what the user can act on. Such a core may
+/// still be running, so it is not counted as stopped and nothing starts a
+/// second one beside it.
+fn stop_core_for_install() -> bool {
+    match super::stop_managed_core() {
+        Ok(true) => {
+            crate::features::logging::info("core", "换内核文件前先停掉了内核");
+            true
+        }
+        Ok(false) => false,
+        Err(problem) => {
+            crate::features::logging::warn(
+                "core",
+                &format!("换内核文件前停内核没成功：{problem}；接着换文件试试"),
+            );
+            false
+        }
+    }
+}
+
+/// Unpacks the archive beside the core and makes the file executable.
+///
+/// Nothing of the core is touched here: a download that ends badly or an
+/// archive that is broken never reaches its file.
+fn install_beside_core(
+    archive_path: &Path,
+    platform: &MihomoPlatform,
+    staged: &Path,
+) -> Result<(), DownloadError> {
+    install_from_archive(archive_path, platform, staged)?;
+    set_executable(staged)
+}
+
+/// Puts the staged file where the core is, waiting while the file is busy.
+///
+/// A rename inside one directory either replaces the core completely or does
+/// nothing at all, so a failure never leaves half a core behind.
+fn replace_core(staged: &Path, destination: &Path, timeout: Duration) -> Result<(), DownloadError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match fs::rename(staged, destination) {
+            Ok(()) => return Ok(()),
+            Err(error) if is_file_busy(&error) => {
+                if Instant::now() >= deadline {
+                    return Err(DownloadError::Busy {
+                        path: destination.to_path_buf(),
+                        error: error.to_string(),
+                    });
+                }
+                std::thread::sleep(REPLACE_RETRY);
+            }
+            Err(error) => return Err(DownloadError::Io(error)),
+        }
+    }
+}
+
+/// Whether the error says the file is in use by something else.
+///
+/// Windows reports a sharing violation (32) when the file is a program that is
+/// running, and access denied (5) when a program of another user holds it.
+/// Unix reports a busy file as EBUSY (16) or ETXTBSY (26).
+fn is_file_busy(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(32) | Some(5))
+    }
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(16) | Some(26))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = error;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -505,5 +690,213 @@ mod tests {
             level: None,
         };
         assert!(find_asset(&release, &platform).is_err());
+    }
+
+    /// Writes a gzipped core to `path`.
+    fn write_gz(path: &Path, content: &[u8]) {
+        let file = File::create(path).unwrap();
+        let mut writer = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        writer.write_all(content).unwrap();
+        writer.finish().unwrap();
+    }
+
+    /// The platform whose archives are of the gz kind, so the gz path is
+    /// tested on every machine.
+    fn gz_platform() -> MihomoPlatform {
+        MihomoPlatform {
+            os: "linux",
+            arch: "amd64",
+            level: None,
+        }
+    }
+
+    /// A download or an archive that ends badly leaves the installed core
+    /// exactly as it was: the file is unpacked beside the core, and the core
+    /// is replaced only once the whole file is there.
+    #[test]
+    fn a_broken_archive_leaves_the_installed_core_alone() {
+        let directory = temporary_directory("broken-archive");
+        let archive = directory.join("mihomo.download");
+        let staged = directory.join("mihomo.new");
+        let destination = directory.join("mihomo");
+        fs::write(&archive, b"this is not a gzip file").unwrap();
+        fs::write(&destination, b"the core that works").unwrap();
+
+        let result = install_beside_core(&archive, &gz_platform(), &staged);
+
+        assert!(result.is_err(), "a broken archive is not installed");
+        assert_eq!(
+            fs::read(&destination).unwrap(),
+            b"the core that works",
+            "the core that works is still the one on disk"
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    /// A good archive replaces the installed core, and nothing of the staged
+    /// file is left behind.
+    #[test]
+    fn a_good_archive_replaces_the_installed_core() {
+        let directory = temporary_directory("good-archive");
+        let archive = directory.join("mihomo.download");
+        let staged = directory.join("mihomo.new");
+        let destination = directory.join("mihomo");
+        write_gz(&archive, b"the new core");
+        fs::write(&destination, b"the old core").unwrap();
+
+        install_beside_core(&archive, &gz_platform(), &staged).unwrap();
+        replace_core(&staged, &destination, Duration::from_secs(5)).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"the new core");
+        assert!(!staged.exists(), "the staged file is gone");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    /// A console program the test can start, stop and rename, copied to the
+    /// place the core is installed in.
+    #[cfg(windows)]
+    fn copy_of_a_console_program(destination: &Path) -> std::process::Child {
+        let source =
+            std::env::var("COMSPEC").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".to_string());
+        fs::copy(source, destination).unwrap();
+        std::process::Command::new(destination)
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the copy of the console program starts")
+    }
+
+    /// Windows does not let a running program be written over - that is the
+    /// os error 32 of the bug. The new core takes its place as soon as the
+    /// program that held the file has ended, without the user doing anything.
+    #[cfg(windows)]
+    #[test]
+    fn the_core_is_replaced_once_the_program_using_it_ends() {
+        let directory = temporary_directory("core-busy-then-free");
+        let destination = directory.join("mihomo.exe");
+        let staged = directory.join("mihomo.new");
+        let mut child = copy_of_a_console_program(&destination);
+        fs::write(&staged, b"the new core").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+
+        // While the program runs, the file cannot be replaced: this is the
+        // failure the user saw.
+        let busy = fs::rename(&staged, &destination).unwrap_err();
+        assert!(
+            is_file_busy(&busy),
+            "the running program holds the file: {busy}"
+        );
+
+        // The program ends a moment later, and the replace goes through.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        replace_core(&staged, &destination, Duration::from_secs(20)).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"the new core");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    /// A file that stays busy is reported as busy, with the file named, and
+    /// the waiting ends at the time it was given.
+    #[cfg(windows)]
+    #[test]
+    fn a_core_that_keeps_running_is_reported_as_busy() {
+        let directory = temporary_directory("core-stays-busy");
+        let destination = directory.join("mihomo.exe");
+        let staged = directory.join("mihomo.new");
+        let mut child = copy_of_a_console_program(&destination);
+        fs::write(&staged, b"the new core").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+
+        let started = Instant::now();
+        let error = replace_core(&staged, &destination, Duration::from_millis(300))
+            .expect_err("a file that stays busy is not replaced");
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+
+        let text = error.to_string();
+        assert!(text.contains("占用"), "the reason is said: {text}");
+        assert!(text.contains("mihomo.exe"), "the file is named: {text}");
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    /// A real update on this machine: the core that is running is stopped only
+    /// for the moment of the replace, and it is started again afterwards.
+    ///
+    /// Not run by `cargo test`: it downloads a release and stops the core of
+    /// this machine for a moment.
+    ///
+    /// ```text
+    /// cargo test a_real_update_on_this_machine -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "downloads a release and stops the core of this machine"]
+    fn a_real_update_on_this_machine() {
+        use crate::features::core_manager as core;
+
+        let before_version = core::installed_version();
+        let before_running = core::core_is_running();
+        println!("before: {before_version:?}, running={before_running}");
+        assert!(before_running, "the core has to be running for this check");
+
+        let progress = Arc::new(RwLock::new(DownloadProgress::default()));
+        let outcome = download_and_install(progress);
+
+        let stopped_core = match &outcome {
+            Ok(outcome) => {
+                println!(
+                    "installed {} (stopped_core={})",
+                    outcome.version, outcome.stopped_core
+                );
+                outcome.stopped_core
+            }
+            Err(failure) => {
+                println!(
+                    "failed (stopped_core={}): {}",
+                    failure.stopped_core, failure.error
+                );
+                failure.stopped_core
+            }
+        };
+
+        // The core is started again before anything is checked, so a failed
+        // update does not leave this machine without a core.
+        if stopped_core {
+            let data_dir = core::app_data_dir().expect("the data directory");
+            if crate::features::core_service::is_running(&data_dir) {
+                crate::features::core_service::send(&data_dir, "start")
+                    .expect("the service starts the core again");
+            }
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(30) {
+                if core::core_is_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            println!("running again: {}", core::core_is_running());
+            assert!(core::core_is_running(), "the core runs again");
+        }
+
+        let after_version = core::installed_version().expect("the new core says its version");
+        println!("after: {after_version}");
+
+        match outcome {
+            Ok(outcome) => {
+                assert!(stopped_core, "the core was stopped for the replace");
+                assert_eq!(
+                    after_version, outcome.version,
+                    "the file on disk is the release that was installed"
+                );
+            }
+            Err(failure) => panic!("the update failed: {}", failure.error),
+        }
     }
 }

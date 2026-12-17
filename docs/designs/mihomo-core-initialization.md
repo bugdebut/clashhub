@@ -127,6 +127,10 @@ mihomo-{os}-{arch}[-{level}]-{tag}.{ext}
 7. Unix 设置可执行权限 `0o755`。
 8. 返回版本号（`tag_name`）。
 
+> 后来这一段落盘方式改了：压缩包下到 `core/mihomo.download`、解到 `core/mihomo.new`，
+> 整份写好、内核停下之后才 `rename` 到 `mihomo.exe` —— 内核运行时更新不再报 `os error 32`。
+> 现在的做法见 `docs/designs/kernel-update-file-busy.md`；上面第 4–7 步是这份设计写下时的样子。
+
 ## 测试策略
 
 - `platform.rs`：为常见平台组合断言 Asset 名称。

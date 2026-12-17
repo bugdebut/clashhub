@@ -17,7 +17,7 @@
 浮窗画的东西都是现成的：
 
 - 评分来自 `CleanIpState` 的报告（`cleanip_report::score_with_grade` 画评分与等级 ✓）；
-- 上下行速度来自 `StatsReader` 的最后一个流量样本（`core_charts::format_bytes` ✓）。
+- 上下行速度来自 `StatsReader` 的最后一个流量样本（`floating_window::speed_text` → `core_charts::speed_text`，低于 1 KB/s 过 `core_stats::shown_rate` 写 `0 B/s` ✓，与菜单栏、状态栏同一门槛 ✓）。
 
 内核每秒来一个样本，程序每秒 `cx.refresh_windows()` 一次 ✓，所以浮窗跟着重画，
 和面板是同一套办法 ✓。
@@ -43,6 +43,16 @@
   系统就不画阴影了 ✓。去掉标题栏之后客户区就是整个窗口 ✓，窗口因此比内容大了一圈
   ✓，所以再把窗口收到内容那么大、挪到内容原来的位置上 ✓（四周不留空边 ✓）。
 - macOS：`NSWindow.setHasShadow(false)` ✓。
+
+### DPI（Windows）
+
+浮窗的尺寸是逻辑像素（128×46）✓，框架按窗口所在显示器的 DPI 换成物理像素 ✓，
+并处理系统的 `WM_DPICHANGED` ✓。但系统缩放/分辨率在运行中变化时这条消息可能没有
+送达或被错过 ✓，所以 Windows 上每秒看护还会核对：系统 DPI 与框架记录的 scale 是否
+一致 ✓、客户区物理尺寸是否是 `round(128×scale) × round(46×scale)` ✓、窗口是否还在
+所在显示器内 ✓。不一致时在本次更新结束后同步发送一条 `WM_DPICHANGED`（建议矩形
+按逻辑位置换算并夹回显示器）✓，框架随即更新缩放、重排并重绘 ✓；只越界时只挪回
+显示器内 ✓。拖动跨 DPI 时保存位置按窗口当前 DPI 换算 ✓。
 
 ### 拖动
 

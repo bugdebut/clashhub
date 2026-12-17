@@ -6,6 +6,321 @@ trailer.
 
 ## Unreleased
 
+- **宿主进程单条读取 `/traffic` 与 `/memory` 并转发给主窗口** ✓：此前宿主（浮窗、菜单栏测速、面板）与主窗口子进程各连内核的 `/traffic`、`/memory`，同一时刻两边可能拿着相位不同的样本，也多一份内核连接；现在宿主是唯一读取方：`src/window_process.rs` 的 `init` 注册 `core_stats::watch_events` 观察者，宿主 `carry` 在 `StatsState::apply` 返回有变化时用 `window_ipc::stats_command` 转成 `HostToChild` 新增的 `stats-connected` / `stats-traffic` / `stats-memory` / `stats-error` 四个 JSON 行变体，经现有 stdin/stdout 管道发给子进程；子进程 `handle_command` 调 `core_stats::accept_relayed` 应用同一样本（同一 `time`），`main_window` 开窗不再调 `sync_core_stats`，`app::sync_core_stats` 在 `MainWindow` 角色直接返回 ✓。迟到打开的子进程由 `spawn_child` 在 `sync_core_stats` 后收到一次 `stats_status_command` 状态快照（错误优先，其次已连接；不回放旧样本），`Event::Exited` 立即重算是否需要继续读，`main.rs` 调整为先 `window_process::init` 再 `sync_core_stats`，找不到内核运行配置改发 `StatsEvent::Error` 走同一路径 ✓。性能与多平台：`StatsReader.last_paint` 与 `refresh_due` 让宿主与子进程共用节流（画曲线 1 秒、普通数字 2 秒），`refresh_if_due` 仅在本进程有显示统计的窗口时 `refresh_windows`（宿主只为子进程读流时不重绘），只转发有变化事件、每条流每秒最多一行 IPC；Windows 子进程、macOS 原生浮窗/菜单栏测速、Linux `quit_when_closed` 共用同一 `window_process` / `window_ipc` 路径，`app::stats_are_wanted` 纳入 `window_process::is_running` 并抽出 `stats_wanted` 纯函数 ✓。新增 `window_ipc` 协议往返/转换/快照、`core_stats::refresh_due` 与 `accept_relayed`、`app::stats_wanted` 组合单测 ✓；四道门禁退出码全 0 ✓（`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` **855 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**、`cargo clippy --all-targets --all-features -- -D warnings` ✓；工具链 stable-x86_64-pc-windows-msvc / rustc 1.100.1 ✓）。规划、设计、ADR 分别写在 `docs/plans/host-single-traffic-stream.md` ✓、`docs/designs/host-single-traffic-stream.md` ✓、`docs/decisions/0051-host-single-core-stats-stream.md` ✓，并更新 `docs/architecture.md` 与相关设计文档 ✓。隔离真机冒烟（Windows，隔离数据目录副本 + `auto-launch: false` / `core-auto-start: false` / `silent-launch: false`，不碰用户内核 PID 6592 与用户实例）：宿主启动主窗口子进程；同一拍 `PrintWindow` 截屏主窗口状态栏与浮窗都显示 `30.6 KB/s / 6.4 KB/s`，2.6 秒后主窗口状态栏与浮窗都显示 `66.3 KB/s / 10.0 KB/s`（主窗口画面像素差 1.14%、浮窗 8.76%，概览页流量/内存曲线与内存卡 158.4 MB 都在更新）✓；向主窗口发 `WM_CLOSE` 后子进程退出、宿主仍在，浮窗 2.6 秒间隔截图仍有 2.45% 像素变化（速度 31.2→31.1 KB/s）✓；release 重新编译 `cargo build --release --target x86_64-pc-windows-msvc` 退出码 0（11m47s）✓，新构建的 `ClashHub.exe`（SHA-256 前缀 `974DC5527BC9B390`）已打入 `dist/ClashHub-0.4.0-windows-x86_64.zip` 并解压校验哈希一致 ✓。**尚未验证**：控制器的统计流走本地命名管道，无法用按 PID 的 TCP 连接数直接核对「只有宿主连着」，连接归属由代码路径、单测与上述同拍显示间接证明；关闭全部消费者后停止读取、内核断开/恢复、迟到开窗状态快照与错误文案只由单元测试覆盖、未做真机复现；macOS 与 Linux 只共用代码路径、未在对应系统运行门禁或真机核验；`dist/ClashHub-windows-x86_64/ClashHub.exe` 因用户实例运行中锁定未替换，仍是旧构建。
+- **状态栏速度与浮窗统一门槛与刷新节奏** ✓：状态栏的速度原来直接 `format_bytes(traffic.up)`、不过 1 KB/s 门槛，空闲时显示几百 B/s 而浮窗是 `0 B/s`；现在 `src/pages/components/core_charts.rs` 新增 `speed_text(bytes)`（`core_stats::shown_rate` + `format_bytes`）作为速度文字的唯一口径，`traffic_parts` / `traffic_text` 改用它，状态栏、概览页流量卡与菜单栏面板的文字统一在 1 KB/s 以下写 `0 B/s`，`src/floating_window/mod.rs` 的 `speed_text` 改为转调同一函数 ✓；图表曲线、纵轴刻度与数据点仍用原始样本 ✓。另外 Windows 上主窗口在子进程、浮窗在宿主进程，宿主判断「在画曲线」只认本进程的 `main_window::is_open`（宿主恒为 false），主窗口开着时浮窗按 2 秒节流而状态栏按 1 秒刷新；`src/app.rs` 的 `traffic_is_drawn_as_a_curve` 现在把 `window_process::is_running(cx)` 也算作曲线，主窗口打开期间宿主浮窗按 1 秒刷新与状态栏同节奏，关闭后仍回到 2 秒 ✓。单测 `the_speed_uses_the_floor_shared_with_the_floating_window` 钉住 0 / 340 / 1023 B/s 写 `0 B/s`、1024 B/s 起 `1.0 KB/s`，以及 `traffic_text` / `traffic_parts` 的门槛与原文案 ✓；四道门禁退出码全 0 ✓（`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` **850 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**、`cargo clippy --all-targets --all-features -- -D warnings` ✓；工具链 stable-x86_64-pc-windows-msvc / rustc 1.100.1 ✓）。规划、设计分别写在 `docs/plans/status-bar-speed-consistency.md` ✓、`docs/designs/status-bar-speed-consistency.md` ✓。**尚未验证**：新的状态栏文字与浮窗刷新节奏未做真机界面截图复测（只由单元测试钉住格式；两个进程各读一条 `/traffic` 流，刷新时刻可能有毫秒到一拍抖动）。
+- **Windows 浮窗跟随 DPI 调整尺寸并留在显示器内** ✓：原有实现中运行中尺寸完全依赖框架处理 `WM_DPICHANGED`，而每秒看护在 Windows 上是空实现（`state_of_the_floating_window()` 返回 `None`、`put_back_on_screen()` 为空），系统缩放/分辨率变化没有送达或被错过时浮窗不会自愈、也不会被夹回屏幕；`Drag::step` 还沿用拖动开始时的 scale 换算位置 ✓。现在 `src/floating_window/windows.rs` 新增 `fit_to_display` / `apply_display_fix`：每秒核对 `GetDpiForWindow` 与框架 scale、客户区是否等于 `round(128×scale) × round(46×scale)`、窗口是否仍在所在显示器 `rcMonitor` 内，必要时按逻辑位置换算建议矩形并夹回显示器，等看护更新结束后（不占用程序借用）同步发送 `WM_DPICHANGED` 让框架更新缩放/渲染/布局并重绘，仅越界时只移动；`Drag::step` 改为按当前窗口 DPI 换算；`gpui_window.rs` 看护任务更新后调用 `apply_display_fix()`，`other.rs` 补空实现，`Cargo.toml` 为 `windows` crate 增开 `Win32_UI_HiDpi` ✓。中途实测 `PostMessageW(WM_DPICHANGED)` 被系统拒绝（`0x80070487`「消息只能与同步操作一起使用」），且在 `cx.update` 内直接 `SendMessage` 会让框架 resize 回调拿不到程序借用、`bounds_changed` 不执行，所以拆成两步 ✓。隔离实例真机验证（1920×1080 @100%，系统 DPI 96，不碰用户内核）：启动客户区 128×46 ✓；合成 `WM_DPICHANGED` 120 / 144 / 192 dpi → 160×58 / 192×69 / 256×92 且画面随之缩放（截图 `.tools/fdf-0-baseline.png`、`fdf-1-120.png`、`fdf-3-192.png`）✓；下一次看护按系统 96 dpi 恢复 128×46 ✓；外部改成 100×40 → 1 秒内恢复 128×46 ✓；外部挪到 (3000,-300) → 1 秒内夹回 (1792,0) ✓。四道门禁退出码全 0 ✓（`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` **849 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**、`cargo clippy --all-targets --all-features -- -D warnings` ✓；工具链 stable-x86_64-pc-windows-msvc / rustc 1.100.1 ✓），release 重建 `scripts/build-windows.ps1` 退出码 0 ✓（编译 10m10s ✓），`dist/ClashHub-windows-x86_64/ClashHub.exe`（39,393,792 字节 ✓，SHA-256 前 16 位 `4AE9C5C16AE3DC06` ✓）与 `dist/ClashHub-0.4.0-windows-x86_64.zip`（14,586,071 字节 ✓）已更新 ✓；用 dist 新包复测：启动 128×46 ✓、合成 120 / 144 / 192 dpi → 160×58 / 192×69 / 256×92 ✓、每次看护按系统 96 dpi 恢复 128×46 ✓、外部 100×40 → 1 秒内恢复 128×46 ✓、外部 (3000,-300) → 1 秒内夹回 (1792,0) ✓（这一轮桌面已锁，`CopyFromScreen` 不可用，抓屏以同一份源码的 dev 构建 `.tools/fdf-0-baseline.png`、`fdf-1-120.png`、`fdf-3-192.png` 为准 ✓）。规划 `docs/plans/windows-floating-window-dpi.md` ✓、设计 `docs/designs/windows-floating-window-dpi.md` ✓。**尚未验证**：问答时用户不方便改系统缩放，真正的「运行中改 Windows 缩放比例」没有在真机上复测 ✓；已用合成 `WM_DPICHANGED` 与看护自愈（按系统 DPI 恢复）两条路径覆盖 ✓。
+- **修复主窗口点击后画面不刷新（帧调度卡死）** ✓：根因在 `gpui-fast-windows 0.1.23` 的按需帧调度 —— 主窗口创建时尚未显示，`open_window()` 就发出第一次帧请求唤醒 VSync 线程，线程看到窗口不可呈现而跳过却没有取走 `fast_frame_request.pending`，之后所有帧请求都不再唤醒线程，不再 `RedrawWindow`/`WM_PAINT`，界面停在第一帧（点击菜单后要最小化再恢复才显示新页面）✓；把 `gpui-fast-windows` 0.1.23 放进 `vendor/gpui-fast-windows/` 并在根 `Cargo.toml` 用 `[patch.crates-io]` 接入 ✓，只改 `src/platform.rs` VSync 线程循环：每轮先 `take_request` 取走窗口的帧请求，再判断是否可呈现，不可呈现时丢弃本次请求并清 `frame_signal` ✓；业务代码零改动 ✓。隔离数据目录 + 全屏抓屏真机复现：修复前点击侧栏后抓屏差异 0%、最小化恢复后 29.33% ✓；修复后（1920×1080 @100%）启动后无输入 1.4 秒画面随图表更新（差异 10.9% ✓），真实点击「节点」差异 33.2% ✓、「订阅」33.15% ✓、「首页」11.21% ✓，最小化恢复后再点「节点」30.87% ✓，均无需最小化即刷新（截图 `.tools/vf-1-node.png`、`vf-2-sub.png`、`vf-5-node2.png`）✓；`scripts/check.ps1` 四项退出码全 0 ✓（846 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓），`scripts/build-windows.ps1` 退出码 0 ✓，`dist/ClashHub-windows-x86_64/ClashHub.exe`（39,391,232 字节）与 `dist/ClashHub-0.4.0-windows-x86_64.zip` 已更新 ✓。规划 `docs/plans/windows-frame-schedule-fix.md` ✓、设计 `docs/designs/windows-frame-schedule-fix.md` ✓、ADR 0050 ✓。
+- **IP 综合报告精简为栏目项目/分值，总评分改回圆形** ✓：`pages/components/ip_report.rs` 恢复 `risk_circle`（`ProgressCircle` 56px，环按分数填充、取固定风险色，圆内显示分数或 `—`）与 `risk_with_band`（档位文字 + 圆形总分），删除 `consequence` 渲染 ✓；`pages/dashboard.rs` 删除结论横幅、分数卡（风险分标签、进度条、后果句）、场景引导行/场景说明/机房封顶说明条、AI 与流媒体说明行、流媒体折叠说明与底部判断说明行 ✓；顶部为 IP + 圆形总分，下一行为旗帜 + 地点/网络 + 用途徽章；各栏目只保留标题与项目/分值：风险信号药丸、评分依据药丸与黑名单命中、场景星级卡片（名称/实心星/结论药丸/机房封顶短标签）、风险源明细（数据源/风险值或 `—`/标记）、AI 服务与流媒体名称 + 状态药丸 ✓；场景无数据与流媒体全未知时整栏不显示，旧缓存回退保留 ✓；`features/ipok` 删除不再展示的说明文案构造函数与对应测试，保留栏目标题常量、`scenario_cap_tag`、`country_name` / `insufficient_evidence` 与 `Accept-Language` 请求头 ✓。隔离数据目录真机截图验证正常、AI 服务、流媒体、证据不足与旧缓存回退五种状态 ✓（Windows，截图不消耗额度）。四道门禁退出码都是 0 ✓：`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓（**846 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**）、`cargo clippy --all-targets --all-features -- -D warnings` ✓（工具链 stable-x86_64-pc-windows-msvc / rustc 1.100.1 ✓）。规划、设计分别写在 `docs/plans/ipok-report-compact.md` ✓、`docs/designs/ipok-report-compact.md` ✓。
+- **IP 综合报告场景与服务区块对齐 ipok.io 源码字段** ✓：`features/ipok` 新增 `Report.country_name` / `insufficient_evidence`（`#[serde(default)]` ✓，旧缓存可读），场景在 `riskAssessment.status === "insufficient"` 或无总分时为空 ✓；源站文案常量与构造器（`SCENARIO_TITLE` / `AI_TITLE` / `MEDIA_TITLE`、`scenario_note` / `scenario_estimate_note` / `scenario_cap_note` / `scenario_cap_tag` / `scenario_insufficient`、`ai_note(country)`、`media_note(country)`、`media_collapsed`）✓；请求补 `Accept-Language: zh-CN,zh;q=0.9` 以取得本地化归属地（实测 `?lang=zh` 不带语言头仍返回 Hong Kong，带头返回「香港 / 荃湾」✓）；`SceneRow::datacenter_capped()` 兼容旧缓存原始 `datacenter` ✓。概览页新增 `report_panel` / `section_heading` 复现源站区块容器：场景区增加「场景评分基于本次结果估算，不代表服务实时状态。」引导行、说明、橙色机房封顶提示条、居中卡片（名称 / 实心 ★ 已得 `#fbbf24` 与剩余前景 15% / 结论药丸 / 橙色机房封顶小字）、证据不足说明卡 ✓；AI 服务与流媒体改为带归属地说明的容器与居中名称 + 同色 10% 底药丸（✓ / ! / ✕ / ? + 文案）✓；流媒体全未知或为空显示折叠说明段 ✓；`ip_report.rs` 补 `#fbbf24` / `#f97316` / `#fed7aa` / `#fdba74` 常量 ✓。隔离数据目录真机分段截图验证场景（含机房封顶）、AI 服务、流媒体、证据不足与旧缓存回退五种状态 ✓（Windows，截图不消耗额度；接口语言验证消耗 2 次自查额度，剩余 17 ✓）。四道门禁退出码都是 0 ✓：`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓（**848 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**）、`cargo clippy --all-targets --all-features -- -D warnings` ✓（工具链 stable-x86_64-pc-windows-msvc / rustc 1.100.1 ✓）。规划、设计分别写在 `docs/plans/ipok-scenes-services.md` ✓、`docs/designs/ipok-scenes-services.md` ✓。
+- **IP 综合报告对齐 ipok.io 结果页的色板与字段** ✓：新增固定色板 `src/pages/components/ip_report.rs`（档位 `#16a34a` / `#22c55e` / `#eab308` / `#ef4444` / `#94a3b8` 与 15/50/70 阈值；用途徽章、场景结论、服务/流媒体状态、信号、源点、注册地比较、共享质量、C 段邻居各用自己的色值，不再用主题 success / warning / danger）✓，状态栏、菜单栏面板与浮窗随 `risk_color` 自动同步 ✓；`src/features/ipok/mod.rs` 扩展解析 `signals` / `media` / `rdap.country` / `nativeType` / `scenarios[].stars·cap` / `sources[].source·ok·stale·risk` / `flags.mobile·bot·whitelisted` / `blocklist.checked·total` / `riskBreakdown.floors` / `sharedUsers.quality` ✓，`Report` 新增 `usage_code` / `verdict` / `consequence` / `signals` / `scene_rows` / `source_rows` / `media` / `native` / `native_basis` / `blocklist_hits`（全部 `#[serde(default)]` ✓）；评分依据改为源站六项口径，说明补齐 `source_unavailable` 等翻译，证据不足时档位「证据不足」/ `slate` 且不显示场景 ✓。概览页卡片重排为 IP + 用途徽章、结论横幅、风险分卡（分数＋档位药丸＋进度条＋后果句）、位置与网络、风险信号药丸、评分依据、场景星级卡片、风险源明细（圆点＋标记）、AI 服务地区快照与 IP 证据、流媒体地区参考、说明与署名 ✓；旧格式 `last-report.json` 回退到旧 `scenes` / `risks` / `dimensions`，`signal_rows()` 由旧风险行反推 ✓。隔离数据目录真机截图验证新格式卡片、旧缓存回退与证据不足状态 ✓（Windows，不消耗额度）✓。四道门禁退出码都是 0 ✓：`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓（**844 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**）、`cargo clippy --all-targets --all-features -- -D warnings` ✓。规划、设计分别写在 `docs/plans/ipok-report-sync.md` ✓、`docs/designs/ipok-report-sync.md` ✓。
+- **主窗口拆进独立子进程，关闭主窗口即归还窗口内存与 GPU 资源** ✓：主进程（宿主）常驻菜单栏/托盘图标、浮窗、面板、后台统计、系统代理守护、IP 报告与日志写入 ✓；主窗口 UI（`App`、各页面与 GPUI 窗口画布）按需拉起 `--main-window` 子进程 ✓，关窗后子进程整体退出 ✓。新增 `src/role.rs`（`Host` / `MainWindow` / `CoreService` 入口解析 ✓）、`src/window_ipc.rs`（父子管道逐行 JSON 协议 ✓：Focus / ShowReport / IpReportChanged / IpReportFailed / FloatingMoved / CoreStarted / Quit ✓ 与 Log / SettingsChanged / RefreshIpReport / QuitApp / StartCore / CoreRunning / QuitForUpdate ✓）、`src/window_process.rs`（宿主监督子进程、按代际过滤迟到事件、150 ms 防抖重读配置并按需刷新系统代理与托盘 ✓）、`src/main_window.rs`（子进程主窗口生命周期 ✓）、`src/features/config_change.rs`（配置写入广播 ✓）；配置、日志、IP 报告与系统代理保持单一写者/请求方 ✓；托管内核由宿主启动 ✓，TUN/服务路径由子进程启动后通知宿主刷新 ✓；Windows 自更新由窗口进程告知宿主退出后再由子进程拉起新版本 ✓。平台差异 ✓：macOS 宿主始终 `WindowingRequest::Headless`（Accessory，无 Dock 图标 ✓），Dock 图标与菜单栏只属于窗口子进程 ✓；Windows/Linux 子进程拥有任务栏窗口 ✓；无托盘时关窗后宿主随之退出 ✓。四道门禁退出码都是 0 ✓：`cargo fmt --check` ✓、`cargo check --all-targets` ✓、`cargo test` ✓（**835 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**）、`cargo clippy --all-targets --all-features -- -D warnings` ✓。release 重建并原子安装 ✓（编译 2m 33s ✓，内核服务 pid 44193 未动 ✓）。macOS 实机 ✓：静默启动仅宿主 pid 29839（`lsappinfo` 为 `UIElement` ✓，浮窗仍在 ✓，footprint 24 MB ✓）；托盘打开主窗口出现子进程 29887（`Foreground` ✓，主窗口 owner 为子进程 ✓，子进程 footprint 108 MB，含 `IOAccelerator` 17 MB / graphics 10 MB / `IOSurface` 12 MB ✓，宿主仍 24 MB ✓）；关窗后子进程退出 ✓、宿主仍 `UIElement` 且 footprint 24 MB ✓（旧版开窗 119 MB → 关窗 46 MB ✓）；第二轮开关换新 pid 30011 ✓，日志正常 ✓。Windows/Linux 未实机运行 ✓。规划、设计与 ADR 分别写在 `docs/plans/main-window-child-process.md` ✓、`docs/designs/main-window-child-process.md` ✓、`docs/decisions/0049-main-window-child-process.md` ✓。
+- **Windows CI 修复：静默启动的 macOS 私有实现不再进入其他平台** ✓：
+  `silent_launch_at` 与 `ApplicationSettings::silent_launch_before_start` 只在 `src/main.rs` 的
+  macOS 平台分支使用，但原来在共享配置模块里没有平台门 ✓，Windows 的 `windows-latest` 与
+  `windows-11-arm` 两个 CI 作业在 `clippy --all-targets --all-features -- -D warnings` 里把它们
+  报成 `dead_code`（退出码 101）✓。现在这两个函数和对应单测都只在 `#[cfg(target_os = "macos")]`
+  下编译 ✓，macOS 行为不变 ✓，其他平台不再看到它们 ✓。macOS 四道门禁退出码都是 0 ✓：
+  **827 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；Windows 两个 CI 作业的结果待推送后确认 ✓。
+- **静默启动不显示 Dock 图标、关窗后补系统 malloc 区压力释放** ✓：静默启动（`silent-launch: true`、
+  没有主窗口）原来仍以 `Foreground` 注册在 Dock 里 ✓，用户要求没有主窗口就不要 Dock 图标 ✓。
+  现在 `src/main.rs` 在创建应用平台前从配置读一次 `silent-launch`（`ApplicationSettings::silent_launch_before_start` ✓，
+  与 `init` 同一套读法 ✓，文件缺失/损坏退回默认 false ✓），为 true 时在 macOS 上
+  `with_windowing(WindowingRequest::Headless)` ✓ —— gpui-fast 的 macOS 平台在 `NSApp.run` 之前就
+  `setActivationPolicy: Accessory` ✓，启动第一刻起不进 Dock ✓；从菜单栏打开主窗口时原有的
+  `show_in_dock`（`Regular` + 激活）把图标带回来 ✓，关窗 `hide_from_dock` 再消掉 ✓；托盘装不上时
+  即使静默启动也打开主窗口 ✓（避免无窗口无托盘）。`src/memory.rs` 的 `give_back()` 在既有
+  `mi_collect(true)` 之外补上 macOS 的 `malloc_zone_pressure_relief(null, 0)` ✓（系统 malloc 区 ✓，
+  后台线程 500 ms 与 3.5 s 各一次 ✓）。新增配置单元测试 ✓；四道门禁退出码都是 0 ✓：
+  **827 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；release 重建并原子安装 ✓（pid 17795 ✓，内核服务 pid 44193 未动 ✓）。
+  实机（`CGEvent` 右键菜单开主窗口 ✓、辅助功能按关闭按钮 ✓）：静默启动 `lsappinfo` 为
+  `UIElement` ✓（改前 `Foreground` ✓），开窗变 `Foreground` ✓、关窗回 `UIElement` ✓、进程与浮窗都在 ✓；
+  全新静默基线 footprint 21 MB / RSS 82,640 KB ✓ → 开主窗口 119 MB / 134,768 KB ✓ → 关窗 t+9
+  **46 MB / 126,864 KB** ✓（footprint −73 MB / −61% ✓，RSS −7,904 KB / −6% ✓）；关窗后
+  `Malloc Small` 13 MB（旧构建同场景 19 MB ✓，`IOAccelerator` 18 MB ✓）；第二轮开关 44 → 119 → 49 MB ✓
+  （`IOAccelerator` 21 MB ✓，已知每轮增加 ✓，`Malloc Small` 仍 13 MB ✓）。Dock 图标未目视 ✓
+  （以 `lsappinfo` 类型为准 ✓）；非静默启动分支未在场复测 ✓。规划与设计分别写在
+  `docs/plans/dock-icon-and-memory-relief.md` ✓、`docs/designs/dock-icon-and-memory-relief.md` ✓。
+- **菜单栏测速图标改走 objc 直设、刷新与浮窗对齐、浮窗熄屏也停** ✓：用户拍板改用基准里的 C 路径 ✓ ——
+  `src/tray.rs` 新增 `set_menu_bar_picture` ✓：RGBA 像素直接装进 `NSBitmapImageRep` ✓，再放进
+  `NSImage`（模板图 ✓、高 22pt 等比 ✓、`ImageLeft` ✓）设到 `NSStatusItem` 的按钮上 ✓，
+  跳过 `tray-icon` 的 RGBA→PNG→`NSImage::initWithData` 往返 ✓；每次更新（render → 造位图与 image →
+  setImage → 同步 tray-icon 的点击子视图帧 ✓）都在一层 `objc2::rc::autoreleasepool` 里 ✓，
+  `restore_the_icon` 的纯图标也走同一助手并套池 ✓；失败返回带原因信息 ✓，同一原因只写一行
+  `[tray]` 警告 ✓，第一次画上写一行 `[tray] 菜单栏测速图标已画上（objc 直设 NSImage）` ✓。
+  刷新节奏对齐浮窗 ✓：`core_stats::carry` 在每个「状态真的变了」的样本上并排调用
+  `floating_window::paint_the_numbers` 与 `tray::paint_the_speed` ✓，删掉 `SPEED_INTERVAL`、
+  `TrayTarget.last_paint` 与时间门 ✓，`needs_painting` 只看两行是否变了 ✓（与浮窗同规则 ✓）；
+  `cx.refresh_windows()` 仍按原 `repaint_interval` ✓。浮窗的熄屏门保留 ✓，补上状态翻转日志 ✓：
+  `[float] 屏幕关着，浮窗先不画` / `[float] 屏幕亮了，浮窗接着画` ✓（开窗时先记当前状态不误报 ✓）。
+  测试改为不依赖时间的 4 条断言 ✓；四道门禁退出码都是 0 ✓：**826 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；
+  release 重建并原子安装 ✓（pid 13858 ✓，启动日志确认首次画上 ✓，浮窗 `layer=21 128x46` ✓，
+  内核服务 pid 44193 未动 ✓）；同一实现的上一实例（pid 11810）在 55 次每秒变化流量的更新里
+  进程占用 24→25 MB 平线 ✓（每次一层池生效 ✓）；
+  菜单栏数字与熄屏翻转未实测（本机没有截屏权限 ✓，熄屏需先征得同意 ✓）。规划与设计分别写在
+  `docs/plans/menu-bar-objc-image.md` ✓、`docs/designs/menu-bar-objc-image.md` ✓。
+- **直接用 objc 设 NSStatusItem 图片的基准（CPU / GPU / 内存 / 能耗）**（临时基准已删，不改代码 ✓）：
+  三路对照（现状 `tray-icon` ✓、objc+PNG ✓、objc+原始 RGBA 经 `NSBitmapImageRep` ✓）。CPU：同步调用本身
+  **1.75 / 1.45 / 0.92 ms** ✓，加 AppKit 延后重绘后总计 **8.1 / 7.9 / 6.8 ms** ✓（4 样本均值 ✓，约 6 ms
+  是 AppKit 自己的重排重画 ✓）；GPU：同一条 NSImage→NSStatusBarButton→CA→WindowServer 链 ✓，
+  应用侧 IOAccelerator 映射都约 1 MB ✓，系统级 ioreg 利用率无路径差异 ✓；内存：稳态都约 10 MB ✓，
+  A/B 不涨 ✓，C 在手动 runloop 基准里线性 +34 KB/次 ✓、每次套 `autoreleasepool` 后 100 次只 +0.28 MB ✓；
+  能耗（RUSAGE_INFO_V6 `ri_energy_nj` ✓，V4 的 `ri_billed_energy` 在普通进程恒 0 ✓）：每次约 **1.5–3.2 mJ** ✓，
+  差异被 P/E 核调度噪声盖住 ✓。`tray-icon` 虽公开 `ns_status_item()` ✓，但点击子视图尺寸靠私有
+  `update_dimensions()` 跟着按钮走 ✓，结论**不替换** ✓。详见 `docs/plans/menu-bar-icon-objc-bench.md` ✓。
+- **浮窗的速度与菜单栏用同一个门槛** ✓：低于 1 KB/s 时菜单栏写 `0B` ✓，浮窗原来显示 `340 B/s` ✓ ——
+  两边不一致 ✓。现在门槛只在 `features::core_stats` 一处定义（`SHOWN_RATE_FLOOR = 1024` 与
+  `shown_rate()` ✓），菜单栏的 `compact()` 与浮窗（macOS 的 `rate_label` ✓、其他系统的 `speed_text` ✓）
+  都过它 ✓：低于 1024 B/s 浮窗也写 `0 B/s` ✓，1024 起照旧（`1.0 KB/s` ✓、菜单栏 `1.0K` ✓）。
+  写法、布局、菜单栏每秒刷新、面板与主窗口里的精确字节都不动 ✓；浮窗 `mac::paint` 在标签不变时早退 ✓，
+  空闲时也少重写图层 ✓。新增 3 条边界测试 ✓；四道门禁退出码都是 0 ✓：**827 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；
+  release 重建并原子安装 ✓（pid 99820 ✓，静默常驻 26 MB ✓，浮窗 `layer=21 128x46` ✓，内核服务进程未动 ✓）；
+  浮窗上那两行字没有目视（本机没有截屏权限 ✓）。
+  **关于「菜单栏改用 SVG 生成图片」的评估**（用户提问 ✓，不改代码 ✓）：当前 `render()` 用 `tiny-skia`
+  直接把字形轮廓栅格化成 RGBA ✓，实测一次 **0.096 ms** ✓（dev 优化构建 ✓，300 次平均 ✓，临时计时测试已删 ✓）；
+  之前量过换一次状态栏图片本身约 **8.3 ms** ✓（空缓冲也算 ✓），大头在 AppKit 重排重绘与 `tray-icon` 的
+  RGBA→PNG→`NSImage` 往返 ✓。`tray-icon 0.26` 在 macOS 只收 `Icon::from_rgba` ✓（`from_path` 是 Windows
+  专用 ✓），SVG 交不进去 ✓；改成 SVG 要新增一个栅格化 crate ✓、最后仍变回 RGBA ✓，那 8.3 ms 一分不少 ✓，
+  只会更慢、依赖更重 ✓。唯一有效的杠杆仍是减少更新次数 ✓（熄屏不画 ✓、文字没变不画 ✓、1 KB/s 以下不画 ✓）。
+  规划 `docs/plans/floating-window-speed-floor.md` ✓、设计 `docs/designs/floating-window-speed-floor.md` ✓。
+- **开着菜单栏测速与浮窗时的内存复查** ✓：在 release 构建（1.0.0）上把三种状态量了一遍 ✓ —— 两个开关都关、
+  没有主窗口 25 MB ✓；两个开关都开、没有主窗口（带持续流量、亮屏 10 分钟）**28–33 MB，不单调上涨** ✓，
+  IOAccelerator 11–15 MB 恒定 ✓，逐秒重画路径不泄漏 ✓（开关本身只多 4–8 MB ✓）。主窗口开过（1536×1103 /
+  1409 @2x）是 **145–235 MB** ✓，其中 IOSurface 66–100 MB 是 Metal 层 3 个 drawable（每个约 27–34 MB）✓；
+  **关窗后不回落** ✓：单次约 60–67 MB ✓（IOAccelerator 约 20 MB、Malloc Small 19 MB ✓），反复开关时
+  IOAccelerator 每轮涨约 5 MB ✓（20→25→30→36 ✓，在 Metal 驱动私有共享堆里 ✓），8 轮后残留 55–60 MB
+  左右 ✓（上一版跑了 15 小时的进程是 131 MB ✓，日志里 `Accessibility activated` 4 次对应主窗口被打开过 ✓）。
+  归因实验：反复开关 GPUI 的**小面板**（与本应用页面无关）也落约 10 MB、每轮约 +1 MB ✓，指向 gpui-fast 的
+  进程级缓存与 GPU 堆 ✓；已排除动态纹理 ✓、实例缓冲池 ✓、profiler 的 4 MB 有界环 ✓、挂窗的
+  `bounds_observer` 订阅 ✓（不持窗口 ✓）、`leaks` 只报零星 AppKit/字体小对象 ✓、`Malloc Small` 跨轮稳定
+  ✓。gpui-fast 没有释放窗口 GPU 堆的公开接口 ✓（没有 `hide_window` 也没有清缓存 API ✓），0.1.22→0.1.23
+  的差异里 `metal_atlas` / `metal_renderer` / `tile_cache` / `window.rs` 都没有相应改动 ✓；不改依赖、
+  不关窗即重启进程的前提下，应用层无法把这块还回去 ✓。
+  **程序这边做的**：`src/main.rs` 启动期不再读图标集 ✓ —— 原来启动读一次、开主窗口再读一次 ✓，静默常驻
+  则一直持有一份只有图标选择器用的 309 KB JSON 解析结果 ✓；现在只在 `tray::open_main_window_and` 开窗时
+  读 ✓、关窗由 `forget_window_caches` 清空 ✓（菜单栏图标、浮窗、面板都不读它 ✓）。静默常驻实测：改动前
+  8 秒 31 MB / 38 秒 26 MB / 60 秒流量后 27 MB ✓，改动后 8 秒 26 MB / 38 秒 25 MB / 45 秒流量后 27 MB
+  （Malloc Small 8.0–8.3 MB ✓）—— 量级一致、略低 ✓，确定的收益是启动不再解析两遍 ✓。**没有降刷新率** ✓
+  （菜单栏测速与浮窗仍是每秒 ✓）。验收里「关窗后回落到 40 MB 以内」与「反复开关不累积」**未达成** ✓，
+  原因在框架 ✓（`docs/plans/menu-bar-speed-floating-memory.md` 有完整实测与归因 ✓）；1.0.0 下只复测了后台
+  基线 ✓，开窗残留没有在 1.0.0 下重新量 ✓；诊断用临时补丁已全部回滚 ✓。
+  四道门禁退出码都是 0 ✓：**824 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；规划与设计分别写在
+  `docs/plans/menu-bar-speed-floating-memory.md` ✓、`docs/designs/menu-bar-speed-floating-memory.md` ✓，
+  `docs/architecture.md` 的 `features/icons` 一条补了读取时机 ✓。
+- **GPUI Kit 升到 1.0.0** ✓：2026-12-14 发布的第一个稳定版 ✓（此后 1.x 不再破坏 Kit 自己的公开 API ✓）。
+  `Cargo.toml` 两处 `gpui-kit = "1.0.0"` ✓，特性列表不变 ✓（仍只用 GPUI Fast ✓，不开默认的 `gpui-pre` ✓）；
+  gpui-kit / gpui-base / gpui-component / gpui-component-macros / gpui-kit-assets 1.0.0 ✓，底层 GPUI Fast
+  0.1.22 → 0.1.23 ✓（原理由 ADR 0041 ✓）。1.0 的默认后端改成官方 GPUI 0.3.0 ✓（`gpui-pre` 特性名保留 ✓），
+  项目不开它 ✓，`cargo tree -i gpui-pre` 找不到 ✓、`cargo tree -i gpui` 无输出 ✓（锁文件里有它的解析
+  条目 ✓）；`cargo tree -i gpui-kit` 与 `-i gpui-component` 各只有一份 1.0.0 ✓。**破坏性改动逐条核对**：
+  `IconName` 变 `#[non_exhaustive]` ✓、`Colorize::mix` 权重修正 ✓、`Sheet::title` 要 `'static` ✓、
+  GPUI Shell `set_props` 回滚 ✓ —— 项目都没用到 ✓；**业务代码一行未改** ✓。
+  只改了一处构建脚本：1.0.0 的 `gpui-fast` 特性不再打开 `windows-manifest-provided-by-host` ✓，只用
+  GPUI Fast 的构建由 GPUI Fast 自己嵌 Windows 清单 ✓（与项目原来那份逐字节一致 ✓，已 diff ✓），所以
+  `build.rs` 不再嵌清单 ✓、`src/icon/windows/app.manifest.xml` 删除 ✓ —— 两边都嵌会在 Windows 链接时
+  报重复 MANIFEST 资源 ✓。行为变化（只读/禁用输入框清撤销历史 ✓、单行输入框粘多行折成空格 ✓、键盘移焦
+  只滚到露出焦点 ✓、`SidebarMenu::children` 改追加 ✓、TextView 行内图片贴基线 ✓）：`src/ui/sidebar.rs`
+  的 `children` 每个菜单项只调一次 ✓，其余不改代码 ✓。
+  四道门禁退出码都是 0 ✓：**824 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；`scripts/build-macos-app.sh` 产出
+  `dist/ClashHub.app` 与 dmg ✓，原子安装后日志写出「程序启动（版本 0.4.0）」✓、浮窗正常（`layer=21 128x46` ✓）、
+  内核服务进程没动 ✓（pid 44193 ✓）。**未验证**：Windows 构建（本机不能交叉编译 ✓，等 CI 五个平台 ✓）、
+  页面目视与面板开合（本机没有截屏/辅助功能权限 ✓）。
+  规划 `docs/plans/gpui-kit-1-0.md` ✓、设计 `docs/designs/gpui-kit-1-0.md` ✓、ADR 0048 ✓、
+  `docs/technology/stack.md` 已更新 ✓。
+- **导入导出策略带上 DNS 分流** ✓：策略文件原来只带出口分组 ✓、策略组 ✓、路由规则 ✓ 和 geo 读取方式 ✓ ——
+  可分流落地的另一半在 Mihomo 配置的 `dns` 段里 ✓：`nameserver-policy` 按 `geosite:` 集合决定问哪台 DNS ✓、
+  `fallback-filter` 用 `geosite:` / `geoip:` 判定 ✓、`fake-ip-filter` 也用 `geosite:` ✓。别人导入这份策略后
+  规则跟着走了 ✓、DNS 没跟着走 ✓，同一份策略在两台机器上结果不同 ✓。现在文件里多一段 `dns:` ✓，
+  内容是整个 `dns` 段 ✓ **去掉** `proxy-server-nameserver` 与 `proxy-server-nameserver-policy` ✓ ——
+  这两条是程序从节点生成的 ✓（后者拿节点的 `server` 域名当 key ✓，见 `runtime_config::generate_policy` ✓），
+  写进文件就是把节点的服务器地址送出去 ✓；两个方向都挡 ✓：导出时剔除 ✓，导入时手写的文件里带这两条也剔除 ✓。
+  `GeoSettings` 顺手补上 `geosite-matcher` ✓（`GEOSITE` 规则拿它匹配 ✓，同属「用 geo 的设置」✓）。
+  导入确认对话框在 geo 之后多一个「DNS 分流」分组 ✓，按 `dns` 的顶层 key 逐条选「当前 / 配置里的」✓，
+  默认「当前」✓；只有选「配置里的」才写回 Mihomo 配置并重生成 `runtime.yaml` ✓（整棵子树写回 ✓，
+  映射和列表都能写 ✓）。**应用已保存的预设仍然不动 DNS 与 geo** ✓ —— 和改动前的 geo 行为一致 ✓。
+  **代价**：整段搬会把 `dns.listen` ✓、`fake-ip-range` ✓、缓存条数这类本机项也带出来 ✓，
+  逐条选「当前」即可跳过 ✓；`respect-rules` 依赖不导出的 `proxy-server-nameserver` ✓，
+  导入方沿用自己的那条 ✓，两边不一致时行为可能不同 ✓（对话框里有说明 ✓）；用户把手写节点域名塞进
+  `nameserver-policy` 的话仍会带出去 ✓ —— 程序生成的条目只进 `runtime.yaml` ✓，不被读回设置 ✓，
+  这条边界记在设计文档里 ✓。文件里没有的 DNS 项不产生那一行选择 ✓（不然「配置里的」等于把本机这项清掉 ✓）。
+  内置的「默认策略」导出**不带** `dns:` ✓ —— 它是程序自己的默认 ✓，对方本来就按默认走 ✓；
+  要分享现在这套分流就「保存当前配置」再导出 ✓（保存会连 DNS 一起捕获 ✓）。
+  旧版本没有 `dns` 这个字段 ✓，`PolicyConfig` 也没有 `deny_unknown_fields` ✓，读到这一段会忽略 ✓、
+  回写时丢掉 ✓，属可接受降级 ✓。
+  规划 `docs/plans/policy-dns-export.md` ✓、设计 `docs/designs/policy-dns-export.md` ✓。
+  四道门禁（`fmt` ✓ / `check` ✓ / `test` ✓ / `clippy` ✓）退出码都是 0 ✓：**817 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**
+  （改动前是 811 ✓；本轮新增 7 条 ✓，删掉 1 条被 `settings_yaml` 取代的 ✓）。
+  界面路径（导入 → 确认 → 写回 `runtime.yaml`）当时没有在真机上手动点过 ✓ —— 不去动正在跑的内核与配置 ✓；
+  2026-12-15 在 Windows 真机（debug 构建 + 隔离数据目录 `.tools/probe-appdata`，真实屏幕 200% 缩放，
+  release 实例与托管内核未动 ✓）补验 ✓：分流策略 → 策略视图 → 策略管理 → 导入 → 读取文件 → 确认界面
+  「DNS 分流：每一项保留哪一边」分组（fake-ip 名单 / take-ip 名单 / 哪些答案改用 fallback /
+  按域名或集合指定 DNS，每行「当前 / 配置里的」默认「当前」✓）→ 点 fake-ip 名单的「配置里的」选中态切换 ✓ →
+  「继续导入」生成预设 `import-dns-20261215-151643`（标签「设置与现在不同」✓、提示「已存入策略管理，还没有生效」✓），
+  预设文件与 `runtime.yaml` 的 `dns.fake-ip-filter` 均为所选的 `[geosite:gfw]` ✓，未改选的 `nameserver-policy`
+  保持本机 3 项 ✓。
+- **加了一个介绍站，每次发版自动发布** ✓：`website/` 用官方的 nuxt-ui-docs 模板 ✓（MIT ✓），中文 ✓，
+  一个页面一个 Markdown ✓；`.github/workflows/docs.yml` 在 `v*` tag ✓ 与手动触发 ✓ 时构建成静态文件 ✓
+  并发到 GitHub Pages ✓ —— 只保留最新一份 ✓，地址固定 ✓。程序那边一行代码都没动 ✓。
+  截图只从**隔离的数据目录**出 ✓：假订阅（本地一个小服务发的 YAML ✓）、假节点（全指向本地几个小代理 ✓，
+  毫秒数是真的量出来的 ✓，所以颜色有层次 ✓）、假出口报告（`203.0.113.7` ✓，文档保留段 ✓）。
+  为此撞到一个真的坑 ✓：程序的本地控制器是**固定名字**的命名管道 ✓（ADR 0036 ✓），
+  副本一旦把 `runtime.yaml` 里的管道写回去 ✓ 就连上了**本机正在跑的那个内核** ✓ —— 节点页会显示真实节点 ✓
+  （本轮真的出现过一次 ✓，从状态栏突然有内核数据看出来 ✓）。现在的做法是：副本不启自己的内核 ✓、
+  改用 `external-controller` ✓，每次改完订阅再把管道那行去掉 ✓（补丁脚本幂等 ✓）；
+  本地代理顺手掐掉 `ipok.io` ✓，出口报告也一样只可能是假的那一份 ✓。
+  **代价与没做到的** ✓：策略视图 ✓、测试 ✓、菜单栏面板 ✓ 三页没有截图 ✓ —— 策略视图那个页签在自动化点击下切不过去 ✓、
+  测试页会把真实出口地址读出来 ✓、面板要在托盘里点 ✓；订阅卡片的名称由链接的文件名推出来 ✓，
+  截图里是 `a.yaml` ✓ 与 `b.yaml` ✓。
+  技术栈登记在 `docs/technology/stack.md` ✓（Node 固定 22 ✓，依赖由 `pnpm-lock.yaml` 锁死 ✓，
+  CI 用 `--frozen-lockfile` ✓），取舍记在 `docs/decisions/0047-github-pages-site.md` ✓。
+  **需要手动做一次**：仓库 Settings → Pages → Source 选 **GitHub Actions** ✓，否则工作流失败在 `configure-pages` ✓。
+  四道门禁（`fmt` ✓ / `check` ✓ / `test` ✓ / `clippy` ✓）退出码都是 0 ✓：**811 通过 ✓ / 0 失败 ✓ / 2 忽略 ✓**；
+  Rust 侧没有改动 ✓，结果与改动前一致 ✓。发布工作流本身**没有在 GitHub 上跑过** ✓（本轮只在本机生成与预览 ✓）。
+  CI 用的是 Node 22 ✓，本机是 26 ✓：另跑了一次 Node 22.24.0 ✓，装 `better-sqlite3` 并真的建了表 ✓ ——
+  两个版本都有预编译包 ✓，不会退化成现编 ✓（**整条 22 下的构建没有跑** ✓，只验了那个原生模块 ✓）。
+- **策略视图不再把「内核还没回答」显示成「0 个节点」** ✓：图上的节点列画的是「每个分组现在指向哪个节点」✓，
+  数据来自进页面时向内核 `/proxies` 的那一问 ✓。内核重载配置的那几秒不会回答 ✓，第一问落空时原来：
+  节点列不画 ✓、汇总行写「0 个节点」✓ —— 读起来像这套策略里根本没有节点 ✓。真机上就是这样迷惑过一回 ✓
+  （刚重启程序那几分钟显示 0 个 ✓，跑了一阵又变回 24 个 ✓，同一份构建 ✓）。现在：汇总行不出现节点那一项 ✓，
+  下面那句说明「还不知道内核把每个分组指向哪个节点，所以图上没有节点一列」✓；失败会隔 1.5 秒再问一次 ✓
+  （`SELECTION_ATTEMPTS = 2` ✓、`SELECTION_RETRY_DELAY` ✓），有答复就用答复 ✓；两次都没答复时保留上一次的答复 ✓，
+  不清空 ✓。测试：汇总行在未知时不数节点 ✓、已知时数 ✓；那句话在未知时说「还不知道内核」✓、已知时仍是原来那句 ✓。
+  两次失败这条分支**没有在真机上验证** ✓ —— 要复现得让内核不回答 ✓（动外部控制器会牵连你正在用的配置 ✓）。
+
+- **导出的配置不再带节点** ✓：导出原来把「手工挑的节点」✓ 和「策略组里的单个节点」✓ 一起写进文件 ✓ ——
+  节点名是机场起的 ✓、节点 id 里带着订阅 id ✓，等于把用户买了哪家机场写进一份准备贴到 GitHub 的文件里 ✓。
+  现在两条导出路径（当前配置 ✓、保存着的方案 ✓）写文件之前都过一遍 `PolicyConfig::sharable()` ✓：
+  出口分组的 `nodes` 清空 ✓、`source: node` 的成员去掉 ✓、`default_selected` 指的是节点时去掉 ✓
+  （指的是出口分组时留着 ✓，那个名字文件里本来就有 ✓）。留下的是分流本身 ✓：路由规则 ✓、规则集 ✓、
+  策略组的类型与参数 ✓、出口分组的条件与组合方式 ✓、geo 设置 ✓ —— 对方的节点由条件匹配 ✓，
+  策略照样跑得起来 ✓。导出对话框的提示改成明说「节点不会写进去」✓。
+  **代价**：导出不再能当本机备份用 ✓（手工挑的节点不写进文件 ✓）；本机备份走「保存当前配置」✓，
+  那一份存在 `policies/` 里、带节点 ✓，因为它只打算回到这台机器 ✓。导入照旧认带节点成员的文件 ✓
+  （老版本导出的 ✓、别人手写的 ✓），先按 id 找 ✓、再按名字找 ✓。
+  测试：分享出去的文件里没有节点名也没有节点 id ✓、出口分组只剩条件 ✓、策略组只剩分组成员 ✓、
+  手工挑的节点与指向节点的默认选中被去掉 ✓、默认选中指的是出口分组时保留 ✓、本机预设仍然带节点名 ✓。
+
+- **策略视图页能直接把一套策略交给别人** ✓：原来「策略管理」里能导出成一个 YAML ✓，但导出来之后
+  还得自己找地方贴 ✓。现在「策略视图」页签的右上角、「策略管理」旁边多一个「策略分享」✓，
+  点了在系统浏览器里打开本仓库的「策略分享」issue 模板 ✓（`issues/new?template=policy_share.yml` ✓）。
+  仓库名取「关于」页同一个配置 ✓（`update-repository` ✓，默认 `bugdebut/clashhub` ✓），不写死 ✓ ——
+  换仓库时按钮跟着走 ✓。模板要的就是「导出」写出来的那份 YAML ✓：现在它连节点都不带 ✓
+  （见上一条 ✓），剩下的只有规则 ✓、分组 ✓、geo 设置 ✓；分组条件里可能还带着机场的字样 ✓，
+  所以模板开头仍然明说「贴之前过一遍」✓。
+  按钮只负责打开网页 ✓：导出 ✓、检查 ✓、提交 ✓ 都在浏览器里 ✓，程序不读用户的策略 ✓、
+  不替用户发任何东西 ✓。
+  按钮一加，真机上的问题露出来了 ✓：那行说明原本一行写到底 ✓，多一个按钮就被挤出窗口 ✓
+  （截图里只剩半个「策略」✓）—— 现在说明占剩下的宽度 ✓、写不下就换行 ✓，按钮不让位 ✓（`flex_1` + `min_w_0` ✓，
+  按钮那侧 `flex_shrink_0` ✓）。测试：地址是 `<仓库>/issues/new?template=policy_share.yml` ✓（仓库名两侧的
+  空白不进地址 ✓）；点「策略视图」页签之后按钮在页面上 ✓、其余三个页签上没有它 ✓。真机上**没有点下去** ✓ —— 点了会弹出
+  真的浏览器 ✓，这一步未验证 ✓。
+
+- **许可证改成 AGPL v3** ✓：仓库原来没有 `LICENSE` ✓，`Cargo.toml` 也没有 `license` 字段 ✓ ——
+  别人想用 ✓、想改 ✓、想分发 ✓ 等于没有许可 ✓。现在 `LICENSE` 是 FSF 的 AGPL v3 原文 ✓
+  （34 KB ✓，逐字取自 SPDX 的 `AGPL-3.0-only` 文本 ✓，不手抄 ✓），`Cargo.toml` 写
+  `license = "AGPL-3.0-only"` ✓。选它而不是 MIT：这是个桌面客户端 ✓，但改一改放到服务器上当面板
+  也能跑 ✓，AGPL 比 GPL 多出来的那一条正好管这个 ✓；固定 v3 ✓ 不写 `or-later` ✓，免得将来 v4
+  自动套上 ✓。取舍与边界记在 `docs/decisions/0046-agpl-3-license.md` ✓；**依赖没有逐条审计** ✓，
+  这一点在决定里写明了 ✓，不是法律意见 ✓。
+
+- **README 换成中文，issue 模板补齐** ✓：原来的 README 是一份英文功能长文 ✓，没有图标 ✓ ——
+  第一次来的人得读到最后才知道这东西要什么 ✓。现在开头是图标 ✓、四个徽章 ✓（许可证 ✓ / 平台 ✓ /
+  内核 ✓ / 最新版本 ✓）、一句话定位 ✓，接着是「省掉哪些事」✓、三平台下载与安装 ✓、第一次打开的
+  四步 ✓、每个页面干什么 ✓、数据目录在哪 ✓、遇到问题往哪报 ✓、自己怎么编译 ✓、文档索引 ✓。
+  旧长文没有丢 ✓，全文搬到 `docs/features-detail.md` ✓。`.github/ISSUE_TEMPLATE/` 新增三种表单 ✓：
+  BUG 反馈 ✓（版本 ✓ / 系统与架构 ✓ / 内核版本 ✓ / 复现步骤 ✓ / 期望 ✓ / 实际 ✓ / 日志 ✓）、
+  功能建议 ✓（先问要解决什么问题 ✓、和哪个页面有关 ✓）、策略分享 ✓（导出的 YAML ✓、依赖什么 ✓、
+  来源 ✓、三条提交前确认 ✓）；三种都要求先删掉订阅与密钥 ✓。`config.yml` 关掉空白 issue ✓，
+  并给文档与提交规范两个入口 ✓。README 里的安装方式照 `scripts/build-*.{sh,ps1}` 的实际产物写 ✓
+  （Linux 是 tarball 里的 `clashhub/` ✓，仓库里的 `install-linux.sh` 是源码编译后用的 ✓）。
+
+- **连接页能一键断开全部连接** ✓：原来只能右键一条一条断 ✓（`DELETE /connections/{id}` ✓），
+  想让流量重新过一遍规则就得点到手软 ✓，或者重启内核 ✓（内核停一下 ✓，TUN 和系统代理跟着抖 ✓）。
+  先看内核自己有没有更好的办法 ✓：`hub/route/connections.go` 除了单条还有 `DELETE /connections` ✓
+  （`r.Delete("/", closeAllConnections)` ✓，`v1.19.35` 与 `Alpha` 一致 ✓），
+  内核在内部遍历自己的 tracker 表逐个 `Close()` ✓，再回 204 ✓。于是程序走这条批量接口 ✓：
+  一次请求 ✓、不用带 id ✓、不依赖界面上的列表 ✓ —— 连「上一份快照之后、点击之前」新开的连接也一起关掉 ✓，
+  逐条删会漏掉那一条 ✓。内核的路由是 chi 的 `Mount` ✓，`/connections` 与 `/connections/` 都注册了 ✓，
+  所以 `DELETE /connections` 不带尾斜杠直达 ✓、不会 301 ✓。
+  按钮放在「活动连接」页的搜索框旁边 ✓（那一页的连接才是它能断的 ✓，「已关闭连接」页不显示 ✓），
+  内核没连上时禁用 ✓，等内核回答时也禁用 ✓（防连点 ✓）。**执行之后页面不显示任何提示语** ✓：
+  行没了就是结果 ✓，内核拒绝了只写进日志 ✓。
+  **说清边界**：断开只对之后**重新建立**的连接生效 ✓，不重连的程序不会换策略 ✓。
+  测试：请求行是 `DELETE /connections`（不带 id ✓）、带 Bearer ✓、没有请求体 ✓、204 算成功 ✓；
+  500 报错且带「全部连接」与内核的答复 ✓；界面三条 ✓ —— 无内核时按钮禁用 ✓、内核在线时可用 ✓、
+  「已关闭连接」页没有这个按钮 ✓。
+
+- **策略切换时可以顺手断开全部连接** ✓：已经在用的连接不会自己换路 ✓ —— 在分流策略页把某个组换到别的成员 ✓，
+  原来那些连接还走旧成员 ✓，要等它们自己结束才轮到新成员 ✓。程序配置 → 应用里新增「策略切换时断开全部连接」开关 ✓
+  （`close-connections-on-policy-change` ✓，默认关 ✓）：打开之后 ✓，手动切换策略组成员成功时 ✓，
+  在同一个后台流程里叫内核断开全部连接 ✓（`DELETE /connections` ✓，与连接页那个按钮同一条路 ✓），
+  之后新建的连接按新成员匹配 ✓。开关只挂在**手动切换成员**这一条路上 ✓ —— 换预设 ✓、改策略定义 ✓、
+  订阅更新 ✓ 都不触发它 ✓，那些路径本来就会重载配置 ✓。测试：默认值是关 ✓；程序配置页画出了这个开关 ✓。
+  真机上「切换后确实断开」这一步**没有验证** ✓ —— 要验证得在真机上换一次策略 ✓，会把用户的连接断掉 ✓。
+
+- **主窗口在系统里有了名字** ✓：枚举窗口时主窗口的标题是空的 ✓（`title=` ✓），
+  而窗口标题就是任务栏 ✓、窗口切换器 ✓、读屏软件 ✓ 称呼这个窗口的东西 ✓ —— 为空它们就没名字 ✓。
+  原因是 `src/tray.rs` 的 `window_options` 只设了图标 ✓、位置 ✓、最小尺寸 ✓，其余走默认值 ✓，
+  而默认的 `TitlebarOptions { title: None }` 就是没有标题 ✓（旁边的流量浮窗早就设了 ✓，主窗口漏了 ✓）。
+  现在主窗口的标题是 `ClashHub` ✓，界面上的外观不动 ✓。
+
+- **程序自身的升级现在能装了** ✓：关于页的「检查更新」原来只到「告诉你有新版本」为止 ✓（拿到 tag ✓，
+  给一个 releases 网页链接 ✓），而且默认配置指向的仓库 `clashhub/clashhub` ✓ **在 GitHub 上不存在** ✓
+  （`GET /repos/clashhub/clashhub` → 404 ✓），所以连「有新版本」都说不出 ✓ —— 本机 12:29 点一次 ✓，
+  页面显示「没查到新版本（可能没有网，或仓库里还没有发布）」✓，与网络无关 ✓。现在：默认仓库改成
+  `bugdebut/clashhub` ✓（实际发布的地方 ✓，仍可由 `update-repository` 改到别的仓库 ✓）；检查时读整个
+  release ✓（含资产清单 ✓）；按「系统 + 架构 + 扩展名」挑本平台的文件 ✓（`ClashHub-<版本>-windows-<架构>.zip` ✓、
+  `ClashHub-<版本>-macos-<架构>.dmg` ✓，`aarch64`/`arm64` 视为同一个 ✓）；下载到数据目录的 `updates/` ✓
+  （先写 `<名字>.part` ✓，下完才改成正式名字 ✓，断在中途的半个文件不会被当成安装包 ✓）；
+  用发布页给的 SHA-256 `digest` 对一遍 ✓（`ring` ✓，已随 rustls 在树里 ✓，不多编译一份 ✓），
+  对不上就删掉并说清楚 ✓；**没有 digest 的版本明说「没有校验和可对」✓，不谎称校验过** ✓。
+  Windows 上换掉自己再重启 ✓：运行中的 exe 先改名成 `.old` ✓（Windows 允许改名 ✓、不允许删除 ✓），
+  新的顶上 ✓，第二步失败就把 `.old` 改回来 ✓，`.old` 留到下次启动再删 ✓；macOS 上下 dmg 并打开镜像 ✓，
+  让用户拖进「应用程序」✓ —— 原地换 bundle 会破坏签名 ✓，所以不做 ✓；发行包里 macOS 那份还是应用包的 zip 时 ✓，
+  不当镜像打开 ✓（原来会去 `open` 一个 zip ✓），而是说清楚「不能自己装，请到发行页下载后手动放进「应用程序」」✓；
+  没有本平台文件的版本说清原因 ✓
+  并给发行页 ✓。关于页的按钮从「检查更新」扩到「检查更新 ✓ / 下载并安装 <版本> ✓ / 去看 ✓」，
+  下载过程中写「下载中 x / y MB ✓」「校验下载的文件… ✓」「安装中… ✓」。
+  测试：挑资产 ✓（用 v0.3.1 真实资产名 ✓）、digest 对/不对/没有 ✓、从 zip 里取 `ClashHub.exe` ✓、
+  换名 ✓、换名失败回滚 ✓、清理 `.old` ✓。
+
+- **macOS 的发布产物改成 dmg** ✓：`scripts/build-macos-app.sh` 在 ad-hoc 签名之后打
+  `dist/ClashHub-<版本>-macos-<架构>.dmg` ✓（里面是 `ClashHub.app` 和指向 `/Applications` 的软链接 ✓，
+  拖一下就能装 ✓；先签名后打镜像 ✓，因为签名覆盖的是 bundle 而不是镜像 ✓）；
+  `.github/workflows/build.yml` 的 macos 作业改成上传 dmg ✓（artifact 里同时留 `.app` ✓，方便排查 ✓），
+  发布说明同步改成 dmg ✓，不再发 zip ✓。**本机是 Windows ✓，`hdiutil` 跑不了 ✓，
+  这条只做到 `bash -n` 语法检查 ✓ 与参数逐条核对 ✓，镜像能不能挂载、CI 能不能出 dmg 都**没验证** ✓。
+
+- **内核更新在真机上跑通了** ✓：本机（Windows ✓、TUN 开着 ✓、内核由服务以 SYSTEM 跑着 ✓）从
+  `v1.19.34` 更到 `v1.19.35` ✓ —— `before: Ok("v1.19.34"), running=true` ✓ →
+  `installed v1.19.35 (stopped_core=true)` ✓ → `running again: true` ✓ → `after: v1.19.35` ✓，
+  **全程没有 `os error 32`** ✓。落盘证据：`mihomo.exe` 从 61136384 字节 ✓（SHA256 `7916F0E5…` ✓）
+  换成 61185024 字节 ✓（SHA256 `0D406BCC…` ✓），时间 11:20:55 ✓；内核以新 PID 7576 起来 ✓，
+  目录里不留 `mihomo.download` ✓、`mihomo.new` ✓。这条验证做成了手动测试 ✓
+  `a_real_update_on_this_machine` ✓（`#[ignore]` ✓，`cargo test a_real_update_on_this_machine -- --ignored --nocapture` ✓），
+  它会下载一个 Release 并把本机内核停一下 ✓，所以不进 `cargo test` ✓。
+- **内核在跑的时候也能更新内核了** ✓：原来更新是把新内核直接写进 `core/mihomo.exe` ✓，
+  Windows 不让写正在运行的映像文件 ✓（`ERROR_SHARING_VIOLATION` ✓，界面上就是 `os error 32` ✓），
+  于是内核一跑起来更新就必然失败 ✓。现在压缩包下到 `core/mihomo.download` ✓、解到 `core/mihomo.new` ✓，
+  整份写好才一次 `rename` 换到 `mihomo.exe` ✓ —— 换名是同目录里的事 ✓，要么换成新的 ✓、要么原来的一动不动 ✓，
+  不会留下半个内核 ✓。换名前先停内核 ✓：内核服务跑着的交给服务停 ✓（与内核管理页同一条规则 ✓），
+  否则停 PID 记录里那个 ✓（都等到进程真的不在了 ✓）；只要为换文件停过内核 ✓，装完不论成败都照原来的方式起回来 ✓（TUN 开着仍由服务起 ✓），
+  新版本当场生效 ✓、安装失败也不至于把用户的连接一起弄断 ✓。文件被别的东西占着 ✓（杀毒软件 ✓、
+  `mihomo -v` 的版本检查 ✓）时 200ms 一次重试 ✓、最多 20 秒 ✓，超时后报「内核文件被占用」并带上文件名与原始错误 ✓，
+  不再只有一句 `os error 32` ✓。测试：坏压缩包不碰已装内核 ✓、好压缩包换掉且不留暂存文件 ✓、
+  Windows 上占着的文件在进程结束后换成新的 ✓、一直占着时按给定时长报错 ✓（`cargo test core_manager` ✓，37 条 ✓）。
+
+- 版本号改成 **0.4.0** ✓：只改 `Cargo.toml` 一处 ✓（关于页 ✓、启动日志 ✓、检查更新 ✓ 都读它 ✓），
+  `Cargo.lock` 编译时跟上 ✓，打包脚本从那儿读 ✓。
+
+- **CI 的门禁扩到五个平台** ✓：`macos-latest` ✓、`macos-26` ✓、`macos-15` ✓、`windows-latest` ✓、
+  `windows-11-arm` ✓。`scripts/check.ps1` 因此按主机架构选 MSVC 环境 ✓（x64 用 `vcvars64.bat` ✓、
+  组件 `VC.Tools.x86.x64` ✓；ARM64 用 `vcvarsarm64.bat` ✓、组件 `VC.Tools.ARM64` ✓），缓存键带上
+  镜像名 ✓（原来三个 macOS 作业会互相覆盖缓存 ✓）。作业名仍是 `${{ matrix.os }} · fmt · check · test · clippy` ✓。
+  **五个作业全绿** ✓（运行 `49192138059` ✓）：三套 macOS 各 787 条测试 ✓、两套 Windows 各 777 条 ✓
+  （差的 10 条只在 macOS 编 ✓），`windows-11-arm` 上工具链是 `stable-aarch64-pc-windows-msvc` ✓。
+  不过 `check.ps1` 新加的 ARM64 分支这次**没被走到** ✓（runner 上链接器已在 `PATH` ✓，脚本直接放行 ✓），
+  那条路还没实跑 ✓。
+
 - **0.3.1 的 CI 结果记下了** ✓：**Windows 那道过了** ✓（运行 `49136338247` ✓，15 分钟 ✓）——
   这正是 0.3.1 要修的那道 ✓；**macOS 那道没跑起来** ✗：注解原文是
   `The job was not acquired by Runner of type hosted even after multiple attempts` ✓，
@@ -608,6 +923,33 @@ trailer.
 - 订阅卡片用图标代替一部分文字：本地、已用完、已过期各有图标，节点数、更新时间、
   到期时间前面也各有图标。
 - 节点页的测速结果不再弹 hover card（点它测速照旧）。
+- **IP 综合报告改用 IPOK 的 JSON 接口** ✓：概览页那张卡片原来读的是 cleanip.io 画的一张 SVG ✓，
+  靠从图里抠文字 ✓ —— 改个措辞、换行位置、加一行说明都能让解析失败 ✓，而且它没有「这次结论可靠吗」的概念 ✓。
+  现在直接读 <https://ipok.io/developers> 的 `GET /api/ip` ✓（新模块 `features/ipok` ✓：请求 ✓、契约 ✓、
+  解析 ✓、缓存文件 ✓、程序级状态与出口监视 ✓），字段与判定由接口说了算 ✓。
+  显示：地址 ✓、国旗 ✓（按接口给的 `countryCode` 从已有的图标集画 ✓，不再从响应里抠 base64 ✓、也不再下载站点图标 ✓）、
+  风险环 ✓（0–100，**越高越差** ✓，颜色优先用接口给的 `purityBand.tone` ✓，认不出的颜色退回阈值 ✓）、
+  档位 ✓（接口给的中文 ✓，如「高风险」✓）、风险构成 ✓（来源评分 ✓ / 黑名单 ✓ / 号段 ✓ / 共享用户 ✓）、
+  检出项 ✓（VPN ✓ / 代理 ✓ / Tor ✓ / 中继 ✓ / 机房段 ✓ / 滥用记录 ✓）、场景 ✓、服务可用性 ✓、
+  判定说明 ✓（`reasons` 与 `status` 翻成中文 ✓）、评估时间 ✓；卡片底部「数据来源 IPOK」可点开 <https://ipok.io> ✓
+  —— 引用条款要求在展示数据处标注来源并给回链 ✓，不是装饰 ✓。
+  口径：`scoreAvailable=false` 时不画分数 ✓、不画档位 ✓、不画场景 ✓（旧 `risk` 数字只为兼容保留 ✓，不当结论 ✓），
+  说明里写清为什么 ✓。`media` 不展示 ✓：条款要求不得写成实测解锁 ✓，而且它和场景里的流媒体重复 ✓。
+  额度：接口给同一个来源地址 **每天 20 次**自查 ✓，所以缓存 6 小时 ✓、出口变了才重查 ✓、
+  两次自动重读之间至少隔 60 秒 ✓（连点几个节点不至于几分钟烧完一天 ✓；被推迟的那次会**记下来** ✓ ✓，
+  到点就查 ✓，不会丢 ✓）、余量 ≤2 时自动刷新停手 ✓、留给手动 ✓、`429` 按 `Retry-After` 退避 ✓、
+  `quota.selfDegraded` 写进说明 ✓。最后一次答复存进数据目录的 `ipok/last-report.json` ✓，
+  重启程序不再花一次额度 ✓。手动「刷新」不受 60 秒限制 ✓（用户明确要求 ✓），提示里写今天还能查几次 ✓。
+  顺带省电：问内核出口从每 30 秒改成每分钟 ✓ —— 用户自己点节点不必等这一眼 ✓（改选成功后立刻重读 ✓），
+  Windows 与 macOS 都少一半唤醒 ✓；macOS 浮窗那套「图层复用、不重新出图」的写法没动 ✓（只改了类型名与配色函数 ✓）。
+  模块搬家：`features/cleanip` 整个删掉 ✓（SVG 解析 ✓、base64 抠旗 ✓、favicon 下载 ✓ 都没有调用者了 ✓），
+  `CleanIpState`→`IpReportState` ✓、`App::refresh_cleanip`→`refresh_ip_report` ✓、
+  组件 `cleanip_report.rs`→`ip_report.rs` ✓；详情见 `docs/designs/ip-report-ipok.md` ✓。
+  测试：13 个新单测 ✓ —— 夹具是这次真实响应的**脱敏版** ✓（地址换成 `203.0.113.7` ✓、去掉反向解析名 ✓，
+  免得把出口地址写进公开仓库 ✓）：字段映射 ✓、三段清单 ✓、无分时无分数无场景 ✓、未知字段被忽略 ✓、
+  未知枚举原样显示且不 panic ✓、地名与网络名的降级 ✓、重读的四条分支 ✓、额度预留 ✓、错误文案 ✓、缓存往返 ✓。
+  **布局没有单测** ✓ —— 渲染测试没有字体度量、抓不住这类问题（上一批已实测确认 ✓），所以靠真机截图验收 ✓。
+
 - 打包成各平台应用的脚本齐了：macOS（应用包）、Windows（可执行文件加 zip）、Linux
   （可执行文件、菜单入口、图标加 tar.gz，另有一个安装脚本）。脚本开头先查环境，缺
   什么就说什么、怎么装，再停下。

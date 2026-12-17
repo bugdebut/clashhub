@@ -82,6 +82,16 @@ impl ApplicationSettings {
         Self::bool_value(cx, "silent-launch")
     }
 
+    /// Whether the connections are dropped when the user switches the policy
+    /// ✓.
+    ///
+    /// The connections that are already on their way keep the member they
+    /// were made with ✓, so the ones that come back are matched by the rules
+    /// and the members that are in use now ✓.
+    pub fn close_connections_on_policy_change(cx: &App) -> bool {
+        Self::bool_value(cx, "close-connections-on-policy-change")
+    }
+
     pub fn subscription_auto_update(cx: &App) -> bool {
         Self::bool_value(cx, "subscription-auto-update")
     }
@@ -355,6 +365,10 @@ impl ApplicationSettings {
 
     pub fn set_silent_launch(cx: &mut App, value: bool) {
         Self::set_value(cx, "silent-launch", Value::from(value));
+    }
+
+    pub fn set_close_connections_on_policy_change(cx: &mut App, value: bool) {
+        Self::set_value(cx, "close-connections-on-policy-change", Value::from(value));
     }
 
     pub fn set_subscription_auto_update(cx: &mut App, value: bool) {
@@ -769,7 +783,13 @@ impl ApplicationSettings {
         let overrides = difference(&self.default_root, &self.values).unwrap_or_else(empty_mapping);
         let yaml = serde_yaml::to_string(&wrap_application(overrides))
             .map_err(|error| error.to_string())?;
-        atomic_write(path, yaml.as_bytes()).map_err(|error| format!("保存程序配置失败：{error}"))
+        let result = atomic_write(path, yaml.as_bytes())
+            .map_err(|error| format!("保存程序配置失败：{error}"));
+        // The host reads the file again when the main-window process saved it.
+        if result.is_ok() {
+            crate::features::config_change::notify();
+        }
+        result
     }
 }
 
@@ -789,6 +809,21 @@ pub fn dns_servers_in_settings(data_dir: &std::path::Path) -> Vec<String> {
         .map(str::to_string)
         .unwrap_or_else(|| DEFAULT_SYSTEM_DNS.to_string());
     crate::features::system_proxy::dns_list(&servers)
+}
+
+/// Reads the configuration file again, replacing what this process holds.
+///
+/// The main-window process is the one that saves the configuration while it
+/// runs; the host calls this when the window process says the file changed.
+pub fn reload(cx: &mut App) -> Result<(), String> {
+    let directory = core_manager::app_data_dir().map_err(|error| error.to_string())?;
+    let settings = ApplicationSettings::from_yaml_and_path(
+        DEFAULT_CONFIG_YAML,
+        directory.join("application.yaml"),
+    )?;
+    cx.set_global(settings);
+    ApplicationSettings::apply_theme(cx);
+    Ok(())
 }
 
 pub fn init(cx: &mut App) {
@@ -1011,6 +1046,10 @@ mod tests {
         );
         assert_eq!(settings.value("auto-launch"), &Value::from(false));
         assert_eq!(settings.value("silent-launch"), &Value::from(false));
+        assert_eq!(
+            settings.value("close-connections-on-policy-change"),
+            &Value::from(false)
+        );
         assert_eq!(
             settings.value("subscription-auto-update"),
             &Value::from(false)

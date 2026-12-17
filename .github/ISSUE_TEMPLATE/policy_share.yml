@@ -1,0 +1,64 @@
+name: 策略分享
+description: 把你调好的分流策略发给别人：导出的 YAML 直接贴在这里
+title: "[策略] "
+labels:
+  - policy
+body:
+  - type: markdown
+    attributes:
+      value: |
+        「分流策略 → 策略视图 → 策略管理 → 导出」会写出一份明文 YAML，里面是路由规则、规则集、策略组、出口分组和 geo 设置。
+
+        **导出的文件里没有节点**：没有节点名，没有订阅地址、节点密码，也没有控制器密钥 ——
+        手工挑的节点、策略组里的单个节点都不会写进去。
+
+        但出口分组的**条件**是按节点名匹配的，写的时候可能带着机场的字样；贴之前看一遍，不需要的删掉。
+
+  - type: input
+    id: name
+    attributes:
+      label: 这套策略叫什么、适合谁
+      placeholder: 日常翻墙 + 国内直连，适合只关心能不能上外网的场景
+    validations:
+      required: true
+
+  - type: textarea
+    id: yaml
+    attributes:
+      label: 导出的 YAML
+      description: 直接贴全文，或者存成文件拖进来
+      render: yaml
+    validations:
+      required: true
+
+  - type: textarea
+    id: depends
+    attributes:
+      label: 它依赖什么
+      description: 节点名要长什么样、出口分组的正则匹配什么、geo 设置有没有特殊要求、需要哪些 ruleset
+      placeholder: |
+        - 出口分组按节点名里的地区匹配（正则：港|HK|香港），节点名里得带地区
+        - 用到了 GEOSITE 的 cn、geolocation-!cn，要内核带 geosite.dat
+    validations:
+      required: true
+
+  - type: input
+    id: source
+    attributes:
+      label: 这套策略的来源
+      description: 自己写的、改自哪个公开策略，或者参考了哪个仓库
+      placeholder: 自己写的；分流思路参考了某公开规则集
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: YAML 里没有订阅地址、节点密码、控制器密钥
+          required: true
+        - label: 我确认这份策略可以按本仓库的 AGPL v3 一起分发
+          required: true
+        - label: 我在自己机器上导入并应用过，内核校验（mihomo -t）通过
+          required: false

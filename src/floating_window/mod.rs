@@ -149,6 +149,45 @@ pub fn is_open(cx: &mut App) -> bool {
     }
 }
 
+/// Keeps the floating window in step with the setting that says whether it
+/// is shown.
+///
+/// The setting is saved by the main-window process while it runs; the host
+/// calls this after it read the configuration again. In the main-window
+/// process this does nothing: the host owns the floating window.
+pub fn sync_with_setting(cx: &mut App) {
+    if crate::role::is_window_process() {
+        return;
+    }
+    let wanted = crate::features::application_config::ApplicationSettings::floating_window(cx);
+    let shown = is_open(cx);
+    if wanted && !shown {
+        open(cx);
+    } else if !wanted && shown {
+        close(cx);
+    } else if shown {
+        paint_the_numbers(cx);
+    }
+}
+
+/// Remembers where the user left the floating window.
+///
+/// While the main window process runs it is the one writer of the
+/// configuration, so the host hands the place to it over the pipe instead of
+/// writing a second copy of the file; without a window process the host
+/// writes the place itself.
+pub(crate) fn remember_position(cx: &mut App, x: f32, y: f32) {
+    if crate::role::is_window_process() {
+        return;
+    }
+    if crate::window_process::save_floating_position(cx, x, y) {
+        return;
+    }
+    crate::features::application_config::ApplicationSettings::set_floating_window_position(
+        cx, x, y,
+    );
+}
+
 /// Opens the floating window, or closes it when it is open already.
 pub fn toggle(cx: &mut App) {
     if is_open(cx) {
@@ -166,12 +205,60 @@ pub fn open(cx: &mut App) {
     gpui_window::open(cx);
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// Whether the screen was off the last time the window asked.
+    ///
+    /// Kept so the change goes into the log once instead of every sample.
+    static SCREEN_OFF: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether the floating window should hold its numbers back because the screen
+/// is off.
+///
+/// Nothing written while the screen is off is ever seen, so the window holds
+/// still with the icon of the menu bar. The change is written into the log
+/// once, not every sample: a screen that is wrongly taken for off would freeze
+/// the numbers, so there has to be something to look at from outside.
+#[cfg(target_os = "macos")]
+fn the_screen_is_off() -> bool {
+    let off = crate::screen::is_asleep();
+    let changed = SCREEN_OFF.with(|state| {
+        let changed = state.get() != Some(off);
+        state.set(Some(off));
+        changed
+    });
+    if changed {
+        crate::features::logging::info(
+            "float",
+            if off {
+                "屏幕关着，浮窗先不画"
+            } else {
+                "屏幕亮了，浮窗接着画"
+            },
+        );
+    }
+    off
+}
+
+/// Remembers the state of the screen when the window opens.
+///
+/// The first sample after the window opens asks whether the screen is off; the
+/// state is taken here so that the first answer writes nothing into the log.
+#[cfg(target_os = "macos")]
+fn remember_screen_state() {
+    let off = crate::screen::is_asleep();
+    SCREEN_OFF.with(|state| state.set(Some(off)));
+}
+
 /// Opens the floating window as a window of the system.
 #[cfg(target_os = "macos")]
 fn open_on_the_desktop(cx: &mut App) {
     if mac::is_open() {
         return;
     }
+    remember_screen_state();
     let labels = labels(cx);
     if let Err(error) = mac::open(place(cx), &labels, events(cx)) {
         crate::features::logging::error("float", &format!("浮窗没打开：{error}"));
@@ -199,7 +286,7 @@ pub fn close(cx: &mut App) {
 pub fn paint_the_numbers(cx: &mut App) {
     #[cfg(target_os = "macos")]
     {
-        if !mac::is_open() || crate::screen::is_asleep() {
+        if !mac::is_open() || the_screen_is_off() {
             return;
         }
         let labels = labels(cx);
@@ -207,6 +294,28 @@ pub fn paint_the_numbers(cx: &mut App) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = cx;
+}
+
+/// The speed of one direction as the floating window writes it, without the
+/// arrow: `1.2 KB/s`, or `0 B/s` below the floor of the menu bar.
+///
+/// The floor comes from `core_stats::shown_rate`: the menu bar writes the same
+/// rates as `0B`, the status bar writes its two halves through the same
+/// function, so the displays never disagree while the machine is idle. The
+/// wording stays the one of the pages (`format_bytes`), only the floor is
+/// shared.
+pub fn speed_text(bytes: u64) -> String {
+    crate::pages::components::core_charts::speed_text(bytes)
+}
+
+/// One rate of the window as one line: the arrow and the speed.
+///
+/// The window of the system on macOS takes each line as a whole; the window of
+/// the framework on the other systems writes the arrow and the speed as two
+/// pieces and uses [`speed_text`] for the second one.
+#[cfg(target_os = "macos")]
+fn rate_label(arrow: char, bytes: u64) -> String {
+    format!("{arrow} {}", speed_text(bytes))
 }
 
 /// What the floating window shows at this moment.
@@ -223,7 +332,7 @@ fn labels(cx: &mut App) -> Labels {
     // The score belongs to the program and not to the window: the window only
     // shows what the program read.
     let score = {
-        let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
+        let state = cx.default_global::<crate::features::ipok::IpReportState>();
         state.report.as_ref().and_then(|report| report.score)
     };
     let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
@@ -233,10 +342,10 @@ fn labels(cx: &mut App) -> Labels {
     let upload = Colour::from(crate::pages::components::core_charts::upload_color(cx));
     let download = Colour::from(crate::pages::components::core_charts::download_color(cx));
     let colour = match score {
-        Some(score) => Colour::from(crate::pages::components::cleanip_report::score_color(
-            score, cx,
+        Some(score) => Colour::from(crate::pages::components::ip_report::risk_color(
+            score, None, cx,
         )),
-        // The site has no score for this address.
+        // IPOK has no score for this address.
         None => muted,
     };
     let look = Look {
@@ -254,14 +363,8 @@ fn labels(cx: &mut App) -> Labels {
         font,
     };
     Labels {
-        up: format!(
-            "\u{2191} {}/s",
-            crate::pages::components::core_charts::format_bytes(up as f64)
-        ),
-        down: format!(
-            "\u{2193} {}/s",
-            crate::pages::components::core_charts::format_bytes(down as f64)
-        ),
+        up: rate_label('\u{2191}', up),
+        down: rate_label('\u{2193}', down),
         score: match score {
             Some(score) => score.to_string(),
             None => "\u{2014}".to_string(),
@@ -331,7 +434,7 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
             cx.update(|cx| match event {
                 mac::Event::OpenMainWindow => crate::tray::open_main_window(cx),
                 mac::Event::Moved(x, y) => {
-                    ApplicationSettings::set_floating_window_position(cx, x, y);
+                    remember_position(cx, x, y);
                 }
             });
         }
@@ -350,11 +453,10 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
 /// A report that is already there is left alone: the program reads it again
 /// when it has to.
 pub fn refresh_report(cx: &mut App) {
-    let state = cx.default_global::<crate::features::cleanip::CleanIpState>();
-    if state.report.is_some() || state.loading {
-        return;
-    }
-    crate::features::cleanip::refresh(cx);
+    // The report that is here is shown at once, and the site is asked only when
+    // it is not here or has aged ✓: a window that opens does not cost a read of
+    // the day ✓.
+    crate::features::ipok::ensure_report(cx);
 }
 
 /// Whether the floating window has to be put back on the screen.
@@ -377,7 +479,26 @@ pub fn has_to_be_put_back(miniaturized: bool, visible: bool, app_hidden: bool) -
 
 #[cfg(test)]
 mod tests {
-    use super::{has_to_be_put_back, place_in, HEIGHT, SIDE_GAP, WIDTH};
+    use super::{has_to_be_put_back, place_in, speed_text, HEIGHT, SIDE_GAP, WIDTH};
+
+    /// The floating window shows nothing under a kilobyte a second, like the
+    /// menu bar, and the same rate from there on.
+    #[test]
+    fn a_rate_below_a_kilobyte_is_written_as_zero() {
+        assert_eq!(speed_text(0), "0 B/s");
+        assert_eq!(speed_text(340), "0 B/s");
+        assert_eq!(speed_text(1023), "0 B/s");
+        assert_eq!(speed_text(1024), "1.0 KB/s");
+        assert_eq!(speed_text(1024 * 1024), "1.0 MB/s");
+    }
+
+    /// The line of the window of the system carries the arrow in front.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_line_carries_its_arrow() {
+        assert_eq!(super::rate_label('\u{2191}', 340), "\u{2191} 0 B/s");
+        assert_eq!(super::rate_label('\u{2193}', 2048), "\u{2193} 2.0 KB/s");
+    }
 
     /// The note goes to the top right corner of the display when it has never
     /// been moved ✓.

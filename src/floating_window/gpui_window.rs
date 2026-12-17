@@ -12,20 +12,24 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::{
-    place_in, refresh_report, EMPTY_SQUARE_ALPHA, GAP, HEIGHT, PADDING, RATE_FONT, SQUARE_ALPHA,
-    WIDTH, WINDOW_TITLE,
+    place_in, refresh_report, speed_text, EMPTY_SQUARE_ALPHA, GAP, HEIGHT, PADDING, RATE_FONT,
+    SQUARE_ALPHA, WIDTH, WINDOW_TITLE,
 };
 use crate::features::application_config::ApplicationSettings;
-use crate::features::cleanip::CleanIpState;
 use crate::features::core_stats::StatsReader;
-use crate::pages::components::cleanip_report;
+use crate::features::ipok::IpReportState;
 use crate::pages::components::core_charts;
+use crate::pages::components::ip_report;
 
 #[cfg(not(target_os = "windows"))]
-use super::other::{put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag};
+use super::other::{
+    apply_display_fix, fit_to_display, put_back_on_screen, raise, remove_shadow,
+    state_of_the_floating_window, Drag,
+};
 #[cfg(target_os = "windows")]
 use super::windows::{
-    put_back_on_screen, raise, remove_shadow, state_of_the_floating_window, Drag,
+    apply_display_fix, fit_to_display, put_back_on_screen, raise, remove_shadow,
+    state_of_the_floating_window, Drag,
 };
 
 /// How often the window asks where the pointer is while it is dragged.
@@ -157,6 +161,9 @@ fn start_watch(cx: &mut App) {
     let task = cx.spawn(async move |cx: &mut AsyncApp| loop {
         cx.background_executor().timer(WATCH_INTERVAL).await;
         cx.update(keep_on_screen);
+        // The fix runs outside the update ✓: the window procedure it sends to
+        // borrows the program again ✓, and the borrow is free only here ✓.
+        apply_display_fix();
     });
     cx.default_global::<FloatingTarget>().watch = Some(task);
 }
@@ -168,6 +175,18 @@ fn start_watch(cx: &mut App) {
 fn keep_on_screen(cx: &mut App) {
     if !is_open(cx) {
         return;
+    }
+    // The floating window follows the DPI of the display it is on ✓: the
+    // framework does that when the system says so ✓, and the window is looked
+    // at once a second for the times that message does not arrive ✓. The drag
+    // itself lets the system follow the pointer from display to display ✓.
+    if !cx.default_global::<FloatingTarget>().dragging {
+        let handle = cx.default_global::<FloatingTarget>().window;
+        if let Some(scale) =
+            handle.and_then(|handle| handle.update(cx, |_, window, _| window.scale_factor()).ok())
+        {
+            fit_to_display(scale);
+        }
     }
     // What the system says about the window ✓: whether it was minimized ✓,
     // whether it is on the screen ✓, and whether the program itself is
@@ -224,7 +243,7 @@ struct FloatingView;
 
 impl Render for FloatingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let report = cx.default_global::<CleanIpState>().clone();
+        let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
         let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
 
@@ -295,7 +314,7 @@ impl Render for FloatingView {
 /// The circle of the report is too big for a window this small, so the
 /// score is written in a small square of its own ✓. The colour says how
 /// good the score is ✓.
-fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
+fn score_view(report: &IpReportState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
     let Some(report) = report.report.as_ref() else {
         return div()
             .flex()
@@ -318,7 +337,7 @@ fn score_view(report: &CleanIpState, opacity: f32, cx: &mut Context<FloatingView
             .into_any_element();
     };
     let color = match report.score {
-        Some(score) => cleanip_report::score_color(score, cx),
+        Some(score) => ip_report::risk_color(score, None, cx),
         // The site has no score for this address.
         None => cx.theme().muted_foreground,
     };
@@ -366,7 +385,7 @@ fn rate_view(
             ..color
         })
         .child(arrow)
-        .child(format!("{}/s", core_charts::format_bytes(bytes as f64)))
+        .child(speed_text(bytes))
         .into_any_element()
 }
 
@@ -408,6 +427,6 @@ fn stop_drag(cx: &mut App) {
     cx.default_global::<FloatingTarget>().dragging = false;
     cx.default_global::<FloatingTarget>().drag = None;
     if let Some((x, y)) = cx.default_global::<FloatingTarget>().last_position {
-        ApplicationSettings::set_floating_window_position(cx, x, y);
+        crate::floating_window::remember_position(cx, x, y);
     }
 }

@@ -39,6 +39,9 @@ pub struct GeoSettings {
     /// The loader the core reads the geo files with.
     #[serde(rename = "geodata-loader", default)]
     pub geodata_loader: String,
+    /// The matcher the core reads the `GEOSITE` rules with; empty is its own.
+    #[serde(rename = "geosite-matcher", default)]
+    pub geosite_matcher: String,
     /// Whether the core updates the geo files by itself.
     #[serde(rename = "geo-auto-update", default)]
     pub geo_auto_update: bool,
@@ -71,6 +74,14 @@ impl GeoSettings {
                 label: "GEO 文件加载模式".to_string(),
                 current: text_of(&current.geodata_loader),
                 incoming: text_of(&self.geodata_loader),
+            });
+        }
+        if self.geosite_matcher != current.geosite_matcher {
+            differences.push(GeoDifference {
+                path: "geosite-matcher".to_string(),
+                label: "geosite 匹配器".to_string(),
+                current: text_of(&current.geosite_matcher),
+                incoming: text_of(&self.geosite_matcher),
             });
         }
         if self.geo_auto_update != current.geo_auto_update {
@@ -111,22 +122,219 @@ impl GeoSettings {
         }
         differences
     }
+}
 
-    /// The settings as the text the diff shows.
-    pub fn to_yaml(&self) -> String {
-        let mut text = format!("geodata-mode: {}\n", self.geodata_mode);
-        text.push_str(&format!("geodata-loader: \"{}\"\n", self.geodata_loader));
-        text.push_str(&format!("geo-auto-update: {}\n", self.geo_auto_update));
-        text.push_str(&format!(
-            "geo-update-interval: {}\n",
-            self.geo_update_interval
-        ));
-        text.push_str("geox-url:\n");
-        for (name, url) in &self.geox_url {
-            text.push_str(&format!("  {name}: \"{url}\"\n"));
+/// The nameservers the program writes from the nodes.
+///
+/// The core asks these two while it looks up the address of a node's server ✓,
+/// and the program fills them from the nodes that are here ✓: the names and the
+/// addresses of the nodes are the user's own ✓, so they are never written to a
+/// file ✓.
+pub const NODE_NAMESERVERS: [&str; 2] =
+    ["proxy-server-nameserver", "proxy-server-nameserver-policy"];
+
+/// The DNS settings a configuration depends on.
+///
+/// The routing finds the address of a domain with DNS ✓, and the DNS of the
+/// program is where the geo sets are read as names ✓: `nameserver-policy` names
+/// `geosite:` sets ✓, `fallback-filter` names `geosite:` and `geoip:` ones ✓,
+/// and `fake-ip-filter` names `geosite:` ones ✓. A file that carries the rules
+/// but not the DNS that answers them routes differently on the machine it
+/// arrives at ✓, so the whole `dns` section travels ✓ — except the two the
+/// program writes from the nodes ✓.
+///
+/// The section is kept as it is, option for option ✓: the options the core
+/// reads change with its version ✓, so a list of the ones this build knows
+/// would leave out whatever the next version adds ✓.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DnsSettings {
+    /// The options of the `dns` section of the mihomo configuration.
+    values: serde_yaml::Mapping,
+}
+
+impl DnsSettings {
+    /// The section with the nameservers of the nodes taken out.
+    ///
+    /// The two are the user's own ✓, so neither a file that is written out ✓
+    /// nor a file that is read in ✓ carries them ✓.
+    pub fn without_node_nameservers(&self) -> Self {
+        let mut values = serde_yaml::Mapping::new();
+        for (key, value) in &self.values {
+            if key
+                .as_str()
+                .is_some_and(|key| NODE_NAMESERVERS.contains(&key))
+            {
+                continue;
+            }
+            values.insert(key.clone(), value.clone());
         }
-        text
+        Self { values }
     }
+
+    /// The section as it is kept in a file.
+    pub fn capture(section: &serde_yaml::Mapping) -> Self {
+        Self {
+            values: section.clone(),
+        }
+        .without_node_nameservers()
+    }
+
+    /// Whether the section holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The option of a name, when the section has it.
+    pub fn get(&self, key: &str) -> Option<&serde_yaml::Value> {
+        self.values.get(key)
+    }
+
+    /// The names of the options it holds, in the order of the file.
+    pub fn names(&self) -> Vec<String> {
+        self.values
+            .keys()
+            .filter_map(|key| key.as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// How its options differ from the current ones.
+    ///
+    /// One difference per option, by its name ✓: the user picks a side for the
+    /// whole `nameserver-policy` ✓ and not for one of its entries ✓, because
+    /// the entries mean each other ✓ — `fake-ip-filter` and its mode ✓ — and
+    /// one without the other reads the opposite way ✓.
+    pub fn differences(&self, current: &Self) -> Vec<DnsDifference> {
+        // A configuration that says nothing about DNS has nothing to say ✓: an
+        // old file ✓ and the built-in policy ✓ must not make every option of
+        // the machine look different ✓.
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let mut names = self.names();
+        names.extend(current.names());
+        names.sort();
+        names.dedup();
+        let mut differences = Vec::new();
+        for name in names {
+            // The option is written back by its path, which is `dns.<name>` ✓,
+            // so a name that is empty or holds a dot has no path to write ✓.
+            if name.is_empty() || name.contains('.') {
+                continue;
+            }
+            // A file that does not have the option says nothing about it ✓:
+            // a row that offers to take "the one of the file" would take the
+            // option away ✓.
+            let Some(mine) = self.get(&name) else {
+                continue;
+            };
+            let theirs = current.get(&name);
+            if theirs == Some(mine) {
+                continue;
+            }
+            differences.push(DnsDifference {
+                path: format!("dns.{name}"),
+                label: dns_label(&name),
+                current: option_text(theirs),
+                incoming: option_text(Some(mine)),
+                value: mine.clone(),
+            });
+        }
+        differences
+    }
+}
+
+/// One option of the DNS section that differs between two configurations.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DnsDifference {
+    /// The path of the option in the mihomo configuration.
+    pub path: String,
+    /// The name shown to the user.
+    pub label: String,
+    /// What the machine has now, as one line.
+    pub current: String,
+    /// What the file has, as one line.
+    pub incoming: String,
+    /// What the file has, as it is written back.
+    pub value: serde_yaml::Value,
+}
+
+/// The name of an option of the DNS section, as the page shows it.
+///
+/// An option this build does not know is shown by its key ✓, so a newer file
+/// still says what it would change ✓.
+fn dns_label(name: &str) -> String {
+    let label = match name {
+        "enable" => "启用 DNS",
+        "respect-rules" => "DNS 遵循分流规则",
+        "enhanced-mode" => "DNS 模式（fake-ip 或 redir-host）",
+        "fake-ip-range" => "fake-ip 网段",
+        "fake-ip-range6" => "fake-ip 的 IPv6 网段",
+        "fake-ip-filter-mode" => "fake-ip 名单是白名单还是黑名单",
+        "fake-ip-filter" => "fake-ip 名单",
+        "fake-ip-ttl" => "fake-ip 的 TTL",
+        "nameserver" => "默认用的 DNS 服务器",
+        "fallback" => "国外用的 DNS 服务器",
+        "default-nameserver" => "解析 DNS 服务器地址用的 DNS",
+        "direct-nameserver" => "直连查询用的 DNS 服务器",
+        "direct-nameserver-follow-policy" => "直连查询也按分流规则走",
+        "nameserver-policy" => "按域名或集合指定 DNS",
+        "fallback-filter" => "哪些答案改用 fallback",
+        "fallback-lazy-query" => "fallback 先问再补",
+        "proxy-server-nameserver" => "解析节点地址用的 DNS",
+        "proxy-server-nameserver-policy" => "按节点指定解析用的 DNS",
+        "listen" => "DNS 监听地址",
+        "listen-routing-mark" => "DNS 监听端口的路由标记",
+        "ipv6" => "DNS 返回 IPv6",
+        "ipv6-timeout" => "等 IPv6 答案的时间",
+        "use-hosts" => "DNS 用 hosts",
+        "use-system-hosts" => "DNS 用系统 hosts",
+        "prefer-h3" => "优先用 H3",
+        "cache-algorithm" => "缓存算法",
+        "cache-max-size" => "缓存条数",
+        _ => return name.to_string(),
+    };
+    label.to_string()
+}
+
+/// The text of one option of the DNS section, as one line.
+fn option_text(value: Option<&serde_yaml::Value>) -> String {
+    match value {
+        None | Some(serde_yaml::Value::Null) => "没有".to_string(),
+        Some(serde_yaml::Value::String(text)) => text.clone(),
+        Some(serde_yaml::Value::Bool(flag)) => flag.to_string(),
+        Some(serde_yaml::Value::Number(number)) => number.to_string(),
+        Some(serde_yaml::Value::Sequence(items)) => {
+            let first: Vec<&str> = items
+                .iter()
+                .take(2)
+                .filter_map(serde_yaml::Value::as_str)
+                .collect();
+            if first.is_empty() {
+                format!("{} 项", items.len())
+            } else {
+                format!("{} 项：{}", items.len(), first.join("、"))
+            }
+        }
+        Some(serde_yaml::Value::Mapping(entries)) => format!("{} 项", entries.len()),
+        Some(_) => "见文件".to_string(),
+    }
+}
+
+/// The settings of a configuration as the text the diff shows.
+///
+/// The geo settings and the DNS section are put in one mapping ✓, so one diff
+/// says what the file would change ✓.
+pub fn settings_yaml(geo: &GeoSettings, dns: &DnsSettings) -> String {
+    let mut root = serde_yaml::Mapping::new();
+    if let Ok(geo) = serde_yaml::to_value(geo) {
+        root.insert(serde_yaml::Value::from("geo"), geo);
+    }
+    root.insert(
+        serde_yaml::Value::from("dns"),
+        serde_yaml::Value::Mapping(dns.values.clone()),
+    );
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).unwrap_or_default()
 }
 
 /// The rule sets the rules point at, by their name.
@@ -242,6 +450,13 @@ pub struct PolicyConfig {
     /// The geo settings it was written with.
     #[serde(default)]
     pub geo: GeoSettings,
+    /// The DNS settings it was written with.
+    ///
+    /// The routing looks the address of a domain up with these ✓, so a file
+    /// that leaves them out is copied to a machine that resolves differently ✓.
+    /// The nameservers the program writes from the nodes are never part of it ✓.
+    #[serde(default, skip_serializing_if = "DnsSettings::is_empty")]
+    pub dns: DnsSettings,
     /// The exit groups.
     #[serde(rename = "exit-groups", default)]
     pub exit_groups: Vec<NodeGroup>,
@@ -283,6 +498,7 @@ impl PolicyConfig {
     pub fn capture(
         name: &str,
         geo: GeoSettings,
+        dns: DnsSettings,
         exit_groups: &[NodeGroup],
         policy_groups: &[PolicyGroup],
         rules: &[RoutingRule],
@@ -292,6 +508,7 @@ impl PolicyConfig {
             version: FILE_VERSION,
             name: name.to_string(),
             geo,
+            dns,
             exit_groups: exit_groups.to_vec(),
             policy_groups: policy_groups
                 .iter()
@@ -299,6 +516,51 @@ impl PolicyConfig {
                 .collect(),
             rule_providers: rule_providers_of(rules),
             rules: rules.to_vec(),
+        }
+    }
+
+    /// The configuration as it may be given to someone else: the routing
+    /// policy without anything that belongs to this machine's nodes ✓.
+    ///
+    /// A file that carries a node carries the name the airport gave it ✓ and
+    /// the id of the subscription it came from ✓, and both are the user's own ✓,
+    /// so a configuration written out for sharing leaves them out ✓: the nodes
+    /// picked by hand in an exit group ✓, and the single nodes a policy group
+    /// holds ✓. What is left still says how the traffic is routed ✓ — the
+    /// rules ✓, the groups with the conditions that pick their nodes ✓, the DNS
+    /// section that answers the names those rules match ✓, and the geo settings
+    /// ✓ — so the file works with the nodes of whoever takes it ✓.
+    ///
+    /// A node member is what a preset of this machine keeps ✓: it is stored in
+    /// the data directory as it is ✓ and is meant to come back to this machine ✓.
+    pub fn sharable(&self) -> Self {
+        let exit_groups: Vec<NodeGroup> = self
+            .exit_groups
+            .iter()
+            .map(|group| NodeGroup {
+                nodes: Vec::new(),
+                ..group.clone()
+            })
+            .collect();
+        let policy_groups = self
+            .policy_groups
+            .iter()
+            .map(|group| {
+                let mut group = group.clone();
+                group.members.retain(|member| member.source != "node");
+                // The member a group starts with is a name ✓: when it named a
+                // node, that member is gone ✓, so the name points at nothing ✓.
+                group.default_selected = group
+                    .default_selected
+                    .filter(|name| exit_groups.iter().any(|exit| &exit.name == name));
+                group
+            })
+            .collect();
+        Self {
+            exit_groups,
+            policy_groups,
+            dns: self.dns.without_node_nameservers(),
+            ..self.clone()
         }
     }
 
@@ -332,6 +594,10 @@ impl PolicyConfig {
     /// rules ✓ is read as it is ✓.
     pub fn from_yaml(text: &str) -> Result<Self, String> {
         let mut config: Self = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
+        // The nameservers the program writes from the nodes are the user's own
+        // ✓: a file that carries them is not taken ✓, the way the node members
+        // of a file from another machine are not ✓.
+        config.dns = config.dns.without_node_nameservers();
         if config.version > FILE_VERSION {
             return Err(format!(
                 "配置文件的版本是 {}，这个版本的程序只认到 {}",
@@ -716,10 +982,21 @@ mod tests {
         GeoSettings {
             geodata_mode: false,
             geodata_loader: "memconservative".to_string(),
+            geosite_matcher: String::new(),
             geo_auto_update: false,
             geo_update_interval: 24,
             geox_url,
         }
+    }
+
+    /// A DNS section the way the mihomo configuration keeps it ✓, with the two
+    /// nameservers the program writes from the nodes ✓.
+    fn dns() -> DnsSettings {
+        let section: serde_yaml::Mapping = serde_yaml::from_str(
+            "nameserver-policy:\n  \"geosite:private\": system\nfake-ip-filter:\n  - \"geosite:gfw\"\nproxy-server-nameserver:\n  - https://doh.pub/dns-query\nproxy-server-nameserver-policy:\n  node.example.com: 114.114.114.114\n",
+        )
+        .expect("the section is read");
+        DnsSettings::capture(&section)
     }
 
     fn config() -> PolicyConfig {
@@ -728,6 +1005,7 @@ mod tests {
         PolicyConfig::capture(
             "我的配置",
             geo(),
+            dns(),
             &[exit_group()],
             &[policy_group()],
             &[rule()],
@@ -743,18 +1021,191 @@ mod tests {
         assert_eq!(restored.version, original.version);
         assert_eq!(restored.name, original.name);
         assert_eq!(restored.geo, original.geo);
+        assert_eq!(restored.dns, original.dns);
         assert_eq!(restored.exit_groups, original.exit_groups);
         assert_eq!(restored.rules, original.rules);
         assert_eq!(restored.policy_groups.len(), 1);
         assert_eq!(restored.policy_groups[0].members.len(), 2);
     }
 
+    /// The nameservers the program writes from the nodes are the user's own ✓:
+    /// neither the file that is written out ✓ nor the file that is read in ✓
+    /// carries them ✓.
     #[test]
-    fn the_file_carries_the_name_of_a_node() {
+    fn the_dns_section_carries_no_nameserver_of_the_nodes() {
+        let config = config();
+        assert!(config.dns.get("nameserver-policy").is_some());
+        assert!(config.dns.get("proxy-server-nameserver").is_none());
+        assert!(config.dns.get("proxy-server-nameserver-policy").is_none());
+        let text = config.sharable().to_yaml().unwrap();
+        assert!(text.contains("nameserver-policy"), "{text}");
+        assert!(!text.contains("proxy-server-nameserver"), "{text}");
+        // A file that carries them is read without them ✓.
+        let hand_written = "version: 1\nname: 手写的\ndns:\n  nameserver-policy:\n    \"geosite:private\": system\n  proxy-server-nameserver:\n    - https://doh.pub/dns-query\n";
+        let read = PolicyConfig::from_yaml(hand_written).unwrap();
+        assert!(read.dns.get("nameserver-policy").is_some());
+        assert!(read.dns.get("proxy-server-nameserver").is_none());
+    }
+
+    /// A configuration that says nothing about DNS has no section ✓: the old
+    /// files stay as they are ✓, and the default policy adds nothing ✓.
+    #[test]
+    fn a_configuration_without_dns_has_no_section() {
+        let mut config = config();
+        config.dns = DnsSettings::default();
+        let text = config.to_yaml().unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with("dns:")),
+            "{text}"
+        );
+    }
+
+    /// The DNS options are picked one by one ✓, so the user takes the DNS of
+    /// the file or keeps the one of the machine ✓.
+    #[test]
+    fn the_dns_options_that_differ_are_listed_one_by_one() {
+        let mine = dns();
+        let section: serde_yaml::Mapping = serde_yaml::from_str(
+            "fake-ip-filter:\n  - \"geosite:cn\"\nnameserver-policy:\n  \"geosite:private\": https://dns.example/dns-query\n",
+        )
+        .expect("the section is read");
+        let other = DnsSettings::capture(&section);
+        let differences = other.differences(&mine);
+        let paths: Vec<&str> = differences
+            .iter()
+            .map(|difference| difference.path.as_str())
+            .collect();
+        assert!(paths.contains(&"dns.fake-ip-filter"), "{paths:?}");
+        assert!(paths.contains(&"dns.nameserver-policy"), "{paths:?}");
+        let policy = differences
+            .iter()
+            .find(|difference| difference.path == "dns.nameserver-policy")
+            .expect("the nameserver policy differs");
+        assert_eq!(policy.label, "按域名或集合指定 DNS");
+        assert_eq!(policy.incoming, "1 项");
+        let filter = differences
+            .iter()
+            .find(|difference| difference.path == "dns.fake-ip-filter")
+            .expect("the filter differs");
+        assert_eq!(filter.label, "fake-ip 名单");
+        assert_eq!(filter.incoming, "1 项：geosite:cn");
+        assert_eq!(filter.current, "1 项：geosite:gfw");
+        assert_eq!(
+            filter.value,
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::from("geosite:cn")])
+        );
+        // The same section has no difference ✓, a configuration that says
+        // nothing about DNS changes nothing ✓, and an option the file does not
+        // have is not offered ✓.
+        assert!(mine.differences(&mine).is_empty());
+        assert!(DnsSettings::default().differences(&mine).is_empty());
+        let sparse = DnsSettings::capture(&section);
+        assert!(sparse
+            .differences(&DnsSettings::default())
+            .iter()
+            .all(|difference| difference.path != "dns.enable"));
+    }
+
+    /// The option of the DNS section is written back by its path ✓, so a name
+    /// that would make another path is not offered ✓.
+    #[test]
+    fn a_dns_option_whose_name_has_a_dot_is_not_written_back() {
+        let section: serde_yaml::Mapping =
+            serde_yaml::from_str("a.b: 1\n").expect("the section is read");
+        let other = DnsSettings::capture(&section);
+        assert!(other.differences(&DnsSettings::default()).is_empty());
+    }
+
+    /// The matcher of `GEOSITE` rules changes how they match ✓, so it travels
+    /// with the geo settings ✓.
+    #[test]
+    fn the_geosite_matcher_is_part_of_the_geo_settings() {
+        let current = geo();
+        let mut other = current.clone();
+        other.geosite_matcher = "mph".to_string();
+        let differences = other.differences(&current);
+        assert_eq!(differences.len(), 1);
+        assert_eq!(differences[0].path, "geosite-matcher");
+        assert_eq!(differences[0].label, "geosite 匹配器");
+        assert_eq!(differences[0].incoming, "mph");
+        let text = settings_yaml(&other, &DnsSettings::default());
+        assert!(text.contains("geosite-matcher"), "{text}");
+        assert!(text.contains("mph"), "{text}");
+    }
+
+    /// The two settings of a configuration are shown as one text ✓, so one
+    /// diff says what the file would change ✓.
+    #[test]
+    fn the_settings_are_shown_as_one_text() {
+        let text = settings_yaml(&geo(), &dns());
+        assert!(text.contains("geo:"), "{text}");
+        assert!(text.contains("dns:"), "{text}");
+        assert!(text.contains("nameserver-policy"), "{text}");
+    }
+
+    /// A preset of this machine keeps the name of a node ✓: the file is meant
+    /// to come back here ✓, and a node of another machine is found by its name ✓.
+    #[test]
+    fn a_preset_carries_the_name_of_a_node() {
         let text = config().to_yaml().unwrap();
         assert!(text.contains("HK 01"), "{text}");
         assert!(text.contains("exit-groups"), "{text}");
         assert!(text.contains("policy-groups"), "{text}");
+    }
+
+    /// What is handed to someone else carries no node of this machine ✓: the
+    /// name of a node and the id of its subscription are the user's own ✓.
+    #[test]
+    fn a_shared_configuration_carries_no_node() {
+        let text = config().sharable().to_yaml().unwrap();
+        assert!(!text.contains("HK 01"), "{text}");
+        assert!(!text.contains("sub/01"), "{text}");
+        // The policy itself is all there ✓.
+        assert!(text.contains("exit-groups"), "{text}");
+        assert!(text.contains("policy-groups"), "{text}");
+        assert!(
+            text.contains("香港"),
+            "the exit group is still there: {text}"
+        );
+        assert!(text.contains("我的策略"), "{text}");
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert_eq!(
+            restored.policy_groups[0].members.len(),
+            1,
+            "the exit group is left, the node is not"
+        );
+        assert_eq!(restored.policy_groups[0].members[0].source, "group");
+    }
+
+    /// A node picked by hand belongs to this machine ✓, and so does the member
+    /// a group starts with when it names a node ✓.
+    #[test]
+    fn a_shared_configuration_carries_no_picked_node() {
+        let mut config = config();
+        config.exit_groups[0].nodes = vec!["sub/01".to_string()];
+        config.policy_groups[0].default_selected = Some("HK 01".to_string());
+        let text = config.sharable().to_yaml().unwrap();
+        assert!(!text.contains("sub/01"), "{text}");
+        assert!(!text.contains("HK 01"), "{text}");
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert!(restored.exit_groups[0].nodes.is_empty(), "{text}");
+        assert_eq!(restored.policy_groups[0].default_selected, None);
+    }
+
+    /// The member a group starts with is kept when it names an exit group ✓:
+    /// that name travels with the file ✓.
+    #[test]
+    fn a_shared_configuration_keeps_the_exit_group_it_starts_with() {
+        let mut config = config();
+        config.policy_groups[0].default_selected = Some("香港".to_string());
+        let text = config.sharable().to_yaml().unwrap();
+        let restored = PolicyConfig::from_yaml(&text).unwrap();
+        assert_eq!(
+            restored.policy_groups[0].default_selected.as_deref(),
+            Some("香港")
+        );
     }
 
     #[test]
@@ -803,17 +1254,6 @@ mod tests {
             differences[0].current, "https://example.com/geosite.dat",
             "the value of the machine is what the user keeps by default"
         );
-    }
-
-    #[test]
-    fn the_geo_settings_read_as_the_text_the_diff_shows() {
-        let text = geo().to_yaml();
-        assert!(text.contains("geodata-mode: false"), "{text}");
-        assert!(text.contains("geodata-loader:"), "{text}");
-        assert!(text.contains("geo-auto-update:"), "{text}");
-        assert!(text.contains("geo-update-interval:"), "{text}");
-        assert!(text.contains("geosite:"), "{text}");
-        assert!(text.contains("https://example.com/geosite.dat"), "{text}");
     }
 
     #[test]

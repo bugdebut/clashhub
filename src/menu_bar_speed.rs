@@ -135,7 +135,10 @@ pub fn render(labels: &(String, String)) -> Option<RgbaImage> {
 /// is what costs. What the icon answers is whether the connection is doing
 /// something and how much; under a kilobyte a second it does nothing.
 fn compact(bytes: u64) -> String {
-    if bytes < 1024 {
+    // The floor is shared with the floating window, so the two displays agree
+    // on what counts as nothing.
+    let bytes = crate::features::core_stats::shown_rate(bytes);
+    if bytes == 0 {
         return "0B".to_string();
     }
     let value = bytes as f64;

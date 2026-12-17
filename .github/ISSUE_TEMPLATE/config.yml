@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 先看看文档
+    url: https://github.com/bugdebut/clashhub/blob/dev/docs/architecture.md
+    about: 架构、页面地图、以及每个页面归谁管，都在这份文档里。
+  - name: 提交规范与开发流程
+    url: https://github.com/bugdebut/clashhub/blob/dev/CONTRIBUTING.md
+    about: 想直接改代码的话，先看这里：分支、提交信息、门禁。

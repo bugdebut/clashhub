@@ -1,0 +1,91 @@
+name: BUG 反馈
+description: 程序出错、界面不对、功能不按预期工作
+title: "[BUG] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        谢谢反馈。把下面填清楚，比一句「用不了」有用得多。
+
+        **贴日志、截图、配置之前，先把订阅地址、节点密码、控制器密钥这类东西删掉。**
+
+  - type: input
+    id: version
+    attributes:
+      label: ClashHub 版本
+      description: 「关于」页上写的版本号
+      placeholder: 0.4.0
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: 系统与架构
+      placeholder: Windows 11 x64 / macOS 15 arm64 / Ubuntu 24.04 x64
+    validations:
+      required: true
+
+  - type: input
+    id: core
+    attributes:
+      label: mihomo 版本
+      description: 「内核管理」页上写的版本；不知道就留空
+      placeholder: v1.19.35
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 点了哪里、改了什么、多久之后出问题
+      placeholder: |
+        1. 打开「分流策略 → 策略组」
+        2. 把某个组切到另一个节点
+        3. 连接页里原有的连接没有换过去
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望的结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么
+      description: 有报错原文就贴原文，不要转述
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 数据目录下 logs/clashhub.log 与 logs/mihomo.log 里对应的那几行（先删掉敏感信息）
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或其他补充
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我贴的内容里已经删掉了订阅地址、节点密码、控制器密钥
+          required: true
+        - label: 我用「关于 → 检查更新」确认过已经是最新的版本
+          required: false

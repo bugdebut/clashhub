@@ -1,0 +1,632 @@
+{
+  "geo": {
+    "ip": "203.0.113.7",
+    "version": 4,
+    "country": "Hong Kong",
+    "countryCode": "HK",
+    "region": "Tsuen Wan District",
+    "city": "Tsuen Wan",
+    "lat": 22.3725,
+    "lon": 114.107,
+    "timezone": "Asia/Hong_Kong",
+    "asn": "AS48266",
+    "asName": "Example Networks",
+    "isp": "Example Broadband Ltd",
+    "org": ""
+  },
+  "ipType": "residential",
+  "usageType": "isp",
+  "risk": 70,
+  "riskAssessment": {
+    "version": 1,
+    "status": "limited",
+    "scoreAvailable": true,
+    "currentSources": [
+      "ip-api",
+      "StopForumSpam",
+      "IPOK-DB"
+    ],
+    "staleSources": [],
+    "undatedSources": [],
+    "invalidSources": [],
+    "independence": "unverified",
+    "safeConclusion": false,
+    "reasons": [
+      "source_missing",
+      "independence_unverified"
+    ],
+    "assessedAt": "2026-12-14T12:23:18.529Z"
+  },
+  "riskBreakdown": {
+    "contributors": [
+      {
+        "source": "ip-api",
+        "risk": 10,
+        "weight": 0.5
+      },
+      {
+        "source": "StopForumSpam",
+        "risk": 73,
+        "weight": 0.65
+      },
+      {
+        "source": "IPOK-DB",
+        "risk": 0,
+        "weight": 0.8
+      }
+    ],
+    "weightedAvg": 27,
+    "floors": [
+      {
+        "key": "blocklisted",
+        "floor": 70,
+        "bucket": "direct"
+      },
+      {
+        "key": "abuser",
+        "floor": 55,
+        "bucket": "direct"
+      }
+    ],
+    "final": 70
+  },
+  "signals": [
+    "blocklisted",
+    "abuser"
+  ],
+  "consensus": {
+    "total": 3,
+    "votes": [
+      {
+        "key": "abuser",
+        "count": 1,
+        "of": 2
+      }
+    ],
+    "disagreement": true
+  },
+  "evidence": {
+    "dedicatedVotes": 0,
+    "voters": [],
+    "floors": [
+      "blocklisted",
+      "abuser"
+    ],
+    "directSources": [
+      "dnsbl",
+      "StopForumSpam"
+    ],
+    "confidence": "multi",
+    "bucket": "residential",
+    "requiredVotes": 2
+  },
+  "sources": [
+    {
+      "source": "ip-api",
+      "ok": true,
+      "observedAt": "2026-12-14T12:23:16.438Z",
+      "risk": 10,
+      "flags": {
+        "proxy": false,
+        "hosting": false,
+        "mobile": false
+      },
+      "raw": {
+        "status": "success",
+        "country": "Hong Kong",
+        "countryCode": "HK",
+        "region": "NTW",
+        "regionName": "Tsuen Wan District",
+        "city": "Tsuen Wan",
+        "lat": 22.3725,
+        "lon": 114.107,
+        "timezone": "Asia/Hong_Kong",
+        "isp": "Example Broadband Ltd",
+        "org": "",
+        "as": "AS48266 Example Networks Ltd",
+        "asname": "Example Networks",
+        "mobile": false,
+        "proxy": false,
+        "hosting": false,
+        "query": "203.0.113.7"
+      }
+    },
+    {
+      "source": "StopForumSpam",
+      "ok": true,
+      "observedAt": "2026-12-14T12:23:16.909Z",
+      "risk": 73,
+      "flags": {
+        "abuser": true
+      },
+      "raw": {
+        "value": "203.0.113.7",
+        "appears": 1,
+        "frequency": 12,
+        "lastseen": "2026-12-10 10:45:06",
+        "delegated": "hk",
+        "asn": 48266,
+        "country": "gb",
+        "confidence": 72.73
+      }
+    },
+    {
+      "source": "IPOK-DB",
+      "ok": true,
+      "flags": {
+        "tor": false,
+        "vpn": false,
+        "abuser": false,
+        "proxy": false,
+        "relay": false,
+        "hosting": false
+      },
+      "raw": {
+        "tor": false,
+        "vpn": false,
+        "abuse": false,
+        "proxy": false,
+        "ipsum": false,
+        "relay": false,
+        "cloud": false,
+        "family": 4,
+        "sourceStatus": {
+          "tor": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:04.933Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "vpn": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:12.790Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "abuse": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T06:34:12.195Z",
+            "publishedAt": "2026-12-14T05:56:44.000Z",
+            "expiresAt": "2026-12-15T07:56:44.000Z",
+            "version": "1797227804",
+            "match": "no_match"
+          },
+          "proxy": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:20.855Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "ipsum": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:28.718Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "relay": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:36.650Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "cloudAws": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:44.831Z",
+            "publishedAt": "2026-12-14T01:27:05.000Z",
+            "expiresAt": null,
+            "version": "1797211625",
+            "match": "no_match"
+          },
+          "cloudGcp": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:51.972Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": "1797235904982",
+            "match": "no_match"
+          },
+          "cloudCf": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:40:58.785Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "cloudOci": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T06:35:21.085Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": "2026-11-26T11:11:43.865595",
+            "match": "no_match"
+          },
+          "cloudAzure": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:41:07.885Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": "430",
+            "match": "no_match"
+          },
+          "cloudDo": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:41:32.338Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          },
+          "cloudLinode": {
+            "coverage": "covered",
+            "freshness": "fresh",
+            "fetchedAt": "2026-12-14T08:41:39.454Z",
+            "publishedAt": null,
+            "expiresAt": null,
+            "version": null,
+            "match": "no_match"
+          }
+        },
+        "anycast": null,
+        "snapshot": {
+          "abuse": "2026-12-14T06:34:12.195Z",
+          "cloudAws": "2026-12-14T08:40:44.831Z",
+          "cloudAzure": "2026-12-14T08:41:07.885Z",
+          "cloudCf": "2026-12-14T08:40:58.785Z",
+          "cloudDo": "2026-12-14T08:41:32.338Z",
+          "cloudGcp": "2026-12-14T08:40:51.972Z",
+          "cloudLinode": "2026-12-14T08:41:39.454Z",
+          "cloudOci": "2026-12-14T06:35:21.085Z",
+          "ipsum": "2026-12-14T08:40:28.718Z",
+          "proxy": "2026-12-14T08:40:20.855Z",
+          "relay": "2026-12-14T08:40:36.650Z",
+          "tor": "2026-12-14T08:40:04.933Z",
+          "vpn": "2026-12-14T08:40:12.790Z"
+        }
+      },
+      "risk": 0
+    }
+  ],
+  "services": [
+    {
+      "key": "chatgpt",
+      "name": "ChatGPT",
+      "status": "blocked"
+    },
+    {
+      "key": "claude",
+      "name": "Claude",
+      "status": "blocked"
+    },
+    {
+      "key": "gemini",
+      "name": "Gemini",
+      "status": "restricted"
+    }
+  ],
+  "media": [
+    {
+      "key": "netflix",
+      "name": "Netflix",
+      "status": "restricted"
+    },
+    {
+      "key": "youtube",
+      "name": "YouTube",
+      "status": "restricted"
+    },
+    {
+      "key": "spotify",
+      "name": "Spotify",
+      "status": "restricted"
+    },
+    {
+      "key": "tiktok",
+      "name": "TikTok",
+      "status": "blocked"
+    }
+  ],
+  "segment": {
+    "flagged": 0,
+    "total": 256,
+    "verdict": "clean"
+  },
+  "nativeType": "native",
+  "scenarios": [
+    {
+      "key": "tiktok",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "ecommerce",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "social",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "ai",
+      "stars": 1,
+      "verdict": "risky"
+    },
+    {
+      "key": "netflix",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "paypal",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "stripe",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "prolific",
+      "stars": 3,
+      "verdict": "try"
+    },
+    {
+      "key": "steam",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "google",
+      "stars": 4,
+      "verdict": "suitable"
+    },
+    {
+      "key": "telegram",
+      "stars": 3,
+      "verdict": "try"
+    }
+  ],
+  "purityBand": {
+    "label": "高风险",
+    "labelEn": "High risk",
+    "tone": "red",
+    "datacenterCapped": false
+  },
+  "sharedUsers": {
+    "range": "1-5",
+    "quality": "good"
+  },
+  "rdap": {
+    "netName": "TEST-NET-3",
+    "country": "HK",
+    "registry": "APNIC",
+    "registered": "2026-08-10",
+    "org": "Example Networks administrator"
+  },
+  "asnHistory": [
+    {
+      "asn": 9513,
+      "firstSeen": "2001-01-18",
+      "lastSeen": "2002-12-02"
+    },
+    {
+      "asn": 9908,
+      "firstSeen": "2001-01-18",
+      "lastSeen": "2026-08-10"
+    },
+    {
+      "asn": 17536,
+      "firstSeen": "2002-11-21",
+      "lastSeen": "2006-01-03"
+    },
+    {
+      "asn": 4678,
+      "firstSeen": "2003-10-11",
+      "lastSeen": "2007-08-14"
+    },
+    {
+      "asn": 7474,
+      "firstSeen": "2003-10-11",
+      "lastSeen": "2003-10-22"
+    },
+    {
+      "asn": 18298,
+      "firstSeen": "2004-11-22",
+      "lastSeen": "2005-09-17"
+    },
+    {
+      "asn": 9476,
+      "firstSeen": "2006-06-21",
+      "lastSeen": "2006-07-02"
+    },
+    {
+      "asn": 3352,
+      "firstSeen": "2007-08-15",
+      "lastSeen": "2007-08-26"
+    }
+  ],
+  "blocklist": {
+    "listed": [
+      "S5H"
+    ],
+    "checked": 5,
+    "total": 5
+  },
+  "fetchedAt": "2026-12-14T12:23:18.529Z",
+  "upstream": "cached-only",
+  "attribution": {
+    "asnOrg": "Example Networks"
+  },
+  "sourceAttempts": [
+    {
+      "source": "ip-api",
+      "status": "success",
+      "elapsedMs": 145,
+      "upstream": "called",
+      "upstreamElapsedMs": 145
+    },
+    {
+      "source": "IPQS",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    },
+    {
+      "source": "Scamalytics",
+      "status": "not_called",
+      "reason": "policy_skip",
+      "elapsedMs": 0,
+      "upstream": "not_called"
+    },
+    {
+      "source": "proxycheck",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    },
+    {
+      "source": "AbuseIPDB",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    },
+    {
+      "source": "ipapi.is",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    },
+    {
+      "source": "StopForumSpam",
+      "status": "success",
+      "elapsedMs": 471,
+      "upstream": "called",
+      "upstreamElapsedMs": 471
+    },
+    {
+      "source": "IPOK-DB",
+      "status": "success",
+      "elapsedMs": 0,
+      "upstream": "not_called"
+    },
+    {
+      "source": "IPHub",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    },
+    {
+      "source": "vpnapi.io",
+      "status": "not_called",
+      "reason": "cached_only",
+      "elapsedMs": 195,
+      "cache": "miss",
+      "cacheElapsedMs": 195,
+      "upstream": "not_called"
+    }
+  ],
+  "diagnostics": {
+    "timings": {
+      "totalMs": 2236,
+      "geoMs": 145,
+      "sourcesMs": 2091,
+      "cacheMs": 1170,
+      "l2ReadMs": 192,
+      "humanPresenceMs": 196,
+      "dnsblMs": 926,
+      "rdapMs": 81,
+      "asnHistoryMs": 2236,
+      "admissionMs": 416,
+      "quotaReadMs": 183,
+      "requestMs": 2652
+    },
+    "auxiliary": {
+      "asnHistory": {
+        "cache": "miss",
+        "observedAt": "2026-12-14T12:23:18.529Z",
+        "ttlS": 300,
+        "upstream": {
+          "status": "success",
+          "outcome": "success",
+          "elapsedMs": 2048,
+          "httpStatus": 200,
+          "headersMs": 2048,
+          "bodyMs": 0
+        }
+      },
+      "rdap": {
+        "status": "success",
+        "via": "rir",
+        "registry": "APNIC",
+        "elapsedMs": 81,
+        "attempts": [
+          {
+            "via": "rir",
+            "result": "success",
+            "elapsedMs": 81,
+            "httpStatus": 200,
+            "headersMs": 81,
+            "bodyMs": 0
+          }
+        ]
+      }
+    }
+  },
+  "apiVersion": "1",
+  "quota": {
+    "apiVersion": "1",
+    "selfLookup": {
+      "used": 1,
+      "limit": 20,
+      "remaining": 19,
+      "resetsInSeconds": 41804
+    },
+    "arbitraryLookup": {
+      "used": 0,
+      "limit": 15,
+      "remaining": 15,
+      "resetsInSeconds": 41804
+    },
+    "note": "Fair-use daily quotas for your source IP (UTC reset). Plain HTTP target lookups beyond the daily budget use cached commercial results. Commercial risk sources additionally share a site-wide hourly pool; when it is full the response is still complete but those sources serve cached values only, marked upstream=cached-only. A Turnstile-verified self-check (with no target or with the target equal to the requester) uses a separate site-wide daily commercial bucket (4000/UTC day) instead of that hourly pool, then also falls back to cached-only. Proof-of-Work self-checks must pass the hourly pool before using that daily bucket. Neither raises per-source hourly caps. A page self-check that passes Turnstile or Proof-of-Work has its own 200/day bucket; every other self-check shares a 20/day bucket with MCP and badge. When that bucket is spent the lookup is still served, commercial sources are read from cache and quota.selfDegraded is true."
+  }
+}

@@ -1,5 +1,9 @@
 # 关窗时归还内存，并清掉只属于窗口的缓存
 
+> 后续（2026-12-15）：`memory::give_back()` 在 `mi_collect(true)` 之外补上 macOS 的
+> `malloc_zone_pressure_relief(null, 0)`，并实测了关窗后的 footprint 降幅；见
+> `docs/plans/dock-icon-and-memory-relief.md`。
+
 ## 目标
 
 主窗口关闭后，程序的内存占用要真的降下来：分配器把空闲的页还给系统，只属于主窗口的缓存被清掉。
