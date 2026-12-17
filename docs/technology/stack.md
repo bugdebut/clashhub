@@ -142,6 +142,7 @@
 - **底层：** GPUI Fast 0.1.23（`gpui-fast-platform` 0.1.23 ✓）；项目用 `gpui-fast` 特性 ✓，
   `cargo tree -i gpui-pre` 应当找不到 ✓、`cargo tree -i gpui` 应当无输出 ✓（1.0 的默认后端改成官方
   GPUI 0.3.0 ✓，`gpui-pre` 特性名保留 ✓；项目不开它 ✓，锁文件里仍有它的解析条目 ✓）。
+- **本地补丁（2026-12-17，ADR 0050）：** `gpui-fast-windows 0.1.23` 的按需帧调度在窗口创建时（显示前）被 VSync 线程观察到不可呈现就跳过，却没有取走帧请求，`pending` 永久停在 true，之后所有帧请求都不再唤醒线程，主窗口点击后画面不刷新（要最小化再恢复才更新）✓。crates.io 上 `gpui-fast-windows` 最新仍是 0.1.23 ✓；仓库 `vendor/gpui-fast-windows/` 保存 0.1.23 源码 ✓，只改 `src/platform.rs` VSync 线程循环先 `take_request` 再判断 `presentable` ✓，根 `Cargo.toml` 用 `[patch.crates-io]` 指向该路径 ✓；版本仍为 0.1.23 ✓、依赖约束与特性不变 ✓、没有新增 crate ✓。升级 `gpui-kit` 时核对上游是否已修，修了就去掉 patch 与 vendor 目录 ✓。
 - **用上的新东西：** 无 —— **业务代码一行未改** ✓（1.0.0 的破坏性改动项目都没用到 ✓，逐条核对见计划文档 ✓）。
 - **破坏性改动与项目的关系：** `IconName` 变 `#[non_exhaustive]` ✓、`Colorize::mix` 权重修正 ✓、
   `Sheet::title` 要 `'static` ✓、GPUI Shell `set_props` 回滚 ✓ —— 项目都没用到或编译通过 ✓；
