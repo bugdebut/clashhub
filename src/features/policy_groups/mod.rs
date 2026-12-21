@@ -365,7 +365,7 @@ pub struct PolicyGroupsState {
     /// The node of the tree that is picked.
     pub tree_selected: Option<String>,
     /// Whether the policy view draws only the links that carry a connection.
-    /// `None` is the default: only those links.
+    /// `None` is the default: every link is drawn.
     pub view_only_active: Option<bool>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy

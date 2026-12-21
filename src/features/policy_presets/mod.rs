@@ -20,10 +20,14 @@ use crate::features::policy_groups::{PolicyGroup, PolicyMember};
 use crate::features::routing_rules::{RoutingRule, RuleSet};
 use crate::features::subscription_manager::nodes::NodeEntry;
 
-/// The version of the file format.
+/// The version of the file format this build writes.
 ///
-/// A file with a version this build does not know is refused, so an old
-/// application never writes over a newer configuration.
+/// It is written to every exported file. Whether a file can be imported is
+/// decided by its structure (see `PolicyConfig::from_yaml`): a file whose
+/// version differs is still read as long as every section has the shape this
+/// build knows, and a file whose structure has changed is refused whatever
+/// its version says. The version of an imported file is then kept as the
+/// current one.
 pub const FILE_VERSION: u32 = 1;
 
 /// The geo settings a configuration depends on.
@@ -441,8 +445,11 @@ fn default_enabled() -> bool {
 /// A whole configuration of the routing policy.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicyConfig {
-    /// The version of the file format.
-    #[serde(default = "default_version")]
+    /// The version of the file format the file was written with.
+    ///
+    /// It must be present and a positive whole number, but it is not compared
+    /// with `FILE_VERSION` to decide whether a file can be imported: the
+    /// structure of the file is checked instead (see `PolicyConfig::from_yaml`).
     pub version: u32,
     /// The name the configuration goes by.
     #[serde(default)]
@@ -474,8 +481,279 @@ pub struct PolicyConfig {
     pub rules: Vec<RoutingRule>,
 }
 
-fn default_version() -> u32 {
-    FILE_VERSION
+/// The fields the file of a configuration knows at the root.
+const CONFIG_KEYS: &[&str] = &[
+    "version",
+    "name",
+    "geo",
+    "dns",
+    "exit-groups",
+    "policy-groups",
+    "rule-providers",
+    "rules",
+];
+
+/// The fields the `geo` section knows.
+const GEO_KEYS: &[&str] = &[
+    "geodata-mode",
+    "geodata-loader",
+    "geosite-matcher",
+    "geo-auto-update",
+    "geo-update-interval",
+    "geox-url",
+];
+
+/// The fields an exit group knows.
+const EXIT_GROUP_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "combinator",
+    "conditions",
+    "enabled",
+    "position",
+    "kind",
+    "nodes",
+    "params",
+    "icon",
+];
+
+/// The fields a condition knows.
+const CONDITION_KEYS: &[&str] = &["field", "operator", "value"];
+
+/// The fields the parameters of a group know.
+const GROUP_PARAMS_KEYS: &[&str] = &["url", "interval", "tolerance", "lazy", "strategy"];
+
+/// The fields a policy group knows.
+const POLICY_GROUP_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "kind",
+    "params",
+    "enabled",
+    "position",
+    "members",
+    "icon",
+    "default_selected",
+];
+
+/// The fields a member of a policy group knows.
+const MEMBER_KEYS: &[&str] = &["source", "reference", "name"];
+
+/// The fields a rule set knows.
+const RULE_SET_KEYS: &[&str] = &[
+    "kind", "url", "behavior", "format", "interval", "path", "payload",
+];
+
+/// The fields a routing rule knows.
+const RULE_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "value",
+    "target",
+    "enabled",
+    "no_resolve",
+    "src",
+    "rule_set",
+    "position",
+];
+
+/// The reason a file cannot be imported because its structure is not the one
+/// this build reads.
+fn incompatible(reason: impl AsRef<str>) -> String {
+    format!("配置文件结构不兼容（{}），不能导入", reason.as_ref())
+}
+
+/// The mapping at `path`, or the reason it is not one.
+fn mapping_at<'a>(
+    path: &str,
+    value: &'a serde_yaml::Value,
+) -> Result<&'a serde_yaml::Mapping, String> {
+    value
+        .as_mapping()
+        .ok_or_else(|| incompatible(format!("{path} 应为映射")))
+}
+
+/// The list at `path`, or the reason it is not one.
+fn sequence_at<'a>(
+    path: &str,
+    value: &'a serde_yaml::Value,
+) -> Result<&'a Vec<serde_yaml::Value>, String> {
+    value
+        .as_sequence()
+        .ok_or_else(|| incompatible(format!("{path} 应为列表")))
+}
+
+/// Checks that every field of `mapping` is one this build knows.
+///
+/// A field that is not known means the file was written by a build whose
+/// structure differs (a newer version, or an older one before a breaking
+/// change), so the file must not be read as if it had the current structure.
+fn check_known_keys(
+    path: &str,
+    mapping: &serde_yaml::Mapping,
+    allowed: &[&str],
+) -> Result<(), String> {
+    for key in mapping.keys() {
+        let Some(name) = key.as_str() else {
+            return Err(incompatible(format!("{path} 含有非文本字段")));
+        };
+        if !allowed.contains(&name) {
+            return Err(incompatible(format!(
+                "{path} 含未知字段 `{name}`，配置可能来自更新版本或已发生破坏性更新"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the parameters of a group.
+fn check_params(path: &str, value: &serde_yaml::Value) -> Result<(), String> {
+    let mapping = mapping_at(path, value)?;
+    check_known_keys(path, mapping, GROUP_PARAMS_KEYS)
+}
+
+/// Checks the settings of a rule set.
+fn check_rule_set(path: &str, value: &serde_yaml::Value) -> Result<(), String> {
+    let mapping = mapping_at(path, value)?;
+    check_known_keys(path, mapping, RULE_SET_KEYS)
+}
+
+/// Checks the `geo` section.
+fn check_geo(value: &serde_yaml::Value) -> Result<(), String> {
+    let mapping = mapping_at("geo", value)?;
+    check_known_keys("geo", mapping, GEO_KEYS)?;
+    if let Some(urls) = mapping.get("geox-url") {
+        let urls = mapping_at("geo.geox-url", urls)?;
+        for (name, url) in urls {
+            let Some(name) = name.as_str() else {
+                return Err(incompatible("geo.geox-url 含有非文本字段"));
+            };
+            if !url.is_string() {
+                return Err(incompatible(format!("geo.geox-url.{name} 应为文本")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks an exit group.
+fn check_exit_group(path: &str, value: &serde_yaml::Value) -> Result<(), String> {
+    let mapping = mapping_at(path, value)?;
+    check_known_keys(path, mapping, EXIT_GROUP_KEYS)?;
+    if let Some(conditions) = mapping.get("conditions") {
+        let path = format!("{path}.conditions");
+        for (index, condition) in sequence_at(&path, conditions)?.iter().enumerate() {
+            let path = format!("{path}[{index}]");
+            let condition = mapping_at(&path, condition)?;
+            check_known_keys(&path, condition, CONDITION_KEYS)?;
+        }
+    }
+    if let Some(nodes) = mapping.get("nodes") {
+        sequence_at(&format!("{path}.nodes"), nodes)?;
+    }
+    if let Some(params) = mapping.get("params") {
+        check_params(&format!("{path}.params"), params)?;
+    }
+    Ok(())
+}
+
+/// Checks a policy group.
+fn check_policy_group(path: &str, value: &serde_yaml::Value) -> Result<(), String> {
+    let mapping = mapping_at(path, value)?;
+    check_known_keys(path, mapping, POLICY_GROUP_KEYS)?;
+    if let Some(members) = mapping.get("members") {
+        let path = format!("{path}.members");
+        for (index, member) in sequence_at(&path, members)?.iter().enumerate() {
+            let path = format!("{path}[{index}]");
+            let member = mapping_at(&path, member)?;
+            check_known_keys(&path, member, MEMBER_KEYS)?;
+        }
+    }
+    if let Some(params) = mapping.get("params") {
+        check_params(&format!("{path}.params"), params)?;
+    }
+    Ok(())
+}
+
+/// Checks the `rule-providers` section.
+fn check_rule_providers(value: &serde_yaml::Value) -> Result<(), String> {
+    let providers = mapping_at("rule-providers", value)?;
+    for (name, set) in providers {
+        let Some(name) = name.as_str() else {
+            return Err(incompatible("rule-providers 含有非文本字段"));
+        };
+        check_rule_set(&format!("rule-providers.{name}"), set)?;
+    }
+    Ok(())
+}
+
+/// Checks the version a file says it was written with.
+///
+/// The version is kept as metadata: it has to be there and be a positive whole
+/// number, but a different version does not refuse the file on its own — the
+/// structure of the file decides whether this build can read it.
+fn check_file_version(root: &serde_yaml::Mapping) -> Result<(), String> {
+    let Some(value) = root.get("version") else {
+        return Err("配置文件缺少版本号，无法确认文件结构完整，不能导入".to_string());
+    };
+    if value.is_null() {
+        return Err("配置文件缺少版本号，无法确认文件结构完整，不能导入".to_string());
+    }
+    let Some(version) = value.as_u64() else {
+        return Err("配置文件版本号无法读取，应为正整数，不能导入".to_string());
+    };
+    if version == 0 {
+        return Err("配置文件版本号无效（0），不能导入".to_string());
+    }
+    if u32::try_from(version).is_err() {
+        return Err("配置文件版本号超出范围，不能导入".to_string());
+    }
+    Ok(())
+}
+
+/// Checks the structure of a whole configuration file.
+///
+/// The file must be a mapping whose every section holds only the fields this
+/// build knows, and whose lists and maps have the shapes this build expects.
+/// The values themselves (types, enum variants, required fields) are checked
+/// by deserializing into `PolicyConfig` afterwards; both checks refuse a file
+/// whose structure differs instead of reading it with the wrong meaning.
+fn check_structure(raw: &serde_yaml::Value) -> Result<(), String> {
+    let root = mapping_at("配置", raw)?;
+    check_known_keys("配置", root, CONFIG_KEYS)?;
+    check_file_version(root)?;
+    if let Some(geo) = root.get("geo") {
+        check_geo(geo)?;
+    }
+    if let Some(dns) = root.get("dns") {
+        mapping_at("dns", dns)?;
+    }
+    if let Some(groups) = root.get("exit-groups") {
+        for (index, group) in sequence_at("exit-groups", groups)?.iter().enumerate() {
+            check_exit_group(&format!("exit-groups[{index}]"), group)?;
+        }
+    }
+    if let Some(groups) = root.get("policy-groups") {
+        for (index, group) in sequence_at("policy-groups", groups)?.iter().enumerate() {
+            check_policy_group(&format!("policy-groups[{index}]"), group)?;
+        }
+    }
+    if let Some(providers) = root.get("rule-providers") {
+        check_rule_providers(providers)?;
+    }
+    if let Some(rules) = root.get("rules") {
+        for (index, rule) in sequence_at("rules", rules)?.iter().enumerate() {
+            let path = format!("rules[{index}]");
+            let rule = mapping_at(&path, rule)?;
+            check_known_keys(&path, rule, RULE_KEYS)?;
+            if let Some(set) = rule.get("rule_set") {
+                if !set.is_null() {
+                    check_rule_set(&format!("{path}.rule_set"), set)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The configuration with the node members pointing at this machine's nodes.
@@ -589,21 +867,29 @@ impl PolicyConfig {
 
     /// Reads a configuration from a file.
     ///
+    /// Whether the file can be imported is decided by its structure rather
+    /// than by comparing its version: the sections and fields must be the ones
+    /// this build knows, with the shapes it expects, so a file that has been
+    /// through a breaking update — or comes from a newer build — is refused
+    /// with the reason instead of being read with the wrong meaning. A file
+    /// whose structure is compatible is read even when its version differs,
+    /// and is then kept as the current version.
+    ///
     /// A file that keeps the rule sets in the section of their own ✓ gives
     /// the rules their settings from there ✓. A file that keeps them in the
     /// rules ✓ is read as it is ✓.
     pub fn from_yaml(text: &str) -> Result<Self, String> {
-        let mut config: Self = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
+        let raw: serde_yaml::Value = serde_yaml::from_str(text)
+            .map_err(|error| format!("配置文件无法解析为 YAML：{error}"))?;
+        check_structure(&raw)?;
+        let mut config: Self = serde_yaml::from_value(raw).map_err(|error| {
+            incompatible(format!("配置可能来自更新版本或已发生破坏性更新：{error}"))
+        })?;
+        config.version = FILE_VERSION;
         // The nameservers the program writes from the nodes are the user's own
         // ✓: a file that carries them is not taken ✓, the way the node members
         // of a file from another machine are not ✓.
         config.dns = config.dns.without_node_nameservers();
-        if config.version > FILE_VERSION {
-            return Err(format!(
-                "配置文件的版本是 {}，这个版本的程序只认到 {}",
-                config.version, FILE_VERSION
-            ));
-        }
         for rule in &mut config.rules {
             if rule.rule_set.is_none() {
                 rule.rule_set = config.rule_providers.get(rule.value.trim()).cloned();
@@ -1364,11 +1650,160 @@ rules:
     }
 
     #[test]
-    fn a_file_of_a_newer_version_is_refused() {
-        let mut config = config();
-        config.version = FILE_VERSION + 1;
+    fn an_exported_file_records_the_current_version() {
+        let config = config();
         let text = config.to_yaml().unwrap();
-        assert!(PolicyConfig::from_yaml(&text).is_err());
+        assert!(text.contains(&format!("version: {FILE_VERSION}")), "{text}");
+        let shared = config.sharable().to_yaml().unwrap();
+        assert!(
+            shared.contains(&format!("version: {FILE_VERSION}")),
+            "{shared}"
+        );
+    }
+
+    #[test]
+    fn a_file_of_another_version_with_the_same_structure_is_imported() {
+        let mut versions = vec![FILE_VERSION + 1, FILE_VERSION + 7];
+        if FILE_VERSION > 1 {
+            versions.push(FILE_VERSION - 1);
+        }
+        for version in versions {
+            let mut original = config();
+            original.version = version;
+            let text = original.to_yaml().unwrap();
+            let restored = PolicyConfig::from_yaml(&text)
+                .unwrap_or_else(|error| panic!("version {version}: {error}"));
+            assert_eq!(
+                restored.version, FILE_VERSION,
+                "an imported file is kept as the current version"
+            );
+            assert_eq!(restored.name, original.name);
+            assert_eq!(restored.geo, original.geo);
+            assert_eq!(restored.rules, original.rules);
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_version_is_refused() {
+        let text =
+            config()
+                .to_yaml()
+                .unwrap()
+                .replacen(&format!("version: {FILE_VERSION}\n"), "", 1);
+        assert!(!text.contains("version:"), "{text}");
+        let error = PolicyConfig::from_yaml(&text).unwrap_err();
+        assert!(error.contains("缺少版本号"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_of_an_invalid_version_is_refused() {
+        let text = config()
+            .to_yaml()
+            .unwrap()
+            .replace(&format!("version: {FILE_VERSION}"), "version: not-a-number");
+        let error = PolicyConfig::from_yaml(&text).unwrap_err();
+        assert!(error.contains("版本号"), "{error}");
+    }
+
+    #[test]
+    fn a_file_of_a_zero_version_is_refused() {
+        let text = config()
+            .to_yaml()
+            .unwrap()
+            .replace(&format!("version: {FILE_VERSION}"), "version: 0");
+        let error = PolicyConfig::from_yaml(&text).unwrap_err();
+        assert!(error.contains("版本号"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_with_an_unknown_section_is_refused() {
+        let mut text = config().to_yaml().unwrap();
+        text.push_str("future-section: true\n");
+        let error = PolicyConfig::from_yaml(&text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("未知字段"), "{error}");
+        assert!(error.contains("future-section"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_with_an_unknown_field_in_a_rule_is_refused() {
+        let text = r#"
+version: 1
+rules:
+- id: r1
+  kind: domain-suffix
+  value: example.com
+  target: DIRECT
+  future-option: true
+"#;
+        let error = PolicyConfig::from_yaml(text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("未知字段"), "{error}");
+        assert!(error.contains("future-option"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_with_an_unknown_field_in_a_rule_set_is_refused() {
+        let text = r#"
+version: 1
+rule-providers:
+  hk-media:
+    kind: http
+    url: https://example.com/hk.txt
+    behavior: classical
+    format: text
+    interval: 86400
+    future-option: true
+"#;
+        let error = PolicyConfig::from_yaml(text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("未知字段"), "{error}");
+        assert!(error.contains("future-option"), "{error}");
+    }
+
+    #[test]
+    fn a_file_missing_a_required_field_is_refused() {
+        let text = r#"
+version: 1
+policy-groups:
+- id: p1
+  members:
+  - source: group
+    reference: g1
+"#;
+        let error = PolicyConfig::from_yaml(text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("name"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_with_an_unknown_kind_is_refused() {
+        let text = r#"
+version: 1
+exit-groups:
+- name: 香港
+  kind: not-a-kind
+"#;
+        let error = PolicyConfig::from_yaml(text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
+    }
+
+    #[test]
+    fn a_file_whose_section_has_the_wrong_shape_is_refused() {
+        let text = r#"
+version: 1
+rules: not-a-list
+"#;
+        let error = PolicyConfig::from_yaml(text).unwrap_err();
+        assert!(error.contains("结构不兼容"), "{error}");
+        assert!(error.contains("rules"), "{error}");
+        assert!(error.contains("不能导入"), "{error}");
     }
 
     #[test]

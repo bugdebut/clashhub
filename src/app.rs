@@ -2633,9 +2633,10 @@ impl App {
             // all the time, so there is nothing to start here: the samples are
             // already there when the page opens.
         }
-        if page == Page::Connections {
+        if page.shows_connections() {
             // The connections of the core arrive over its WebSocket
-            // interface.
+            // interface. The policy view counts them on the links of its
+            // diagram, so it reads them as well as the connections page.
             self.start_connections(cx);
         }
         if page == Page::Nodes || page == Page::PolicyGroups {
