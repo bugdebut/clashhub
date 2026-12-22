@@ -118,6 +118,15 @@ pub struct SubscriptionStore {
     files_dir: PathBuf,
 }
 
+/// The path of the subscriptions database in the application's data directory.
+///
+/// A reader that only needs a few columns can open the file read-only without
+/// creating or upgrading the schema.
+pub fn default_database_path() -> Result<PathBuf, String> {
+    let directory = core_manager::app_data_dir().map_err(|error| error.to_string())?;
+    Ok(directory.join("subscriptions.sqlite3"))
+}
+
 impl SubscriptionStore {
     pub fn from_app_data() -> Result<Self, String> {
         let directory = core_manager::app_data_dir().map_err(|error| error.to_string())?;

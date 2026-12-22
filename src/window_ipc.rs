@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::features::core_stats::traffic::{Memory, Traffic};
 use crate::features::core_stats::{StatsEvent, StatsState};
+use crate::features::node_latency::board::Record;
 
 /// What the host tells the main-window process.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,8 @@ pub enum HostToChild {
     StatsMemory { inuse: u64, oslimit: u64, time: u64 },
     /// The host's stream of the stats broke; the window shows why.
     StatsError { reason: String },
+    /// The delays of the shared board, for the window to show in its pages.
+    Latency { records: Vec<Record> },
     /// Stop and exit.
     Quit,
 }
@@ -86,6 +89,8 @@ pub enum ChildToHost {
     /// A core was started (for instance by the service); the host brings the
     /// system proxy and the PAC file in step.
     CoreRunning,
+    /// The delays the window measured, for the panel of the host to show.
+    Latency { records: Vec<Record> },
     /// The program replaced itself with a new version. The host quits without
     /// touching the core, and this process starts the new program once the
     /// host is gone.
@@ -356,6 +361,7 @@ fn handle_command(command: HostToChild, cx: &mut App) {
         | HostToChild::StatsTraffic { .. }
         | HostToChild::StatsMemory { .. }
         | HostToChild::StatsError { .. } => {}
+        HostToChild::Latency { records } => crate::app::accept_latency_records(cx, records),
         HostToChild::Quit => crate::main_window::quit_from_host(cx),
     }
 }
@@ -398,6 +404,9 @@ mod tests {
             HostToChild::StatsError {
                 reason: "内核没开".to_string(),
             },
+            HostToChild::Latency {
+                records: vec![Record::measured("节点", 88, "经 mihomo 测速")],
+            },
             HostToChild::Quit,
         ];
         for command in commands {
@@ -419,6 +428,12 @@ mod tests {
             ChildToHost::QuitApp,
             ChildToHost::StartCore { request: 7 },
             ChildToHost::CoreRunning,
+            ChildToHost::Latency {
+                records: vec![
+                    Record::measured("节点", 88, "经 mihomo 测速"),
+                    Record::failed("另一个", "节点不可达"),
+                ],
+            },
             ChildToHost::QuitForUpdate,
         ];
         for message in messages {

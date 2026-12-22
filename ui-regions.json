@@ -46,6 +46,18 @@
         "状态信息"
       ],
       "source": "src/ui/status_bar.rs"
+    },
+    {
+      "id": "shell.panel",
+      "name": "菜单栏面板",
+      "aliases": [
+        "托盘面板",
+        "IP 综合报告面板",
+        "IP信息面板",
+        "策略组菜单",
+        "右键面板"
+      ],
+      "source": "src/panel.rs"
     }
   ],
   "pages": [

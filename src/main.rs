@@ -37,7 +37,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 // carry. The bundle has 106 icons; the program names icons from the complete
 // catalogue, so the ones below have to be embedded by hand. Without them the
 // asset source cannot find the file and the icon is not painted at all.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Bug, House, RefreshCwOff, Route, Rss]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Bug, Gauge, House, RefreshCwOff, Route, Rss]);
 
 pub(crate) struct AppAssets;
 

@@ -211,6 +211,12 @@ fn spawn_child(cx: &mut App, show_report: bool) -> bool {
     if let Some(status) = status {
         let _ = send_command(cx, &status);
     }
+    // The delays the panel measured stay in the board of the host: a window
+    // that opens after a test gets them at once.
+    let records = crate::features::node_latency::board::snapshot();
+    if !records.is_empty() {
+        let _ = send_command(cx, &HostToChild::Latency { records });
+    }
     true
 }
 
@@ -283,6 +289,26 @@ pub fn save_floating_position(cx: &mut App, x: f32, y: f32) -> bool {
     )
 }
 
+/// Hands the results the host measured to the main-window process.
+///
+/// The child merges them into its own copy of the board, so the pages show
+/// the delays the panel measured. Returns `false` when there is no child or
+/// nothing to send.
+pub fn send_latency(
+    cx: &mut App,
+    records: &[crate::features::node_latency::board::Record],
+) -> bool {
+    if records.is_empty() || !is_running(cx) {
+        return false;
+    }
+    send_command(
+        cx,
+        &HostToChild::Latency {
+            records: records.to_vec(),
+        },
+    )
+}
+
 /// Does what an event of the child says.
 fn handle_event(event: Event, cx: &mut App) {
     match event {
@@ -303,6 +329,9 @@ fn handle_event(event: Event, cx: &mut App) {
                 ChildToHost::RefreshIpReport => crate::features::ipok::refresh(cx),
                 ChildToHost::StartCore { request } => start_core_for_child(cx, request),
                 ChildToHost::CoreRunning => schedule_reload(cx),
+                ChildToHost::Latency { records } => {
+                    crate::features::panel::groups::accept_records(cx, records);
+                }
                 ChildToHost::QuitForUpdate => {
                     // The new program is started by the window process once
                     // this host is gone; the core keeps running and the new

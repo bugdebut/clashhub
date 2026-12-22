@@ -972,8 +972,16 @@ impl MemberDelegate {
     fn delay_name_of(&self, row: &MemberRow) -> Option<String> {
         match row {
             MemberRow::Node { name, .. } => Some(name.clone()),
-            // The delay of a group is the delay of the node it points at.
-            MemberRow::Group { name, .. } => self.selections.get(name).and_then(|s| s.now.clone()),
+            // A group that was measured itself (through the delay interface of
+            // the core, by this window or the panel) shows that shared result;
+            // otherwise it shows the delay of the node it points at.
+            MemberRow::Group { name, .. } => {
+                if self.latency.contains_key(name) {
+                    Some(name.clone())
+                } else {
+                    self.selections.get(name).and_then(|s| s.now.clone())
+                }
+            }
             MemberRow::Core { .. } => None,
         }
     }
@@ -1005,7 +1013,13 @@ impl MemberDelegate {
         let delay = |row: &MemberRow| -> Option<u128> {
             let name = match row {
                 MemberRow::Node { name, .. } => Some(name.clone()),
-                MemberRow::Group { name, .. } => selections.get(name).and_then(|s| s.now.clone()),
+                MemberRow::Group { name, .. } => {
+                    if latency.contains_key(name) {
+                        Some(name.clone())
+                    } else {
+                        selections.get(name).and_then(|s| s.now.clone())
+                    }
+                }
                 MemberRow::Core { .. } => None,
             }?;
             match latency.get(&name) {
@@ -1269,7 +1283,9 @@ impl MemberDelegate {
     fn caps_name_of(&self, row: &MemberRow) -> Option<String> {
         match row {
             MemberRow::Node { name, .. } => Some(name.clone()),
-            MemberRow::Group { .. } => self.delay_name_of(row),
+            // The capabilities belong to the node a group points at, even when
+            // the delay of the group is the one it was measured itself.
+            MemberRow::Group { name, .. } => self.selections.get(name).and_then(|s| s.now.clone()),
             MemberRow::Core { .. } => None,
         }
     }
@@ -3296,5 +3312,32 @@ mod tests {
         // The group is the second row ✓.
         assert_eq!(delegate.delay_name_of(&rows[1]), Some("01".to_string()));
         assert_eq!(delegate.caps_text("01"), "UDP · UOT · 存活");
+
+        // A result measured for the group itself wins over the node it points
+        // at, while the capabilities still belong to that node.
+        let mut latency = HashMap::new();
+        latency.insert(
+            "香港".to_string(),
+            crate::features::node_latency::Latency::Failed("节点不可达".to_string()),
+        );
+        delegate.set_rows(
+            &rows,
+            Some(Owner {
+                name: "媒体".to_string(),
+                kind: GroupKind::Select,
+                manual_nodes: false,
+            }),
+            RowOrder::Members {
+                group_id: "p-media".to_string(),
+            },
+            &latency,
+            &caps,
+            None,
+            &selections,
+            None,
+            &[],
+        );
+        assert_eq!(delegate.delay_name_of(&rows[1]), Some("香港".to_string()));
+        assert_eq!(delegate.caps_name_of(&rows[1]), Some("01".to_string()));
     }
 }

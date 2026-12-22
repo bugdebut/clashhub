@@ -1,8 +1,11 @@
 //! The result of a node latency test.
 //!
-//! The measurement itself is done by the core: the single node test uses the
-//! core's delay interface, the group test the core's provider health check. This
-//! module only holds the result the page shows.
+//! The measurement itself is done by the core: the single node test asks
+//! `GET /proxies/{name}/delay` and the group test `GET /group/{name}/delay`.
+//! This module holds the result the pages show and the board both processes
+//! share (`board`).
+
+pub mod board;
 
 use std::time::Duration;
 

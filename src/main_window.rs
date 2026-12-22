@@ -65,6 +65,15 @@ struct MainWindowState {
 
 impl Global for MainWindowState {}
 
+/// The application of the main window, when the window is open.
+///
+/// The IPC handler of the window process needs it to hand the results the
+/// panel measured to the pages; in the host there is no main window, so it is
+/// `None` there.
+pub(crate) fn app_entity(cx: &mut gpui_kit::App) -> Option<Entity<crate::app::App>> {
+    cx.default_global::<MainWindowState>().app.clone()
+}
+
 /// Runs the main-window process.
 pub fn run() {
     let runner = gpui_kit::application().with_assets(crate::AppAssets);

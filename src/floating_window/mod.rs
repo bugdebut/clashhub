@@ -433,6 +433,7 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
         while let Some(event) = receiver.next().await {
             cx.update(|cx| match event {
                 mac::Event::OpenMainWindow => crate::tray::open_main_window(cx),
+                mac::Event::OpenPanel => crate::panel::toggle(cx),
                 mac::Event::Moved(x, y) => {
                     remember_position(cx, x, y);
                 }

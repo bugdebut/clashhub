@@ -277,6 +277,17 @@ pub struct PolicyGroup {
     pub default_selected: Option<String>,
 }
 
+/// The fields of a stored policy group needed for ordering and its icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyGroupHeader {
+    /// The stable identifier of the group.
+    pub id: String,
+    /// The name the core knows the group by.
+    pub name: String,
+    /// The address of the icon of the group, when it has one.
+    pub icon: Option<String>,
+}
+
 fn default_enabled() -> bool {
     true
 }

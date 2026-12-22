@@ -10,7 +10,10 @@
 //! configuration module only reads and writes that list; what a key means is
 //! this module's business.
 
-use gpui_kit::App;
+pub mod group_icons;
+pub mod groups;
+
+use gpui_kit::{App, Global};
 
 use crate::features::application_config::ApplicationSettings;
 
@@ -73,6 +76,29 @@ pub fn enabled_items(cx: &App) -> Vec<PanelItem> {
         ALL.to_vec()
     } else {
         items
+    }
+}
+
+/// Whether the panel window is visible right now.
+#[derive(Default)]
+struct PanelVisibility {
+    open: bool,
+}
+
+impl Global for PanelVisibility {}
+
+/// Tells the panel feature whether its window is on screen.
+///
+/// Background work finishes long after the panel may have been closed; only a
+/// visible panel is worth a redraw.
+pub fn set_visible(cx: &mut App, visible: bool) {
+    cx.default_global::<PanelVisibility>().open = visible;
+}
+
+/// Redraws the host windows for a change of the panel, when the panel is open.
+pub fn notify(cx: &mut App) {
+    if cx.default_global::<PanelVisibility>().open {
+        cx.refresh_windows();
     }
 }
 

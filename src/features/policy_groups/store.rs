@@ -5,11 +5,16 @@
 //! the `policy_group_members` table, so the order the user arranged them in
 //! survives a restart.
 
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
 use crate::features::subscription_manager::store::{
     PolicyGroupRow, PolicyMemberRow, SubscriptionStore,
 };
 
-use super::{PolicyGroup, PolicyMember};
+use super::{PolicyGroup, PolicyGroupHeader, PolicyMember};
 
 /// The source of a member: an exit group or a single node.
 const SOURCE_GROUP: &str = "group";
@@ -27,6 +32,37 @@ pub fn load(store: &SubscriptionStore) -> Result<Vec<PolicyGroup>, String> {
         groups.push(group_from_row(row, members));
     }
     Ok(groups)
+}
+
+/// Reads only the order, names and icons of the policy groups.
+///
+/// The connection is read-only, so the host panel can read the order without
+/// touching the schema or racing a writer in the main window. The rows come
+/// in the same order the main window reads them.
+pub fn load_headers(path: &Path) -> Result<Vec<PolicyGroupHeader>, String> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("打开订阅数据库失败：{error}"))?;
+    connection
+        .busy_timeout(Duration::from_millis(500))
+        .map_err(|error| format!("打开订阅数据库失败：{error}"))?;
+    let mut statement = connection
+        .prepare("SELECT id, name, icon FROM policy_groups ORDER BY position, name")
+        .map_err(|error| format!("读取策略组顺序失败：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            let icon: String = row.get(2)?;
+            Ok(PolicyGroupHeader {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                icon: Some(icon).filter(|icon| !icon.is_empty()),
+            })
+        })
+        .map_err(|error| format!("读取策略组顺序失败：{error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("读取策略组顺序失败：{error}"))
 }
 
 /// Writes a group and its members.
@@ -184,6 +220,46 @@ mod tests {
         assert_eq!(rows[0].reference, "g1");
         assert_eq!(rows[1].source, "node");
         assert_eq!(rows[1].reference, "sub/01");
+    }
+
+    #[test]
+    fn the_headers_are_read_in_the_stored_order_with_their_icons() {
+        let root = std::env::temp_dir().join(format!(
+            "clashhub-policy-headers-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database = root.join("subscriptions.sqlite3");
+        let store = SubscriptionStore::new(&database, root.join("subscribes")).unwrap();
+        let mut first = group("第一");
+        first.id = "first".to_string();
+        first.position = 2;
+        let mut second = group("第二");
+        second.id = "second".to_string();
+        second.position = 1;
+        second.icon = Some("https://example.com/second.png".to_string());
+        save(&store, &first).unwrap();
+        save(&store, &second).unwrap();
+
+        let headers = load_headers(&database).unwrap();
+        assert_eq!(
+            headers,
+            vec![
+                PolicyGroupHeader {
+                    id: "second".to_string(),
+                    name: "第二".to_string(),
+                    icon: Some("https://example.com/second.png".to_string()),
+                },
+                PolicyGroupHeader {
+                    id: "first".to_string(),
+                    name: "第一".to_string(),
+                    icon: None,
+                },
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

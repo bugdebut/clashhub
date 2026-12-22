@@ -71,6 +71,8 @@ const LINE: f64 = 12.0;
 pub enum Event {
     /// The note was pressed twice: the main window comes up.
     OpenMainWindow,
+    /// The note was right-clicked: the panel of the menu bar icon comes up.
+    OpenPanel,
     /// The note was put down at this place, in points from the top left of the
     /// primary display.
     Moved(f32, f32),
@@ -444,6 +446,12 @@ define_class!(
                     pointer: NSEvent::mouseLocation(),
                 })
             });
+        }
+
+        /// The right button went down: the panel of the menu bar icon comes up.
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &NSEvent) {
+            send(Event::OpenPanel);
         }
 
         /// The button is held: the window follows the pointer.

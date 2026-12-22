@@ -280,6 +280,9 @@ impl Render for FloatingView {
                 }
                 start_drag(window, cx);
             })
+            // A right click opens the panel of the menu bar icon, or closes it
+            // when it is open already.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| crate::panel::toggle(cx))
             .on_mouse_up(MouseButton::Left, |_, _, cx| stop_drag(cx))
             .child(score_view(&report, opacity, cx))
             // The two rates are one above the other: the window stays narrow
