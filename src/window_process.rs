@@ -499,9 +499,14 @@ fn reload_host_settings(cx: &mut App) {
     if proxy_before != proxy_settings(cx) {
         if let Err(error) = crate::features::system_proxy::refresh(cx) {
             crate::features::logging::warn("system-proxy", &format!("设置系统代理失败：{error}"));
+            crate::features::panel::controls::report_error(
+                cx,
+                format!("设置系统代理失败：{error}"),
+            );
         }
         crate::features::system_proxy::check_now(cx);
     }
+    crate::features::panel::controls::settings_reloaded(cx);
     crate::floating_window::sync_with_setting(cx);
     // The stats are kept in step before the tray paints, so the speed on the
     // icon is drawn from the samples that are there.

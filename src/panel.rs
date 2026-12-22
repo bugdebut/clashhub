@@ -16,6 +16,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,6 +25,9 @@ use gpui_kit::*;
 use crate::features::core_stats::{StatsReader, StatsState};
 use crate::features::ipok::{IpReportState, Report};
 use crate::features::node_latency::{band, Band};
+use crate::features::panel::controls::{
+    self, ControlAction, CoreMode, PanelControlsState, CONTROLS_HEIGHT,
+};
 use crate::features::panel::group_icons;
 use crate::features::panel::groups::{self, PanelGroup, PanelGroupsState, GROUPS_HEIGHT};
 use crate::features::panel::{self, PanelItem};
@@ -74,7 +79,26 @@ pub fn is_open(cx: &mut App) -> bool {
 }
 
 /// Opens the panel, or closes it when it is already open.
+///
+/// The tray icon and the menu bar icon trigger this path: the panel opens
+/// beside the icon the user clicked.
 pub fn toggle(cx: &mut App) {
+    toggle_at(cx, None);
+}
+
+/// Opens the panel beside the floating window, or closes it when it is already
+/// open.
+#[cfg(target_os = "macos")]
+pub fn toggle_from_floating(cx: &mut App) {
+    let anchor = crate::floating_window::bounds(cx);
+    toggle_at(cx, anchor);
+}
+
+/// Opens the panel at the given place, or closes it when it is already open.
+///
+/// `anchor` is the window the panel is asked from, in points; without one the
+/// panel is placed under the icon of the menu bar.
+pub(crate) fn toggle_at(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
     let handle = cx.default_global::<PanelTarget>().window.take();
     if let Some(handle) = handle {
         // The window may be closed already; then a new one is opened.
@@ -91,16 +115,18 @@ pub fn toggle(cx: &mut App) {
     if cx.default_global::<PanelTarget>().opening {
         return;
     }
-    open(cx);
+    open(cx, anchor);
 }
 
 /// Opens the panel in a window of its own.
-fn open(cx: &mut App) {
-    // The policy groups are shown under the items of the panel; opening the
-    // panel reads them again in the background.
+fn open(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
+    // The policy groups are shown under the items of the panel and the
+    // controls between them; opening the panel reads them again in the
+    // background and shows the saved controls at once.
     groups::open(cx);
+    controls::open(cx);
     let items = panel::enabled_items(cx);
-    let bounds = panel_bounds(cx, &items);
+    let bounds = panel_bounds(cx, &items, anchor);
     let options = WindowOptions {
         // The panel floats above the other windows.
         kind: WindowKind::PopUp,
@@ -146,37 +172,75 @@ fn open(cx: &mut App) {
     .detach();
 }
 
-/// Where the panel is opened: under the icon of the menu bar.
-fn panel_bounds(cx: &mut App, items: &[PanelItem]) -> Bounds<Pixels> {
+/// Where the panel is opened: beside the window that triggered it, or under
+/// the icon of the menu bar.
+fn panel_bounds(
+    cx: &mut App,
+    items: &[PanelItem],
+    anchor: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
     let size = Size::new(px(WIDTH), px(panel_height(items)));
     let display = cx.primary_display().map(|display| display.bounds());
     let Some(display) = display else {
         return Bounds::new(point(px(0.), px(0.)), size);
     };
-
-    // The icon of the menu bar, in physical pixels.
-    let Some(rect) = crate::tray::icon_rect(cx) else {
+    let anchor = anchor.or_else(|| tray_anchor(cx));
+    let Some(anchor) = anchor else {
         return top_right(display, size);
     };
+    let placed = anchored_on(anchor, size, display);
+    crate::features::logging::info(
+        "panel",
+        &format!(
+            "面板位置：x={:.1} y={:.1} w={:.1} h={:.1}；锚点 x={:.1} y={:.1} w={:.1} h={:.1}；显示器 x={:.1} y={:.1} w={:.1} h={:.1}",
+            f32::from(placed.origin.x),
+            f32::from(placed.origin.y),
+            f32::from(placed.size.width),
+            f32::from(placed.size.height),
+            f32::from(anchor.origin.x),
+            f32::from(anchor.origin.y),
+            f32::from(anchor.size.width),
+            f32::from(anchor.size.height),
+            f32::from(display.origin.x),
+            f32::from(display.origin.y),
+            f32::from(display.size.width),
+            f32::from(display.size.height),
+        ),
+    );
+    placed
+}
+
+/// The icon of the menu bar as a rectangle in points.
+fn tray_anchor(cx: &mut App) -> Option<Bounds<Pixels>> {
+    // The icon of the menu bar, in physical pixels.
+    let rect = crate::tray::icon_rect(cx)?;
     // The icon is in physical pixels, the panel is in points: the scale of the
     // display tells how many pixels a point is.
     let scale = crate::tray::icon_scale();
     if !(0.5..=4.0).contains(&scale) {
-        return top_right(display, size);
+        return None;
     }
-    centered_on(rect, scale, size, display)
+    let x = rect.position.x as f32 / scale;
+    let y = rect.position.y as f32 / scale;
+    let width = rect.size.width as f32 / scale;
+    let height = rect.size.height as f32 / scale;
+    Some(Bounds::new(
+        point(px(x), px(y)),
+        Size::new(px(width), px(height)),
+    ))
 }
 
-/// The height of the panel with the given items and the policy groups.
+/// The height of the panel with the given items, the controls and the policy
+/// groups.
 ///
-/// The policy groups sit under the items and always take the same height, so
-/// the last child is one more than the list of items: there is a gap between
-/// every item and the groups as well.
+/// The controls sit under the items and the policy groups under the controls;
+/// both keep a fixed height, so there is a gap between every pair of them.
 fn panel_height(items: &[PanelItem]) -> f32 {
     PADDING * 2.0
         + items.iter().map(|item| item_height(*item)).sum::<f32>()
+        + CONTROLS_HEIGHT
         + GROUPS_HEIGHT
-        + GAP_BETWEEN * items.len() as f32
+        + GAP_BETWEEN * (items.len() + 1) as f32
 }
 
 /// The height of one item of the panel.
@@ -193,22 +257,52 @@ fn item_height(item: PanelItem) -> f32 {
 /// The middle of the panel is the middle of the icon. The panel still has to
 /// stay on the display, so it is moved back to the display when it would hang
 /// over its edge.
+#[cfg(test)]
 fn centered_on(
     icon: tray_icon::Rect,
     scale: f32,
     size: Size<Pixels>,
     display: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
-    // The middle of the icon.
-    let middle = px((icon.position.x + icon.size.width as f64 / 2.0) as f32 / scale);
-    // The bottom of the menu bar is the bottom of the icon.
-    let bottom = px(icon.size.height as f32 / scale);
+    let anchor = Bounds::new(
+        point(
+            px(icon.position.x as f32 / scale),
+            px(icon.position.y as f32 / scale),
+        ),
+        Size::new(
+            px(icon.size.width as f32 / scale),
+            px(icon.size.height as f32 / scale),
+        ),
+    );
+    anchored_on(anchor, size, display)
+}
+
+/// The place of the panel beside the window that triggered it.
+///
+/// The panel is centered on the anchor and hangs under it; when there is no
+/// room under the anchor it goes above it, and either way it stays inside the
+/// display, the same way the floating window stays on its display.
+fn anchored_on(
+    anchor: Bounds<Pixels>,
+    size: Size<Pixels>,
+    display: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let middle = anchor.origin.x + anchor.size.width / 2.0;
     let x = middle - size.width / 2.0;
-    let y = bottom + px(GAP);
-    // The panel has to stay on the display.
     let left = display.left() + px(SIDE_GAP);
     let right = display.right() - size.width - px(SIDE_GAP);
     let x = x.max(left).min(right);
+    let below = anchor.bottom() + px(GAP);
+    let above = anchor.top() - px(GAP) - size.height;
+    let top = display.top() + px(SIDE_GAP);
+    let bottom = display.bottom() - px(SIDE_GAP);
+    let y = if below + size.height <= bottom {
+        below
+    } else if above >= top {
+        above
+    } else {
+        below.max(top).min(bottom - size.height)
+    };
     Bounds::new(point(x, y), size)
 }
 
@@ -268,6 +362,7 @@ impl Render for PanelView {
         let items = panel::enabled_items(cx);
         let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
+        let controls_state = cx.default_global::<PanelControlsState>().clone();
         let groups_state = cx.default_global::<PanelGroupsState>().clone();
 
         div()
@@ -283,6 +378,7 @@ impl Render for PanelView {
                     .into_iter()
                     .map(|item| item_view(item, &report, &stats, cx)),
             )
+            .child(controls_view(&controls_state, cx))
             .child(groups_view(&groups_state, cx))
             .into_any_element()
     }
@@ -428,6 +524,168 @@ fn delay_style(delay: Option<u64>, cx: &mut Context<PanelView>) -> (String, Hsla
     (groups::delay_label(delay), color)
 }
 
+/// The controls of the panel: TUN, the system proxy, the mode of the core,
+/// and the two things the core can be asked to do.
+///
+/// The block keeps its height whether the status line carries words or not,
+/// so the panel does not jump when an action finishes.
+fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    let primary = cx.theme().primary;
+    let accent = cx.theme().accent;
+    let radius = cx.theme().radius;
+    let danger = cx.theme().danger;
+    let busy = state.busy.is_some();
+
+    let tun_on = state.tun;
+    let proxy_on = state.system_proxy;
+    let first_row = div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Switch::new(SharedString::from("panel-tun-switch"))
+                        .small()
+                        .checked(tun_on)
+                        .disabled(busy)
+                        .accessibility_label("TUN")
+                        .on_click(|checked, _, cx| controls::set_tun(cx, *checked)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if tun_on { foreground } else { muted })
+                        .child(format!("TUN {}", if tun_on { "开" } else { "关" })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Switch::new(SharedString::from("panel-proxy-switch"))
+                        .small()
+                        .checked(proxy_on)
+                        .disabled(busy)
+                        .accessibility_label("系统代理")
+                        .on_click(|checked, _, cx| controls::set_system_proxy(cx, *checked)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if proxy_on { foreground } else { muted })
+                        .child(format!("系统代理 {}", if proxy_on { "开" } else { "关" })),
+                ),
+        );
+
+    let modes = CoreMode::ALL.into_iter().map(|mode| {
+        let selected = state.mode == Some(mode);
+        div()
+            .id(SharedString::from(format!("panel-mode-{}", mode.as_str())))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_1()
+            .py_1()
+            .rounded(radius)
+            .cursor_pointer()
+            .text_xs()
+            .when(selected, |this| {
+                this.bg(accent.opacity(0.16))
+                    .text_color(primary)
+                    .font_medium()
+            })
+            .when(!selected, |this| {
+                this.text_color(foreground)
+                    .hover(|this| this.bg(accent.opacity(0.08)))
+            })
+            .child(mode.label())
+            .on_click(move |_, _, cx| controls::set_mode(cx, mode))
+    });
+    let second_row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .flex_shrink_0()
+                .child("模式"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .flex_1()
+                .child(div().flex().items_center().gap_1().flex_1().children(modes)),
+        );
+
+    let reload_busy = state.busy == Some(ControlAction::Reload);
+    let restart_busy = state.busy == Some(ControlAction::Restart);
+    let third_row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Button::new("panel-reload")
+                .ghost()
+                .small()
+                .label("重载配置")
+                .icon(IconName::RefreshCw)
+                .loading(reload_busy)
+                .disabled(busy)
+                .on_click(|_, _, cx| controls::reload(cx)),
+        )
+        .child(
+            Button::new("panel-restart")
+                .ghost()
+                .small()
+                .label("重启核心")
+                .loading(restart_busy)
+                .disabled(busy)
+                .on_click(|_, _, cx| controls::restart(cx)),
+        );
+
+    let (note, note_color) = if let Some(error) = state.error.as_deref() {
+        (error.to_string(), danger)
+    } else if let Some(status) = state.status.as_deref() {
+        (status.to_string(), muted)
+    } else if state.loading {
+        ("正在读取核心配置…".to_string(), muted)
+    } else if !state.live {
+        ("核心未连接，显示已保存的设置".to_string(), muted)
+    } else {
+        (String::new(), muted)
+    };
+    let fourth_row = div()
+        .text_xs()
+        .text_color(note_color)
+        .truncate()
+        .child(note);
+
+    div()
+        .id(SharedString::from("panel-controls"))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .h(px(CONTROLS_HEIGHT))
+        .flex_shrink_0()
+        .child(first_row)
+        .child(second_row)
+        .child(third_row)
+        .child(fourth_row)
+        .into_any_element()
+}
+
 /// The policy groups under the items of the panel.
 ///
 /// One group can be opened to show its members: the members can be picked and
@@ -496,7 +754,21 @@ fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> Any
             .child(div().text_xs().text_color(muted).child(message))
             .into_any_element();
     }
-    let rows = state.groups.iter().map(|group| {
+    let border = cx.theme().border;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (index, group) in state.groups.iter().enumerate() {
+        // A line between two groups keeps the groups apart at a glance.
+        if index > 0 {
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("panel-group-divider-{index}")))
+                    .h(px(1.))
+                    .mx(px(1.))
+                    .flex_shrink_0()
+                    .bg(border)
+                    .into_any_element(),
+            );
+        }
         let name = group.name.clone();
         let current = group
             .current
@@ -504,51 +776,54 @@ fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> Any
             .unwrap_or_else(|| "未选择".to_string());
         let (delay, color) = delay_style(group.delay, cx);
         let icon = group_icons::icon(group.icon.as_deref(), GROUP_ICON_SIZE, cx);
-        div()
-            .id(SharedString::from(format!("panel-group-{}", group.name)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded(radius)
-            .cursor_pointer()
-            .hover(|this| this.bg(accent.opacity(0.08)))
-            .on_click(move |_, _, cx| groups::expand(cx, name.clone()))
-            .child(icon)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .truncate()
-                            .child(group.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .truncate()
-                            .child(format!("当前：{current}")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .child(div().text_xs().text_color(color).child(delay))
-                    .child(div().text_sm().text_color(muted).child("›")),
-            )
-    });
+        rows.push(
+            div()
+                .id(SharedString::from(format!("panel-group-{}", group.name)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(radius)
+                .cursor_pointer()
+                .hover(|this| this.bg(accent.opacity(0.08)))
+                .on_click(move |_, _, cx| groups::expand(cx, name.clone()))
+                .child(icon)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .truncate()
+                                .child(group.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .truncate()
+                                .child(format!("当前：{current}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(div().text_xs().text_color(color).child(delay))
+                        .child(div().text_sm().text_color(muted).child("›")),
+                )
+                .into_any_element(),
+        );
+    }
     content
         .child(
             div()
@@ -761,8 +1036,8 @@ mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
-        centered_on, item_height, panel_height, PanelItem, GAP, GAP_BETWEEN, GROUPS_HEIGHT,
-        PADDING, SIDE_GAP, WIDTH,
+        anchored_on, centered_on, item_height, panel_height, PanelItem, CONTROLS_HEIGHT, GAP,
+        GAP_BETWEEN, GROUPS_HEIGHT, PADDING, SIDE_GAP, WIDTH,
     };
     use gpui_kit::{point, px, size, Bounds, Size};
 
@@ -819,10 +1094,14 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_has_room_for_the_policy_groups() {
+    fn the_panel_has_room_for_the_controls_and_the_policy_groups() {
         assert_eq!(
             panel_height(&[PanelItem::Report]),
-            PADDING * 2.0 + item_height(PanelItem::Report) + GROUPS_HEIGHT + GAP_BETWEEN
+            PADDING * 2.0
+                + item_height(PanelItem::Report)
+                + CONTROLS_HEIGHT
+                + GROUPS_HEIGHT
+                + GAP_BETWEEN * 2.0
         );
         assert_eq!(
             panel_height(&[PanelItem::Report, PanelItem::Traffic, PanelItem::Memory]),
@@ -830,8 +1109,43 @@ mod tests {
                 + item_height(PanelItem::Report)
                 + item_height(PanelItem::Traffic)
                 + item_height(PanelItem::Memory)
+                + CONTROLS_HEIGHT
                 + GROUPS_HEIGHT
-                + GAP_BETWEEN * 3.0
+                + GAP_BETWEEN * 4.0
         );
+    }
+
+    #[test]
+    fn the_panel_hangs_under_the_floating_window() {
+        let panel_size = Size::new(px(WIDTH), px(400.));
+        let anchor = Bounds::new(point(px(900.), px(300.)), Size::new(px(128.), px(46.)));
+        let place = anchored_on(anchor, panel_size, display());
+        // The middle of the floating window is 964, the panel starts at 804.
+        assert_eq!(place.origin.x, px(964. - WIDTH / 2.0));
+        assert_eq!(place.origin.y, px(346. + GAP));
+    }
+
+    #[test]
+    fn the_panel_goes_above_a_floating_window_near_the_bottom() {
+        let panel_size = Size::new(px(WIDTH), px(400.));
+        let anchor = Bounds::new(point(px(900.), px(1000.)), Size::new(px(128.), px(46.)));
+        let place = anchored_on(anchor, panel_size, display());
+        assert_eq!(place.origin.y, px(1000. - GAP - 400.));
+    }
+
+    #[test]
+    fn the_panel_stays_on_the_display_under_the_right_edge() {
+        let panel_size = Size::new(px(WIDTH), px(400.));
+        let anchor = Bounds::new(point(px(1900.), px(300.)), Size::new(px(128.), px(46.)));
+        let place = anchored_on(anchor, panel_size, display());
+        assert_eq!(place.origin.x, px(1920. - WIDTH - SIDE_GAP));
+    }
+
+    #[test]
+    fn the_panel_goes_above_the_tray_when_the_screen_below_is_full() {
+        let panel_size = Size::new(px(WIDTH), px(400.));
+        let anchor = Bounds::new(point(px(876.), px(1000.)), Size::new(px(32.), px(30.)));
+        let place = anchored_on(anchor, panel_size, display());
+        assert_eq!(place.origin.y, px(1000. - GAP - 400.));
     }
 }

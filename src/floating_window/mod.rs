@@ -14,14 +14,9 @@
 //! is written once a sample. Everywhere else it is a window of the framework
 //! (`gpui_window.rs`).
 
-// The colours and the font of the theme are only read by the window of the
-// system on macOS; everywhere else the window of the framework reads them
-// itself.
-#[cfg(target_os = "macos")]
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-#[cfg(target_os = "macos")]
 use crate::features::application_config::ApplicationSettings;
 
 #[cfg(not(target_os = "macos"))]
@@ -65,6 +60,134 @@ pub const EMPTY_SQUARE_ALPHA: f32 = 0.12;
 /// nothing else uses.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const WINDOW_TITLE: &str = "ClashHub floating status";
+
+/// How the floating window is drawn: the colours of the card, the square of
+/// the score and the two rates.
+///
+/// Both the window of the system on macOS and the window of the framework
+/// everywhere else take their colours from here, so the two look the same.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingLook {
+    /// The background of the card, with its transparency in it.
+    pub background: Hsla,
+    /// The line around the card, when the mode draws one.
+    pub border: Option<Hsla>,
+    /// The square behind the score.
+    pub square: Hsla,
+    /// The number of the score.
+    pub score: Hsla,
+    /// The rate of the upload.
+    pub up: Hsla,
+    /// The rate of the download.
+    pub down: Hsla,
+}
+
+/// The background of the light card.
+pub const LIGHT_BACKGROUND_HEX: u32 = 0xffffff;
+/// The line around the light card.
+pub const LIGHT_BORDER_HEX: u32 = 0xd2d2d2;
+/// The colour of the upload rate on the light card.
+pub const LIGHT_UPLOAD_HEX: u32 = 0x92400e;
+/// The colour of the download rate on the light card.
+pub const LIGHT_DOWNLOAD_HEX: u32 = 0x166534;
+/// The least opacity of the light card: below it the card would fade into the
+/// desktop and the small text would be hard to read.
+pub const LIGHT_MIN_OPACITY: f32 = 0.88;
+
+/// The colour of the score on the light card.
+///
+/// The bands follow the thresholds of the result page (15 / 50 / 70), with a
+/// deep shade of each colour so the number reads on the light card.
+pub fn light_score_hex(score: Option<u32>) -> u32 {
+    match score {
+        Some(0..=14) => 0x065f46,
+        Some(15..=49) => 0x166534,
+        Some(50..=69) => 0x854d0e,
+        Some(_) => 0x991b1b,
+        None => 0x475569,
+    }
+}
+
+/// The colours of the floating window in the mode the program is in.
+///
+/// The dark mode keeps the colours and the transparency it had: the text and
+/// the square fade with the opacity of the card. The light mode is drawn as a
+/// light card that keeps at least 88% of its background: the text stays
+/// opaque and takes deep colours so it reads over whatever is behind the card.
+pub fn floating_look(cx: &App, opacity: f32, score: Option<u32>) -> FloatingLook {
+    let dark = ApplicationSettings::current_mode(cx).is_dark();
+    let theme = cx.theme();
+    if dark {
+        let colour = match score {
+            Some(score) => crate::pages::components::ip_report::risk_color(score, None, cx),
+            // IPOK has no score for this address.
+            None => theme.muted_foreground,
+        };
+        FloatingLook {
+            // The transparency of the window is the transparency of its
+            // background; the text fades with it.
+            background: Hsla {
+                a: opacity,
+                ..theme.background
+            },
+            border: None,
+            square: Hsla {
+                a: if score.is_some() {
+                    SQUARE_ALPHA * opacity
+                } else {
+                    EMPTY_SQUARE_ALPHA * opacity
+                },
+                ..colour
+            },
+            score: Hsla {
+                a: opacity,
+                ..colour
+            },
+            up: Hsla {
+                a: opacity,
+                ..crate::pages::components::core_charts::upload_color(cx)
+            },
+            down: Hsla {
+                a: opacity,
+                ..crate::pages::components::core_charts::download_color(cx)
+            },
+        }
+    } else {
+        let colour = crate::pages::components::ip_report::ink(light_score_hex(score));
+        FloatingLook {
+            background: Hsla {
+                a: opacity.clamp(LIGHT_MIN_OPACITY, 1.0),
+                ..crate::pages::components::ip_report::ink(LIGHT_BACKGROUND_HEX)
+            },
+            border: Some(Hsla {
+                a: 0.9,
+                ..crate::pages::components::ip_report::ink(LIGHT_BORDER_HEX)
+            }),
+            square: Hsla {
+                a: if score.is_some() { 0.16 } else { 0.12 },
+                ..colour
+            },
+            score: colour,
+            up: crate::pages::components::ip_report::ink(LIGHT_UPLOAD_HEX),
+            down: crate::pages::components::ip_report::ink(LIGHT_DOWNLOAD_HEX),
+        }
+    }
+}
+
+/// Where the floating window is right now, in points.
+///
+/// The panel opens beside it when the user right-clicks the floating window.
+#[cfg(target_os = "macos")]
+pub fn bounds(cx: &mut App) -> Option<Bounds<Pixels>> {
+    if !mac::is_open() {
+        return None;
+    }
+    let (x, y) = place(cx);
+    Some(Bounds::new(
+        point(px(x), px(y)),
+        Size::new(px(WIDTH), px(HEIGHT)),
+    ))
+}
 
 /// A colour, as the window of the system takes it.
 ///
@@ -337,29 +460,13 @@ fn labels(cx: &mut App) -> Labels {
     };
     let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
     let font = cx.theme().font_family.to_string();
-    let background = Colour::from(cx.theme().background);
-    let muted = Colour::from(cx.theme().muted_foreground);
-    let upload = Colour::from(crate::pages::components::core_charts::upload_color(cx));
-    let download = Colour::from(crate::pages::components::core_charts::download_color(cx));
-    let colour = match score {
-        Some(score) => Colour::from(crate::pages::components::ip_report::risk_color(
-            score, None, cx,
-        )),
-        // IPOK has no score for this address.
-        None => muted,
-    };
+    let colours = floating_look(cx, opacity, score);
     let look = Look {
-        // The transparency of the window is the transparency of its
-        // background; the text fades with it.
-        background: background.with_alpha(opacity),
-        square: colour.with_alpha(if score.is_some() {
-            SQUARE_ALPHA * opacity
-        } else {
-            EMPTY_SQUARE_ALPHA * opacity
-        }),
-        score: colour.with_alpha(opacity),
-        up: upload.with_alpha(opacity),
-        down: download.with_alpha(opacity),
+        background: Colour::from(colours.background),
+        square: Colour::from(colours.square),
+        score: Colour::from(colours.score),
+        up: Colour::from(colours.up),
+        down: Colour::from(colours.down),
         font,
     };
     Labels {
@@ -433,7 +540,7 @@ fn events(cx: &mut App) -> futures::channel::mpsc::UnboundedSender<mac::Event> {
         while let Some(event) = receiver.next().await {
             cx.update(|cx| match event {
                 mac::Event::OpenMainWindow => crate::tray::open_main_window(cx),
-                mac::Event::OpenPanel => crate::panel::toggle(cx),
+                mac::Event::OpenPanel => crate::panel::toggle_from_floating(cx),
                 mac::Event::Moved(x, y) => {
                     remember_position(cx, x, y);
                 }
@@ -559,5 +666,62 @@ mod tests {
     #[test]
     fn a_window_on_the_screen_is_left_alone() {
         assert!(!has_to_be_put_back(false, true, false));
+    }
+
+    /// The score bands of the light card follow the thresholds of the site.
+    #[test]
+    fn the_light_score_follows_the_bands_of_the_result_page() {
+        use super::light_score_hex;
+        assert_eq!(light_score_hex(Some(0)), 0x065f46);
+        assert_eq!(light_score_hex(Some(14)), 0x065f46);
+        assert_eq!(light_score_hex(Some(15)), 0x166534);
+        assert_eq!(light_score_hex(Some(49)), 0x166534);
+        assert_eq!(light_score_hex(Some(50)), 0x854d0e);
+        assert_eq!(light_score_hex(Some(69)), 0x854d0e);
+        assert_eq!(light_score_hex(Some(70)), 0x991b1b);
+        assert_eq!(light_score_hex(Some(100)), 0x991b1b);
+        assert_eq!(light_score_hex(None), 0x475569);
+    }
+
+    /// The text of the light card is readable even when the 88% white card
+    /// lies over a black desktop, the hardest background it can get.
+    #[test]
+    fn the_light_text_is_readable_on_the_darkest_surface() {
+        use super::{light_score_hex, LIGHT_DOWNLOAD_HEX, LIGHT_UPLOAD_HEX};
+        fn linear(channel: u32) -> f64 {
+            let value = channel as f64 / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(hex: u32) -> f64 {
+            0.2126 * linear((hex >> 16) & 0xff)
+                + 0.7152 * linear((hex >> 8) & 0xff)
+                + 0.0722 * linear(hex & 0xff)
+        }
+        fn contrast(a: u32, b: u32) -> f64 {
+            let first = luminance(a);
+            let second = luminance(b);
+            (first.max(second) + 0.05) / (first.min(second) + 0.05)
+        }
+        // 88% white over black: every channel is 255 * 0.88 ≈ 224 = 0xE0.
+        let surface = 0xe0e0e0;
+        let mut colours = vec![
+            ("none", light_score_hex(None)),
+            ("upload", LIGHT_UPLOAD_HEX),
+            ("download", LIGHT_DOWNLOAD_HEX),
+        ];
+        for score in [0, 14, 15, 49, 50, 69, 70, 100] {
+            colours.push(("score", light_score_hex(Some(score))));
+        }
+        for (name, hex) in colours {
+            let ratio = contrast(hex, surface);
+            assert!(
+                ratio >= 4.5,
+                "{name} #{hex:06x} only reaches {ratio:.2}:1 on the light card"
+            );
+        }
     }
 }

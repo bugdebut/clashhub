@@ -13,7 +13,9 @@
 #   GET /proxies                 the groups and the nodes, as mihomo writes them
 #   GET /providers/proxies       an empty list of providers
 #   GET /version                 the version of the fake core
-#   GET /configs                 an empty configuration
+#   GET /configs                 the mode and TUN state of the fake core
+#   PATCH /configs               changes the mode or the TUN state
+#   PUT /configs?force=true      counts a reload of the configuration
 #   GET /connections             no connections
 #   GET /memory                  a small number of bytes
 #   GET /traffic                 no traffic
@@ -218,6 +220,12 @@ if (Test-Path $database) {
 
 Write-Host "==> 假内核有 $($proxies.Count) 个代理"
 
+# The configuration the program changes through the controller. It starts in
+# rule mode with the TUN off, and every change is written to the console so the
+# run can be checked from outside.
+$configState = [ordered]@{ mode = "rule"; tun = [ordered]@{ enable = $false } }
+$reloads = 0
+
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
 $listener.Start()
 Write-Host "==> 假内核在 http://127.0.0.1:$Port 上（Ctrl+C 停掉）"
@@ -233,7 +241,7 @@ function Get-Body($path) {
         return (@{ version = "fake-core"; meta = $true; premium = $false } | ConvertTo-Json -Compress)
     }
     if ($path -eq "/configs") {
-        return (@{ mode = "rule"; "log-level" = "warning" } | ConvertTo-Json -Compress)
+        return (@{ mode = $configState.mode; tun = $configState.tun; "log-level" = "warning" } | ConvertTo-Json -Depth 4 -Compress)
     }
     if ($path -eq "/connections") {
         return (@{ connections = @(); downloadTotal = 0; uploadTotal = 0 } | ConvertTo-Json -Depth 4 -Compress)
@@ -256,15 +264,16 @@ function Get-Body($path) {
     return "{}"
 }
 
-function Write-Answer($stream, $body) {
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
-    $header = "HTTP/1.1 200 OK`r`n" +
+function Write-Answer($stream, $body, [int]$Status = 200) {
+    $bytes = if ($Status -eq 204) { [byte[]]@() } else { [System.Text.Encoding]::UTF8.GetBytes($body) }
+    $statusText = if ($Status -eq 204) { "No Content" } else { "OK" }
+    $header = "HTTP/1.1 $Status $statusText`r`n" +
         "Content-Type: application/json; charset=utf-8`r`n" +
         "Content-Length: $($bytes.Length)`r`n" +
         "Connection: close`r`n`r`n"
     $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
     $stream.Write($headerBytes, 0, $headerBytes.Length)
-    $stream.Write($bytes, 0, $bytes.Length)
+    if ($bytes.Length -gt 0) { $stream.Write($bytes, 0, $bytes.Length) }
     $stream.Flush()
 }
 
@@ -275,17 +284,60 @@ while ($true) {
         $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::ASCII)
         $requestLine = $reader.ReadLine()
         if (-not $requestLine) { continue }
-        # The headers end with an empty line.
+        $parts = $requestLine -split " "
+        $method = $parts[0]
+        $target = $parts[1]
+        # The headers end with an empty line. The length of the body is read
+        # from them, so a PATCH of the configuration can be read as well.
+        $length = 0
         while ($true) {
             $line = $reader.ReadLine()
             if ($null -eq $line -or $line -eq "") { break }
+            if ($line -match "^(?i)Content-Length:\s*(\d+)") { $length = [int]$Matches[1] }
         }
-        $target = ($requestLine -split " ")[1]
+        $body = ""
+        if ($length -gt 0) {
+            $buffer = New-Object char[] $length
+            $read = 0
+            while ($read -lt $length) {
+                $count = $reader.ReadBlock($buffer, $read, $length - $read)
+                if ($count -le 0) { break }
+                $read += $count
+            }
+            if ($read -gt 0) { $body = -join $buffer[0..($read - 1)] }
+        }
         $path = ($target -split "\?")[0]
         # The traffic and the memory are asked for every second, so they are
         # not written down; the rest is.
         if ($path -ne "/traffic" -and $path -ne "/memory" -and $path -ne "/logs") {
-            Write-Host "==> $path"
+            if ($body) {
+                Write-Host "==> $method $target $body"
+            } else {
+                Write-Host "==> $method $target"
+            }
+        }
+        if ($path -eq "/configs" -and $method -eq "PATCH") {
+            try {
+                $change = $body | ConvertFrom-Json
+                if ($change.PSObject.Properties.Name -contains "mode" -and $change.mode) {
+                    $configState.mode = "$($change.mode)"
+                }
+                if ($change.PSObject.Properties.Name -contains "tun" -and $null -ne $change.tun) {
+                    if ($change.tun.PSObject.Properties.Name -contains "enable") {
+                        $configState.tun.enable = [bool]$change.tun.enable
+                    }
+                }
+            } catch {
+                Write-Host "==> 配置修改读不懂：$($_.Exception.Message)" -ForegroundColor Yellow
+            }
+            Write-Answer $stream "" 204
+            continue
+        }
+        if ($path -eq "/configs" -and $method -eq "PUT") {
+            $reloads++
+            Write-Host "==> 配置重载第 $reloads 次"
+            Write-Answer $stream "" 204
+            continue
         }
         Write-Answer $stream (Get-Body $path)
     } catch {

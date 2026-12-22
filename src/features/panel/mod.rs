@@ -10,6 +10,7 @@
 //! configuration module only reads and writes that list; what a key means is
 //! this module's business.
 
+pub mod controls;
 pub mod group_icons;
 pub mod groups;
 

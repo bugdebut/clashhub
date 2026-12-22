@@ -149,6 +149,25 @@ pub fn uninstall() -> Result<(), String> {
     }
 }
 
+/// Whether the service of this data directory belongs to the program that is
+/// running now (Windows).
+///
+/// The scheduled task is shared by every copy of the program on the machine,
+/// and its pipe is a global name. A second copy with a data directory of its
+/// own must not take the service of the installed program for its own, or it
+/// would stop or restart the core of that other copy.
+#[cfg(windows)]
+fn service_marker_matches(data_dir: &Path) -> bool {
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let wanted = executable.to_string_lossy();
+    let marker = data_dir.join("core-service-task.txt");
+    std::fs::read_to_string(marker)
+        .ok()
+        .is_some_and(|written| written.trim() == wanted.trim())
+}
+
 /// Whether the service is there ✓.
 ///
 /// The socket file can be left behind ✓ when the service is killed ✓, so its
@@ -163,7 +182,9 @@ pub fn is_running(data_dir: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let _ = data_dir;
+        if !service_marker_matches(data_dir) {
+            return false;
+        }
         is_running_at(PIPE_NAME)
     }
     // Neither a socket nor a pipe ✓: the service cannot be there ✓.
@@ -267,6 +288,12 @@ pub fn send(data_dir: &Path, command: &str) -> Result<(), String> {
 /// it was asked to restart. The work blocks (on Windows it starts `schtasks`
 /// and waits for the pipe), so it belongs on a thread of its own.
 pub fn restart_if_installed(data_dir: &Path) -> Result<bool, String> {
+    // A service installed by another copy of the program is not ours to
+    // restart: its core belongs to that copy.
+    #[cfg(windows)]
+    if !service_marker_matches(data_dir) {
+        return Ok(false);
+    }
     restart_service_with(
         is_installed(),
         || is_running(data_dir),
@@ -1086,5 +1113,22 @@ mod tests {
                 .expect("sh runs");
             assert!(status.success(), "脚本不是合法的 shell：{script}");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_service_belongs_only_to_the_program_that_wrote_its_marker() {
+        let directory =
+            std::env::temp_dir().join(format!("clashhub-service-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let marker = directory.join("core-service-task.txt");
+        let current = std::env::current_exe().unwrap();
+        std::fs::write(&marker, format!("{}\r\n", current.display())).unwrap();
+        assert!(super::service_marker_matches(&directory));
+        std::fs::write(&marker, "C:/some/other/ClashHub.exe\r\n").unwrap();
+        assert!(!super::service_marker_matches(&directory));
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!super::service_marker_matches(&directory));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

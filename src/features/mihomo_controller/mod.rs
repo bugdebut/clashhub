@@ -856,6 +856,173 @@ pub fn fetch_selections(controller: &Controller) -> Result<Selections, DelayErro
     parse_selections(&body)
 }
 
+/// The parts of the core's configuration the panel controls read and change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoreConfigState {
+    /// The mode the core is in (`rule`, `global` or `direct`), when it says.
+    pub mode: Option<String>,
+    /// Whether the TUN interface is on, when the core says.
+    pub tun_enabled: Option<bool>,
+}
+
+/// Parses the body of `GET /configs`.
+///
+/// Only the two fields the panel controls show are read: the mode and whether
+/// the TUN interface is on. A body that is not a JSON object is an error;
+/// fields that are missing are reported as unknown rather than guessed.
+pub fn parse_config(body: &str) -> Result<CoreConfigState, String> {
+    let document: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| format!("核心配置响应无法解析：{error}"))?;
+    if !document.is_object() {
+        return Err("核心配置响应不是 JSON 对象".to_string());
+    }
+    let mode = document
+        .get("mode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let tun_enabled = document
+        .get("tun")
+        .and_then(|tun| tun.get("enable"))
+        .and_then(serde_json::Value::as_bool);
+    Ok(CoreConfigState { mode, tun_enabled })
+}
+
+/// The error the core reported in a response body, when it reported one.
+fn config_error_detail(body: &str) -> String {
+    let message = core_message(body);
+    if message.is_empty() {
+        body.trim().to_string()
+    } else {
+        message
+    }
+}
+
+/// Sends a request to the controller and reads its status and body.
+///
+/// The local socket is the way the program talks to its own core; without one
+/// the request goes to the controller address. The body is sent as it is as
+/// JSON, so the core reads an object and not a JSON string.
+fn send_controller_request(
+    controller: &Controller,
+    method: &str,
+    url: Url,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let body = body.unwrap_or("");
+    if let Some(endpoint) = &controller.local {
+        return request_over_local_with(endpoint, &url, &controller.secret, timeout, method, body)
+            .map_err(|error| match error {
+                LocalError::NotRunning(_) => "无法连接核心（核心可能未运行）".to_string(),
+                LocalError::Timeout(_) => "核心响应超时".to_string(),
+                LocalError::Failed(detail) => detail,
+            });
+    }
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|error| format!("请求方法无效：{error}"))?;
+    let client = Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.request(method, url);
+    if !controller.secret.is_empty() {
+        request = request.bearer_auth(&controller.secret);
+    }
+    if !body.is_empty() {
+        request = request
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string());
+    }
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            "核心响应超时".to_string()
+        } else if error.is_connect() {
+            "无法连接核心（核心可能未运行）".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let status = response.status().as_u16();
+    let body = response.text().unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Reads the mode and the TUN state of the running core.
+///
+/// Blocking; call it off the UI thread.
+pub fn fetch_config(controller: &Controller) -> Result<CoreConfigState, String> {
+    let mut url = controller.base.clone();
+    url.set_path("/configs");
+    let (status, body) =
+        send_controller_request(controller, "GET", url, None, Duration::from_secs(5))?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&body);
+        return Err(match status {
+            401 | 403 => "controller 密钥不正确".to_string(),
+            _ if detail.is_empty() => format!("读取核心配置失败：HTTP {status}"),
+            _ => format!("读取核心配置失败：{detail}（HTTP {status}）"),
+        });
+    }
+    parse_config(&body)
+}
+
+/// Reads the mode and the TUN state of the running core, from the controller
+/// in the runtime configuration.
+pub fn fetch_config_now() -> Result<CoreConfigState, String> {
+    let path = crate::features::core_manager::runtime_config_path()
+        .map_err(|error| format!("找不到运行时配置：{error}"))?;
+    let controller = read_controller(&path)?;
+    fetch_config(&controller)
+}
+
+/// Changes settings of the running core with `PATCH /configs`.
+///
+/// Blocking; call it off the UI thread.
+pub fn patch_config(controller: &Controller, patch: &serde_json::Value) -> Result<(), String> {
+    if !patch.is_object() {
+        return Err("要修改的核心配置不是 JSON 对象".to_string());
+    }
+    let mut url = controller.base.clone();
+    url.set_path("/configs");
+    let body = patch.to_string();
+    let (status, response) = send_controller_request(
+        controller,
+        "PATCH",
+        url,
+        Some(&body),
+        Duration::from_secs(10),
+    )?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&response);
+        return Err(match status {
+            401 | 403 => "controller 密钥不正确".to_string(),
+            _ if detail.is_empty() => format!("核心没有收下设置：HTTP {status}"),
+            _ => format!("核心没有收下设置：{detail}"),
+        });
+    }
+    Ok(())
+}
+
+/// Switches the running core between `rule`, `global` and `direct`.
+///
+/// Blocking; call it off the UI thread.
+pub fn set_mode(controller: &Controller, mode: &str) -> Result<(), String> {
+    if !matches!(mode, "rule" | "global" | "direct") {
+        return Err(format!("核心不支持这个模式：{mode}"));
+    }
+    patch_config(controller, &serde_json::json!({ "mode": mode }))
+}
+
+/// Turns the TUN interface of the running core on or off.
+///
+/// Blocking; call it off the UI thread.
+pub fn set_tun_enabled(controller: &Controller, enabled: bool) -> Result<(), String> {
+    patch_config(
+        controller,
+        &serde_json::json!({ "tun": { "enable": enabled } }),
+    )
+}
+
 /// Reads what the core takes of memory right now.
 ///
 /// Blocking; call it off the UI thread. The answer is the same as the one the
@@ -968,9 +1135,6 @@ fn request_over_local_with(
     body: &str,
 ) -> Result<(u16, String), LocalError> {
     let request = local_request_with(url, secret, method, body);
-    // Only the Unix socket waits with a timeout ✓; a pipe cannot ✓.
-    #[cfg(not(unix))]
-    let _ = timeout;
     let response = match endpoint {
         // No Unix socket on Windows ✓: the endpoint can only be a pipe there ✓.
         #[cfg(not(unix))]
@@ -1007,11 +1171,29 @@ fn request_over_local_with(
         }
         LocalEndpoint::Pipe(path) => {
             use std::io::{Read, Write};
-            let mut pipe = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|error| LocalError::NotRunning(format!("无法连接本地管道：{error}")))?;
+            // The controller pipe of the core takes one caller at a time on
+            // Windows. Two reads of the panel (the policy groups and the
+            // controls) start together, so a pipe that is busy for a moment
+            // is waited for instead of reported as a core that is not there.
+            let deadline = std::time::Instant::now() + timeout;
+            let mut pipe = loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                {
+                    Ok(pipe) => break pipe,
+                    Err(error)
+                        if error.raw_os_error() == Some(231)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => {
+                        return Err(LocalError::NotRunning(format!("无法连接本地管道：{error}")))
+                    }
+                }
+            };
             pipe.write_all(request.as_bytes())
                 .map_err(|error| LocalError::Failed(format!("发送请求失败：{error}")))?;
             pipe.flush()
@@ -1050,35 +1232,15 @@ pub fn reload_config(controller: &Controller, path: &std::path::Path) -> Result<
     url.set_path("/configs");
     url.set_query(Some("force=true"));
     let body = serde_json::json!({ "path": path.to_string_lossy() }).to_string();
-    let response = match &controller.local {
-        Some(endpoint) => request_over_local_with(
-            endpoint,
-            &url,
-            &controller.secret,
-            Duration::from_secs(10),
-            "PUT",
-            &body,
-        )
-        .map_err(|error| error.message().to_string())?,
-        None => {
-            let client = Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| error.to_string())?;
-            let mut request = client.put(url);
-            if !controller.secret.is_empty() {
-                request = request.bearer_auth(&controller.secret);
-            }
-            let response = request
-                .json(&body)
-                .send()
-                .map_err(|error| error.to_string())?;
-            let status = response.status().as_u16();
-            (status, response.text().unwrap_or_default())
-        }
-    };
-    if response.0 >= 400 {
-        return Err(format!("内核没有收下新的配置：{}", response.1.trim()));
+    let (status, response) =
+        send_controller_request(controller, "PUT", url, Some(&body), Duration::from_secs(10))?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&response);
+        return Err(if detail.is_empty() {
+            format!("内核没有收下新的配置：HTTP {status}")
+        } else {
+            format!("内核没有收下新的配置：{detail}")
+        });
     }
     Ok(())
 }
@@ -2548,5 +2710,140 @@ mod tests {
             !request.to_ascii_lowercase().contains("authorization"),
             "{request}"
         );
+    }
+
+    /// Serves one canned HTTP response and returns the whole request: headers
+    /// and the body the client sent with them.
+    fn serve_once_request(response: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = Vec::new();
+            let mut piece = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut piece).unwrap();
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&piece[..read]);
+                let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if buffer.len() >= head_end + 4 + length {
+                    break;
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buffer).into_owned());
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn parse_config_reads_mode_and_tun_and_does_not_guess() {
+        let state = parse_config(r#"{"mode":"global","tun":{"enable":true},"port":7890}"#).unwrap();
+        assert_eq!(state.mode.as_deref(), Some("global"));
+        assert_eq!(state.tun_enabled, Some(true));
+        assert_eq!(parse_config("{}").unwrap(), CoreConfigState::default());
+        assert!(parse_config("[]").is_err());
+        assert!(parse_config("not json").is_err());
+    }
+
+    #[test]
+    fn the_core_config_is_read_through_get_configs() {
+        let body = r#"{"mode":"rule","tun":{"enable":false}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, requests) = serve_once_request(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        let state = fetch_config(&base).unwrap();
+        assert_eq!(state.mode.as_deref(), Some("rule"));
+        assert_eq!(state.tun_enabled, Some(false));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "GET /configs HTTP/1.1");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer s3cret"));
+    }
+
+    #[test]
+    fn switching_the_mode_is_a_patch_of_the_configs() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        assert_eq!(set_mode(&base, "global"), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "PATCH /configs HTTP/1.1");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "mode": "global" }));
+    }
+
+    #[test]
+    fn switching_tun_is_a_patch_of_the_configs() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(set_tun_enabled(&base, true), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "PATCH /configs HTTP/1.1");
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "tun": { "enable": true } }));
+    }
+
+    #[test]
+    fn a_refused_config_change_reports_what_the_core_said() {
+        let body = r#"{"message":"tun: operation not permitted"}"#;
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, _requests) = serve_once_request(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        let error = set_tun_enabled(&base, true).unwrap_err();
+        assert!(error.contains("tun: operation not permitted"), "{error}");
+        assert!(set_mode(&base, "weird").is_err());
+    }
+
+    #[test]
+    fn reloading_sends_the_path_as_a_json_object_over_http() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        let path = std::path::Path::new("C:/data/runtime.yaml");
+        assert_eq!(reload_config(&base, path), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(
+            request.lines().next().unwrap(),
+            "PUT /configs?force=true HTTP/1.1"
+        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "path": path.to_string_lossy() }));
     }
 }

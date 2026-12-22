@@ -177,6 +177,17 @@ pub fn show_report(cx: &mut App) {
     }
 }
 
+/// Restarts the core because the panel of the menu bar icon asked for it.
+///
+/// The core belongs to the main-window process while the window runs: its
+/// state, the service when the TUN interface is on, and the start after the
+/// stop all go through the same path the core page uses.
+pub fn restart_core(cx: &mut App) {
+    if let Some(app) = app_entity(cx) {
+        app.update(cx, |app, cx| app.restart_core(cx));
+    }
+}
+
 /// Stops the process because the host asked for it.
 pub fn quit_from_host(cx: &mut App) {
     cx.default_global::<MainWindowState>().quit_cause = QuitCause::HostRequested;

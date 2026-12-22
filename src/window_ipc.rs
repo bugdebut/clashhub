@@ -55,6 +55,14 @@ pub enum HostToChild {
     },
     /// A sample of the memory the host read.
     StatsMemory { inuse: u64, oslimit: u64, time: u64 },
+    /// The panel of the menu bar icon switched the core to another mode.
+    SetCoreMode { mode: String },
+    /// The panel of the menu bar icon turned the TUN interface on or off.
+    SetTunEnabled { enabled: bool },
+    /// The panel of the menu bar icon turned the system proxy on or off.
+    SetSystemProxy { enabled: bool },
+    /// The panel of the menu bar icon asked for the core to be restarted.
+    RestartCore,
     /// The host's stream of the stats broke; the window shows why.
     StatsError { reason: String },
     /// The delays of the shared board, for the window to show in its pages.
@@ -355,6 +363,26 @@ fn handle_command(command: HostToChild, cx: &mut App) {
                 cx, x as f32, y as f32,
             );
         }
+        HostToChild::SetCoreMode { mode } => {
+            if let Err(error) =
+                crate::features::mihomo_config::MihomoSettings::set_live_text(cx, "mode", mode)
+            {
+                crate::features::logging::warn("panel", &format!("面板保存核心模式失败：{error}"));
+            }
+        }
+        HostToChild::SetTunEnabled { enabled } => {
+            if let Err(error) = crate::features::mihomo_config::MihomoSettings::set_live_bool(
+                cx,
+                "tun.enable",
+                enabled,
+            ) {
+                crate::features::logging::warn("panel", &format!("面板保存 TUN 设置失败：{error}"));
+            }
+        }
+        HostToChild::SetSystemProxy { enabled } => {
+            crate::features::application_config::ApplicationSettings::set_system_proxy(cx, enabled);
+        }
+        HostToChild::RestartCore => crate::main_window::restart_core(cx),
         HostToChild::CoreStarted { request, result } => deliver_core_result(request, result),
         // The stats messages were handled above.
         HostToChild::StatsConnected
@@ -380,6 +408,12 @@ mod tests {
                 error: "站点要求稍后再读".to_string(),
             },
             HostToChild::FloatingMoved { x: 12.0, y: -4.0 },
+            HostToChild::SetCoreMode {
+                mode: "global".to_string(),
+            },
+            HostToChild::SetTunEnabled { enabled: true },
+            HostToChild::SetSystemProxy { enabled: false },
+            HostToChild::RestartCore,
             HostToChild::CoreStarted {
                 request: 3,
                 result: Ok(1234),
