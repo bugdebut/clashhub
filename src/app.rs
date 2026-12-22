@@ -103,6 +103,23 @@ fn auto_update_interval(hours: f64) -> Duration {
 /// service is installed the first time ✓ — the system asks for the password
 /// then ✓ and remembers it afterwards ✓ ✓.
 ///
+/// The result of asking the service to start the core ✓.
+///
+/// A start and a restart may overlap when the program starts while the
+/// service is being restarted ✓: a core that is running is what the start was
+/// for ✓, even when the service refused to start a second one ✓.
+fn service_start_result(
+    result: Result<(), String>,
+    probe: impl FnOnce() -> CoreRunState,
+) -> Result<u32, String> {
+    let observed = probe();
+    match (result, observed) {
+        (_, CoreRunState::Running { pid }) => Ok(pid),
+        (Ok(()), _) => Err("内核服务说它起了内核，可它不在跑".to_string()),
+        (Err(error), _) => Err(error),
+    }
+}
+
 /// The service writes the PID file ✓, so the pid is read from there ✓.
 fn start_core_with_elevation(
     executable: &std::path::Path,
@@ -135,12 +152,11 @@ fn start_core_with_elevation(
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        core_service::send(data_dir, "start")?;
+        let started = core_service::send(data_dir, "start");
         // The service wrote the PID file ✓.
-        match core_manager::process::probe_recorded(executable, pid_path, log_path) {
-            CoreRunState::Running { pid } => Ok(pid),
-            _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
-        }
+        service_start_result(started, || {
+            core_manager::process::probe_recorded(executable, pid_path, log_path)
+        })
     })();
     // The host owns the system proxy and the PAC file; it is told that a core
     // runs now so it puts the proxy on the system again.
@@ -6715,5 +6731,40 @@ mod policy_page_tests {
         assert_eq!(data.errors, Vec::<String>::new());
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+}
+
+#[cfg(test)]
+mod service_start_result_tests {
+    use super::service_start_result;
+    use crate::features::core_manager::process::CoreRunState;
+
+    #[test]
+    fn a_started_core_is_reported_by_its_pid() {
+        let result = service_start_result(Ok(()), || CoreRunState::Running { pid: 42 });
+        assert_eq!(result, Ok(42));
+    }
+
+    #[test]
+    fn a_start_that_left_no_core_running_is_an_error() {
+        let result = service_start_result(Ok(()), || CoreRunState::Stopped);
+        assert!(matches!(result, Err(message) if message.contains("可它不在跑")));
+    }
+
+    #[test]
+    fn a_core_that_is_already_running_counts_as_started() {
+        let result = service_start_result(
+            Err("内核服务没有做这件事：错".to_string()),
+            || CoreRunState::Running { pid: 7 },
+        );
+        assert_eq!(result, Ok(7));
+    }
+
+    #[test]
+    fn a_failed_start_without_a_running_core_keeps_the_reason() {
+        let result = service_start_result(Err("连不上内核服务".to_string()), || {
+            CoreRunState::Stopped
+        });
+        assert!(matches!(result, Err(message) if message.contains("连不上内核服务")));
     }
 }
