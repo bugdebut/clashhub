@@ -25,6 +25,17 @@ use crate::features::subscription_manager::store::default_database_path;
 /// The height of the whole section of the policy groups in the panel.
 pub const GROUPS_HEIGHT: f32 = 244.0;
 
+/// One node of an exit group, as the panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelNode {
+    /// The name the core knows the node by.
+    pub name: String,
+    /// The last measured delay in ms, when the core has one.
+    pub delay: Option<u64>,
+    /// Whether the core considers the node alive.
+    pub alive: bool,
+}
+
 /// One member of a policy group, as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelMember {
@@ -36,6 +47,23 @@ pub struct PanelMember {
     pub alive: bool,
     /// Whether the group points at this member right now.
     pub selected: bool,
+    /// Whether the member is itself a group of the core (an exit group).
+    pub is_group: bool,
+    /// The node an exit group points at right now; the fixed node when the
+    /// core has one, because that is the node the traffic goes through.
+    pub current: Option<String>,
+    /// The nodes an exit group holds, in the order of the runtime
+    /// configuration. Empty for a plain node.
+    pub nodes: Vec<PanelNode>,
+}
+
+/// The member the panel is switching right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelSelecting {
+    /// The group the core is told to switch: a policy group or an exit group.
+    pub group: String,
+    /// The member the group should point at.
+    pub member: String,
 }
 
 /// One policy group, as the panel shows it.
@@ -71,10 +99,11 @@ pub struct PanelGroupsState {
     pub loaded: bool,
     /// Why the last action failed.
     pub error: Option<String>,
-    /// The group that is being tested right now.
-    pub testing: Option<String>,
-    /// The member that is being picked right now.
-    pub selecting: Option<String>,
+    /// The groups that are being tested right now; every test has its own
+    /// request, so one group being tested does not hold up another.
+    pub testing: Vec<String>,
+    /// The group and member that are being picked right now.
+    pub selecting: Option<PanelSelecting>,
     /// The generation of the background request, so a late answer does not
     /// overwrite the answer of a newer one.
     seq: u64,
@@ -211,25 +240,69 @@ fn group_from_proxy(
     by_name: &HashMap<&str, &CoreProxy>,
     icon: Option<String>,
 ) -> PanelGroup {
-    let current = proxy.now.clone().or_else(|| proxy.fixed.clone());
-    let current_delay = current
-        .as_deref()
-        .and_then(|name| by_name.get(name).copied())
-        .and_then(|proxy| proxy.delay)
-        .or(proxy.delay);
+    let current = proxy.fixed.clone().or_else(|| proxy.now.clone());
     let members = proxy
         .all
         .iter()
         .map(|name| {
             let target = by_name.get(name.as_str()).copied();
+            let is_group = target.is_some_and(|proxy| proxy.is_group());
+            let member_current = if is_group {
+                target.and_then(|target| target.fixed.clone().or_else(|| target.now.clone()))
+            } else {
+                None
+            };
+            let nodes: Vec<PanelNode> = if is_group {
+                target
+                    .map(|target| {
+                        target
+                            .all
+                            .iter()
+                            .map(|node_name| {
+                                let node = by_name.get(node_name.as_str()).copied();
+                                PanelNode {
+                                    name: node_name.clone(),
+                                    delay: node.and_then(|node| node.delay),
+                                    alive: node.map(|node| node.alive).unwrap_or(true),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let delay = if is_group {
+                member_current
+                    .as_deref()
+                    .and_then(|node_name| nodes.iter().find(|node| node.name == node_name))
+                    .and_then(|node| node.delay)
+                    .or_else(|| target.and_then(|target| target.delay))
+            } else {
+                target.and_then(|target| target.delay)
+            };
             PanelMember {
                 name: name.clone(),
-                delay: target.and_then(|proxy| proxy.delay),
+                delay,
                 alive: target.map(|proxy| proxy.alive).unwrap_or(true),
                 selected: current.as_deref() == Some(name.as_str()),
+                is_group,
+                current: member_current,
+                nodes,
             }
         })
-        .collect();
+        .collect::<Vec<PanelMember>>();
+    let current_delay = members
+        .iter()
+        .find(|member| member.selected)
+        .and_then(|member| member.delay)
+        .or_else(|| {
+            current
+                .as_deref()
+                .and_then(|name| by_name.get(name).copied())
+                .and_then(|proxy| proxy.delay)
+        })
+        .or(proxy.delay);
     PanelGroup {
         name: proxy.name.clone(),
         icon,
@@ -258,6 +331,32 @@ pub fn overlay_records(groups: &mut [PanelGroup], records: &[Record]) -> bool {
                     changed = true;
                 }
             }
+            if !member.is_group {
+                continue;
+            }
+            for node in &mut member.nodes {
+                if let Some(delay) = delays.get(node.name.as_str()) {
+                    if node.delay != *delay {
+                        node.delay = *delay;
+                        changed = true;
+                    }
+                }
+            }
+            if !delays.contains_key(member.name.as_str()) {
+                // The exit group has no fresh result of its own: follow the
+                // node it points at when the board tested that node.
+                let delay = member
+                    .current
+                    .as_deref()
+                    .and_then(|name| member.nodes.iter().find(|node| node.name == name))
+                    .map(|node| node.delay);
+                if let Some(delay) = delay {
+                    if member.delay != delay {
+                        member.delay = delay;
+                        changed = true;
+                    }
+                }
+            }
         }
         if let Some(current) = group.members.iter().find(|member| member.selected) {
             if group.delay != current.delay {
@@ -280,19 +379,40 @@ pub fn overlay_records(groups: &mut [PanelGroup], records: &[Record]) -> bool {
 ///
 /// Returns whether the group is there.
 pub fn apply_selection(groups: &mut [PanelGroup], group_name: &str, member_name: &str) -> bool {
-    let Some(group) = groups.iter_mut().find(|group| group.name == group_name) else {
-        return false;
-    };
-    let mut delay = None;
-    for member in &mut group.members {
-        member.selected = member.name == member_name;
-        if member.selected {
-            delay = member.delay;
+    if let Some(group) = groups.iter_mut().find(|group| group.name == group_name) {
+        let mut delay = None;
+        for member in &mut group.members {
+            member.selected = member.name == member_name;
+            if member.selected {
+                delay = member.delay;
+            }
+        }
+        group.current = Some(member_name.to_string());
+        group.delay = delay;
+        return true;
+    }
+    // A nested exit group: the node it points at changes, and the group that
+    // points at it follows when it is the picked member.
+    let mut found = false;
+    for group in groups.iter_mut() {
+        let mut touched = false;
+        for member in &mut group.members {
+            if member.is_group && member.name == group_name {
+                if let Some(node) = member.nodes.iter().find(|node| node.name == member_name) {
+                    member.current = Some(member_name.to_string());
+                    member.delay = node.delay;
+                    touched = true;
+                    found = true;
+                }
+            }
+        }
+        if touched {
+            if let Some(selected) = group.members.iter().find(|member| member.selected) {
+                group.delay = selected.delay;
+            }
         }
     }
-    group.current = Some(member_name.to_string());
-    group.delay = delay;
-    true
+    found
 }
 
 /// The delay as the panel writes it.
@@ -616,8 +736,72 @@ fn start_refresh(cx: &mut App, force: bool) {
     .detach();
 }
 
-/// Tests every member of one group through the core's group interface.
+/// The group a test is for: its name, its members and the member it points
+/// at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TestTarget {
+    name: String,
+    members: Vec<String>,
+    current: Option<String>,
+}
+
+/// Finds the group to test by its name: a policy group of the list first, then
+/// an exit group held by one of the members of a policy group.
+fn find_test_target(groups: &[PanelGroup], name: &str) -> Option<TestTarget> {
+    if let Some(group) = groups.iter().find(|group| group.name == name) {
+        return Some(TestTarget {
+            name: group.name.clone(),
+            members: group
+                .members
+                .iter()
+                .map(|member| member.name.clone())
+                .collect(),
+            current: group.current.clone(),
+        });
+    }
+    groups.iter().find_map(|group| {
+        group
+            .members
+            .iter()
+            .find(|member| member.is_group && member.name == name)
+            .map(|member| TestTarget {
+                name: member.name.clone(),
+                members: member.nodes.iter().map(|node| node.name.clone()).collect(),
+                current: member.current.clone(),
+            })
+    })
+}
+
+/// The member a policy group points at, with the current node of the exit
+/// group when the member is one.
+pub fn group_current_label(group: &PanelGroup) -> String {
+    let Some(current) = group.current.as_deref() else {
+        return "未选择".to_string();
+    };
+    let node = group
+        .members
+        .iter()
+        .find(|member| member.selected && member.is_group)
+        .and_then(|member| member.current.as_deref());
+    match node {
+        Some(node) => format!("{current} · {node}"),
+        None => current.to_string(),
+    }
+}
+
+/// Tests every member of one policy group through the core's group interface.
 pub fn test_group(cx: &mut App, group: String) {
+    test_named(cx, group);
+}
+
+/// Tests every node of one exit group through the core's group interface.
+pub fn test_exit(cx: &mut App, exit: String) {
+    test_named(cx, exit);
+}
+
+/// Tests one group by name: a policy group of the list or an exit group held
+/// by one of its members.
+fn test_named(cx: &mut App, group: String) {
     let test_url = ApplicationSettings::speed_test_url(cx);
     let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
     let Ok(path) = core_manager::runtime_config_path() else {
@@ -628,30 +812,27 @@ pub fn test_group(cx: &mut App, group: String) {
         crate::features::panel::notify(cx);
         return;
     };
-    let (members, current, seq) = {
+    let target = {
         let state = cx.default_global::<PanelGroupsState>();
-        if state.testing.is_some() {
+        if state.testing.iter().any(|name| name == &group) {
             return;
         }
-        let candidate = state
-            .groups
-            .iter()
-            .find(|candidate| candidate.name == group);
-        let current = candidate.and_then(|candidate| candidate.current.clone());
-        let members: Vec<String> = candidate
-            .map(|candidate| {
-                candidate
-                    .members
-                    .iter()
-                    .map(|member| member.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        state.testing = Some(group.clone());
+        find_test_target(&state.groups, &group)
+    };
+    let Some(target) = target else {
+        {
+            let state = cx.default_global::<PanelGroupsState>();
+            state.error = Some(format!("找不到要测速的分组：{group}"));
+        }
+        crate::features::panel::notify(cx);
+        return;
+    };
+    let (members, current) = {
+        let state = cx.default_global::<PanelGroupsState>();
+        state.testing.push(target.name.clone());
         state.loading = false;
         state.error = None;
-        state.seq = state.seq.wrapping_add(1);
-        (members, current, state.seq)
+        (target.members, target.current)
     };
     crate::features::panel::notify(cx);
     let (tx, rx) = futures::channel::oneshot::channel::<
@@ -671,28 +852,24 @@ pub fn test_group(cx: &mut App, group: String) {
             let mut published = Vec::new();
             {
                 let state = cx.default_global::<PanelGroupsState>();
-                if state.testing.as_deref() == Some(group.as_str()) {
-                    state.testing = None;
-                }
-                if state.seq == seq {
-                    match outcome {
-                        Ok(delays) => {
-                            let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
-                            let mut records = group_records(&members, &delays, &via);
-                            if let Some(record) =
-                                group_own_record(&group, current.as_deref(), &delays, &via)
-                            {
-                                records.push(record);
-                            }
-                            published = board::publish(records);
-                            state.loaded = true;
-                            state.error = None;
-                            keep_expanded(state);
+                state.testing.retain(|name| name != &group);
+                match outcome {
+                    Ok(delays) => {
+                        let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
+                        let mut records = group_records(&members, &delays, &via);
+                        if let Some(record) =
+                            group_own_record(&group, current.as_deref(), &delays, &via)
+                        {
+                            records.push(record);
                         }
-                        Err(error) => {
-                            crate::features::logging::warn("panel", &error);
-                            state.error = Some(error);
-                        }
+                        published = board::publish(records);
+                        state.loaded = true;
+                        state.error = None;
+                        keep_expanded(state);
+                    }
+                    Err(error) => {
+                        crate::features::logging::warn("panel", &error);
+                        state.error = Some(error);
                     }
                 }
             }
@@ -725,7 +902,10 @@ pub fn select_member(cx: &mut App, group: String, member: String) {
         if state.selecting.is_some() {
             return;
         }
-        state.selecting = Some(member.clone());
+        state.selecting = Some(PanelSelecting {
+            group: group.clone(),
+            member: member.clone(),
+        });
         state.error = None;
     }
     crate::features::panel::notify(cx);
@@ -1011,5 +1191,124 @@ mod tests {
     fn the_delay_is_written_with_its_unit_or_a_dash() {
         assert_eq!(delay_label(Some(88)), "88 ms");
         assert_eq!(delay_label(None), "—");
+    }
+
+    fn url_test(name: &str, now: Option<&str>, fixed: Option<&str>, nodes: &[&str]) -> CoreProxy {
+        CoreProxy {
+            name: name.to_string(),
+            kind: "URLTest".to_string(),
+            now: now.map(str::to_string),
+            fixed: fixed.map(str::to_string),
+            all: nodes.iter().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exit_groups_show_their_current_node_and_nodes() {
+        let default = selector("默认节点", Some("香港"), &["香港", "直连"]);
+        let hk = url_test("香港", Some("n1"), None, &["n1", "n2"]);
+        let n1 = node("n1", "Vless", Some(40));
+        let n2 = node("n2", "Vless", Some(60));
+        let direct = node("直连", "Direct", None);
+        let groups = build_groups(&[default, hk, n1, n2, direct], &[meta("默认节点", None)]);
+        let parent = &groups[0];
+        assert_eq!(parent.current.as_deref(), Some("香港"));
+        let hk_member = &parent.members[0];
+        assert!(hk_member.is_group);
+        assert!(hk_member.selected);
+        assert_eq!(hk_member.current.as_deref(), Some("n1"));
+        assert_eq!(hk_member.delay, Some(40));
+        assert_eq!(hk_member.nodes.len(), 2);
+        assert_eq!(hk_member.nodes[0].name, "n1");
+        assert_eq!(hk_member.nodes[0].delay, Some(40));
+        assert_eq!(hk_member.nodes[1].name, "n2");
+        assert_eq!(hk_member.nodes[1].delay, Some(60));
+        assert!(!parent.members[1].is_group);
+        assert!(parent.members[1].current.is_none());
+        assert!(parent.members[1].nodes.is_empty());
+        assert_eq!(group_current_label(parent), "香港 · n1");
+    }
+
+    #[test]
+    fn a_fixed_exit_group_points_at_its_fixed_node() {
+        let default = selector("默认节点", Some("香港"), &["香港"]);
+        let hk = url_test("香港", Some("n1"), Some("n2"), &["n1", "n2"]);
+        let n1 = node("n1", "Vless", Some(40));
+        let n2 = node("n2", "Vless", Some(60));
+        let groups = build_groups(&[default, hk, n1, n2], &[meta("默认节点", None)]);
+        let hk_member = &groups[0].members[0];
+        assert_eq!(hk_member.current.as_deref(), Some("n2"));
+        assert_eq!(hk_member.delay, Some(60));
+        assert_eq!(groups[0].delay, Some(60));
+    }
+
+    #[test]
+    fn a_selection_inside_an_exit_group_updates_its_current_node() {
+        let default = selector("默认节点", Some("香港"), &["香港"]);
+        let hk = url_test("香港", Some("n1"), None, &["n1", "n2"]);
+        let n1 = node("n1", "Vless", Some(40));
+        let n2 = node("n2", "Vless", Some(66));
+        let mut groups = build_groups(&[default, hk, n1, n2], &[meta("默认节点", None)]);
+        assert_eq!(groups[0].delay, Some(40));
+        assert!(apply_selection(&mut groups, "香港", "n2"));
+        assert_eq!(groups[0].members[0].current.as_deref(), Some("n2"));
+        assert_eq!(groups[0].members[0].delay, Some(66));
+        assert_eq!(groups[0].delay, Some(66));
+        assert!(!apply_selection(&mut groups, "香港", "missing"));
+        assert_eq!(groups[0].members[0].current.as_deref(), Some("n2"));
+    }
+
+    #[test]
+    fn the_delays_of_the_board_reach_the_nodes_of_an_exit_group() {
+        let default = selector("默认节点", Some("香港"), &["香港"]);
+        let hk = url_test("香港", Some("n1"), None, &["n1", "n2"]);
+        let n1 = node("n1", "Vless", Some(40));
+        let n2 = node("n2", "Vless", Some(60));
+        let mut groups = build_groups(&[default, hk, n1, n2], &[meta("默认节点", None)]);
+        let records = vec![
+            Record::measured("n1", 35, "经 mihomo 测速"),
+            Record::failed("n2", "节点不可达"),
+        ];
+        assert!(overlay_records(&mut groups, &records));
+        let hk_member = &groups[0].members[0];
+        assert_eq!(hk_member.nodes[0].delay, Some(35));
+        assert_eq!(hk_member.nodes[1].delay, None);
+        // Without a record of the exit group itself its delay follows the
+        // current node.
+        assert_eq!(hk_member.delay, Some(35));
+        assert_eq!(groups[0].delay, Some(35));
+        let records = vec![Record::measured("香港", 48, "经 mihomo 测速")];
+        assert!(overlay_records(&mut groups, &records));
+        assert_eq!(groups[0].members[0].delay, Some(48));
+        assert_eq!(groups[0].delay, Some(48));
+        assert!(!overlay_records(&mut groups, &records));
+    }
+
+    #[test]
+    fn a_test_target_can_be_an_exit_group_held_by_a_policy_group() {
+        let default = selector("默认节点", Some("香港"), &["香港", "直连"]);
+        let hk = url_test("香港", Some("n1"), None, &["n1", "n2"]);
+        let n1 = node("n1", "Vless", Some(40));
+        let n2 = node("n2", "Vless", Some(60));
+        let direct = node("直连", "Direct", None);
+        let groups = build_groups(&[default, hk, n1, n2, direct], &[meta("默认节点", None)]);
+        let exit = find_test_target(&groups, "香港").expect("the exit group");
+        assert_eq!(exit.name, "香港");
+        assert_eq!(exit.members, vec!["n1".to_string(), "n2".to_string()]);
+        assert_eq!(exit.current.as_deref(), Some("n1"));
+        let top = find_test_target(&groups, "默认节点").expect("the policy group");
+        assert_eq!(top.members, vec!["香港".to_string(), "直连".to_string()]);
+        assert_eq!(top.current.as_deref(), Some("香港"));
+        assert!(find_test_target(&groups, "missing").is_none());
+        assert_eq!(group_current_label(&groups[0]), "香港 · n1");
+        let direct_only = selector("直连组", Some("直连"), &["直连"]);
+        let direct = node("直连", "Direct", None);
+        let groups = build_groups(&[direct_only, direct], &[meta("直连组", None)]);
+        assert_eq!(group_current_label(&groups[0]), "直连");
+        let none = selector("无当前", None, &["直连"]);
+        let direct = node("直连", "Direct", None);
+        let groups = build_groups(&[none, direct], &[meta("无当前", None)]);
+        assert_eq!(group_current_label(&groups[0]), "未选择");
     }
 }

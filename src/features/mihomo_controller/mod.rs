@@ -656,6 +656,11 @@ impl CoreProxy {
     }
 }
 
+/// A member name the core wrote; an empty one means it has no such member.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
 /// One proxy of the core, as the answer of `GET /proxies` is written.
 ///
 /// Every field is optional ✓: the core does not write all of them every time ✓.
@@ -697,9 +702,12 @@ impl ProxyEntryBody {
         CoreProxy {
             name,
             kind: self.kind,
-            now: self.now,
-            fixed: self.fixed,
-            empty_fallback: self.empty_fallback,
+            // The core writes an empty string when a group has no such
+            // member (a url-test group without a pinned node has `"fixed": ""`),
+            // so an empty value means there is no member at all.
+            now: non_empty(self.now),
+            fixed: non_empty(self.fixed),
+            empty_fallback: non_empty(self.empty_fallback),
             all: self.all,
             // The last measurement is the one the core has now ✓, and a delay
             // of zero means the node was not reached ✓.
@@ -1746,6 +1754,23 @@ mod tests {
         assert_eq!(group.all, ["HK 01", "HK 02", "DIRECT"]);
         assert_eq!(group.delay, Some(88));
         assert!(group.is_group());
+    }
+
+    #[test]
+    fn an_empty_selection_of_the_core_is_read_as_no_member() {
+        let body = r#"{"proxies":{
+            "香港": {"type":"URLTest","now":"HK 01","fixed":"","all":["HK 01","HK 02"]},
+            "直连组": {"type":"Selector","now":"","fixed":"","emptyFallback":"DIRECT","all":["DIRECT"]}
+        }}"#;
+        let mut proxies = parse_proxies(body).unwrap();
+        proxies.sort_by(|left, right| left.name.cmp(&right.name));
+        let url_test = proxies.iter().find(|proxy| proxy.name == "香港").unwrap();
+        assert_eq!(url_test.now.as_deref(), Some("HK 01"));
+        assert!(url_test.fixed.is_none(), "an empty fixed is no fixed node");
+        let selector = proxies.iter().find(|proxy| proxy.name == "直连组").unwrap();
+        assert!(selector.now.is_none());
+        assert!(selector.fixed.is_none());
+        assert_eq!(selector.empty_fallback.as_deref(), Some("DIRECT"));
     }
 
     #[test]

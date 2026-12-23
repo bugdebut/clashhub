@@ -15,7 +15,8 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleGroup};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -29,7 +30,7 @@ use crate::features::panel::controls::{
     self, ControlAction, CoreMode, PanelControlsState, CONTROLS_HEIGHT,
 };
 use crate::features::panel::group_icons;
-use crate::features::panel::groups::{self, PanelGroup, PanelGroupsState, GROUPS_HEIGHT};
+use crate::features::panel::groups::{self, PanelGroupsState, GROUPS_HEIGHT};
 use crate::features::panel::{self, PanelItem};
 use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
@@ -51,6 +52,28 @@ const PADDING: f32 = 16.0;
 const SECTION_PADDING: f32 = 8.0;
 /// The thickness of the line between two sections.
 const DIVIDER_HEIGHT: f32 = 1.0;
+/// The gap between two rows of a list.
+const LIST_GAP: f32 = 4.0;
+/// The height of the content of one policy group row: two lines of text with
+/// their gap and padding.
+const GROUP_ROW_HEIGHT: f32 = 50.0;
+/// The height of one item of the group list: the row, the gap, the divider
+/// between two groups and the gap after it. Uniform-list items must all have
+/// the same height.
+const GROUP_ITEM_HEIGHT: f32 = GROUP_ROW_HEIGHT + LIST_GAP * 2.0 + DIVIDER_HEIGHT;
+/// The height of the content of one member row: two lines of text for an exit
+/// group (its name and the node it points at) with room for the buttons beside
+/// them.
+const MEMBER_ROW_HEIGHT: f32 = 44.0;
+/// The height of one item of the member list: the row and the gap after it.
+const MEMBER_ITEM_HEIGHT: f32 = MEMBER_ROW_HEIGHT + LIST_GAP;
+/// The strip on the right of a list for the scrollbar. The scrollbar sits in
+/// it, so it never covers the names or the delays; the default track of the
+/// scrollbar is 16 pixels wide.
+const SCROLLBAR_GUTTER: f32 = 16.0;
+/// The strip has to hold the track of the scrollbar without covering the
+/// content beside it.
+const _: () = assert!(SCROLLBAR_GUTTER >= 16.0);
 /// The space between the icon of the menu bar and the panel.
 const GAP: f32 = 6.0;
 /// The space between the icon of the menu bar and the edge of the panel.
@@ -335,6 +358,10 @@ struct PanelView {
     /// It has to live as long as the panel: dropping it would stop the
     /// program from hearing anything.
     activation: Option<Subscription>,
+    /// Where the list of the policy groups is scrolled to.
+    group_scroll: UniformListScrollHandle,
+    /// Where the list of the members of the open group is scrolled to.
+    member_scroll: UniformListScrollHandle,
 }
 
 impl PanelView {
@@ -342,6 +369,8 @@ impl PanelView {
         Self {
             was_active: false,
             activation: None,
+            group_scroll: UniformListScrollHandle::new(),
+            member_scroll: UniformListScrollHandle::new(),
         }
     }
 }
@@ -395,7 +424,12 @@ impl Render for PanelView {
         sections.push(
             div()
                 .px(px(SECTION_PADDING))
-                .child(groups_view(&groups_state, cx))
+                .child(groups_view(
+                    &groups_state,
+                    &self.group_scroll,
+                    &self.member_scroll,
+                    cx,
+                ))
                 .into_any_element(),
         );
 
@@ -586,7 +620,7 @@ fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement
 }
 
 /// The delay of a member as text and the colour of its band.
-fn delay_style(delay: Option<u64>, cx: &mut Context<PanelView>) -> (String, Hsla) {
+fn delay_style(delay: Option<u64>, cx: &mut App) -> (String, Hsla) {
     let color = match delay {
         Some(ms) => match band(Duration::from_millis(ms)) {
             Band::Fast => cx.theme().success,
@@ -772,7 +806,12 @@ fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> Any
 ///
 /// One group can be opened to show its members: the members can be picked and
 /// the group tested without opening the main window.
-fn groups_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> AnyElement {
+fn groups_view(
+    state: &PanelGroupsState,
+    group_scroll: &UniformListScrollHandle,
+    member_scroll: &UniformListScrollHandle,
+    cx: &mut Context<PanelView>,
+) -> AnyElement {
     let refreshing = state.loading;
     let header = div()
         .flex()
@@ -789,13 +828,13 @@ fn groups_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> AnyElem
                 .loading(refreshing)
                 .on_click(|_, _, cx| groups::refresh(cx)),
         );
-    let body = match state
+    let opened = state
         .expanded
         .as_deref()
-        .and_then(|name| state.groups.iter().find(|group| group.name == name))
-    {
-        Some(group) => group_detail_view(state, group, cx),
-        None => group_list_view(state, cx),
+        .and_then(|name| state.groups.iter().position(|group| group.name == name));
+    let body = match opened {
+        Some(index) => group_detail_view(state, index, member_scroll, cx),
+        None => group_list_view(state, group_scroll, member_scroll, cx),
     };
     div()
         .flex()
@@ -809,11 +848,23 @@ fn groups_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> AnyElem
 }
 
 /// The policy groups: every group with the member it points at.
-fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> AnyElement {
+///
+/// The list is virtualized: only the rows in view are rendered. Every item is
+/// one row tall plus the gap, the divider between two groups and the gap after
+/// it, so the uniform list can lay the items out without measuring them. The
+/// scrollbar lives in its own strip on the right, so it never covers the names
+/// or the delays.
+fn group_list_view(
+    state: &PanelGroupsState,
+    scroll: &UniformListScrollHandle,
+    member_scroll: &UniformListScrollHandle,
+    cx: &mut Context<PanelView>,
+) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let danger = cx.theme().danger;
     let accent = cx.theme().accent;
     let radius = cx.theme().radius;
+    let border = cx.theme().border;
     let mut content = div()
         .id(SharedString::from("panel-group-list"))
         .flex()
@@ -836,85 +887,125 @@ fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> Any
             .child(div().text_xs().text_color(muted).child(message))
             .into_any_element();
     }
-    let mut rows: Vec<AnyElement> = Vec::new();
-    for (index, group) in state.groups.iter().enumerate() {
-        // A line between two groups keeps the groups apart at a glance.
-        if index > 0 {
-            rows.push(section_divider(cx));
-        }
-        let name = group.name.clone();
-        let current = group
-            .current
-            .clone()
-            .unwrap_or_else(|| "未选择".to_string());
-        let (delay, color) = delay_style(group.delay, cx);
-        let icon = group_icons::icon(group.icon.as_deref(), GROUP_ICON_SIZE, cx);
-        rows.push(
-            div()
-                .id(SharedString::from(format!("panel-group-{}", group.name)))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .py_1p5()
-                .rounded(radius)
-                .cursor_pointer()
-                .hover(|this| this.bg(accent.opacity(0.08)))
-                .on_click(move |_, _, cx| groups::expand(cx, name.clone()))
-                .child(icon)
-                .child(
-                    div()
+    let groups = state.groups.clone();
+    let count = groups.len();
+    let reset_members = member_scroll.clone();
+    let list = uniform_list(
+        SharedString::from("panel-group-scroll"),
+        count,
+        move |range, _window, cx| {
+            range
+                .map(|index| {
+                    let group = &groups[index];
+                    let name = group.name.clone();
+                    let current = groups::group_current_label(group);
+                    let (delay, color) = delay_style(group.delay, cx);
+                    let icon = group_icons::icon(group.icon.as_deref(), GROUP_ICON_SIZE, cx);
+                    let last = index + 1 == count;
+                    let row = div()
+                        .id(SharedString::from(format!("panel-group-{}", group.name)))
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .flex_1()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .h(px(GROUP_ROW_HEIGHT))
+                        .w_full()
                         .min_w_0()
+                        .rounded(radius)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(accent.opacity(0.08)))
+                        .on_click({
+                            let member_scroll = reset_members.clone();
+                            move |_, _, cx| {
+                                member_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                groups::expand(cx, name.clone());
+                            }
+                        })
+                        .child(icon)
                         .child(
                             div()
-                                .text_sm()
-                                .font_medium()
-                                .truncate()
-                                .child(group.name.clone()),
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .truncate()
+                                        .child(group.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(format!("当前：{current}")),
+                                ),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(muted)
-                                .truncate()
-                                .child(format!("当前：{current}")),
-                        ),
-                )
-                .child(
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .child(div().text_xs().text_color(color).child(delay))
+                                .child(div().text_sm().text_color(muted).child("›")),
+                        );
                     div()
+                        .h(px(GROUP_ITEM_HEIGHT))
+                        .w_full()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .child(div().text_xs().text_color(color).child(delay))
-                        .child(div().text_sm().text_color(muted).child("›")),
-                )
-                .into_any_element(),
-        );
-    }
+                        .flex_col()
+                        .child(row)
+                        .child(div().h(px(LIST_GAP)).flex_shrink_0())
+                        .child(
+                            div()
+                                .h(px(DIVIDER_HEIGHT))
+                                .w_full()
+                                .flex_shrink_0()
+                                .when(!last, |this| this.bg(border)),
+                        )
+                        .child(div().h(px(LIST_GAP)).flex_shrink_0())
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .track_scroll(scroll)
+    .flex_1()
+    .min_w_0()
+    .h_full();
     content
         .child(
-            div()
-                .id(SharedString::from("panel-group-scroll"))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .children(rows),
+            div().flex().flex_1().min_h_0().w_full().child(list).child(
+                div()
+                    .relative()
+                    .w(px(SCROLLBAR_GUTTER))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(
+                        Scrollbar::vertical(scroll)
+                            .id(SharedString::from("panel-group-scrollbar"))
+                            .viewport_from_layout(),
+                    ),
+            ),
         )
         .into_any_element()
 }
 
 /// One open policy group: its members can be picked and the group tested.
+///
+/// The members are a virtualized list as well: only the rows in view are
+/// rendered, every item is one row tall plus the gap after it, and the
+/// scrollbar sits in its own strip on the right. A member that is an exit
+/// group shows the node it points at, can be tested on its own and opens a
+/// submenu of its nodes to pick one by hand.
 fn group_detail_view(
     state: &PanelGroupsState,
-    group: &PanelGroup,
+    index: usize,
+    scroll: &UniformListScrollHandle,
     cx: &mut Context<PanelView>,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
@@ -923,8 +1014,9 @@ fn group_detail_view(
     let radius = cx.theme().radius;
     let primary = cx.theme().primary;
     let foreground = cx.theme().foreground;
-    let testing = state.testing.as_deref() == Some(group.name.as_str());
-    let can_test = state.testing.is_none();
+    let groups = state.groups.clone();
+    let group = &groups[index];
+    let testing = state.testing.iter().any(|name| name == &group.name);
     let test_name = group.name.clone();
     let icon = group_icons::icon(group.icon.as_deref(), GROUP_ICON_SIZE, cx);
     let top = div()
@@ -964,16 +1056,14 @@ fn group_detail_view(
                 .icon(IconName::Gauge)
                 .tooltip(if testing { "测速中" } else { "测速" })
                 .loading(testing)
+                .disabled(testing)
                 .on_click(move |_, _, cx| {
-                    if can_test {
+                    if !testing {
                         groups::test_group(cx, test_name.clone());
                     }
                 }),
         );
-    let current = group
-        .current
-        .clone()
-        .unwrap_or_else(|| "未选择".to_string());
+    let current = groups::group_current_label(group);
     let current_line = div()
         .flex()
         .items_center()
@@ -1009,73 +1099,215 @@ fn group_detail_view(
             .child(div().text_xs().text_color(muted).child("这个组没有成员。"))
             .into_any_element();
     }
-    let rows = group.members.iter().map(|member| {
-        let selected = group.current.as_deref() == Some(member.name.as_str());
-        let selecting = state.selecting.as_deref() == Some(member.name.as_str());
-        let member_name = member.name.clone();
-        let group_name = group.name.clone();
-        let (delay, color) = delay_style(member.delay, cx);
-        let name_color = if selected {
-            primary
-        } else if member.alive {
-            foreground
-        } else {
-            muted
-        };
-        let right: AnyElement = if selecting {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child("切换中…")
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .flex_shrink_0()
-                .child(div().text_xs().text_color(color).child(delay))
-                .children(selected.then(|| div().text_xs().text_color(primary).child("✓")))
-                .into_any_element()
-        };
-        div()
-            .id(SharedString::from(format!(
-                "panel-member-{}-{}",
-                group.name, member.name
-            )))
-            .flex()
-            .items_center()
-            .gap_2()
-            .py_1p5()
-            .rounded(radius)
-            .cursor_pointer()
-            .when(selected, |this| this.bg(accent.opacity(0.14)))
-            .hover(|this| this.bg(accent.opacity(0.08)))
-            .on_click(move |_, _, cx| {
-                groups::select_member(cx, group_name.clone(), member_name.clone())
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .truncate()
-                    .text_color(name_color)
-                    .child(member.name.clone()),
-            )
-            .child(right)
-    });
+    let count = group.members.len();
+    let selecting = state.selecting.clone();
+    let testing_target = state.testing.clone();
+    let list = uniform_list(
+        SharedString::from("panel-group-members"),
+        count,
+        move |range, _window, cx| {
+            range
+                .map(|member_index| {
+                    let group = &groups[index];
+                    let member = &group.members[member_index];
+                    let selected = group.current.as_deref() == Some(member.name.as_str());
+                    let selecting_this = selecting.as_ref().is_some_and(|state| {
+                        (state.group == group.name && state.member == member.name)
+                            || (member.is_group && state.group == member.name)
+                    });
+                    let testing_this = testing_target.iter().any(|name| name == &member.name);
+                    let member_name = member.name.clone();
+                    let group_name = group.name.clone();
+                    let (delay, color) = delay_style(member.delay, cx);
+                    let name_color = if selected {
+                        primary
+                    } else if member.alive {
+                        foreground
+                    } else {
+                        muted
+                    };
+                    let right: AnyElement = if selecting_this {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("切换中…")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(div().text_xs().text_color(color).child(delay))
+                            .children(
+                                selected.then(|| div().text_xs().text_color(primary).child("✓")),
+                            )
+                            .into_any_element()
+                    };
+                    let mut pick = div()
+                        .id(SharedString::from(format!(
+                            "panel-member-pick-{}-{}",
+                            group.name, member.name
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            groups::select_member(cx, group_name.clone(), member_name.clone());
+                        });
+                    if member.is_group {
+                        let current = member
+                            .current
+                            .clone()
+                            .unwrap_or_else(|| "未选择".to_string());
+                        pick = pick.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .truncate()
+                                        .text_color(name_color)
+                                        .child(member.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(format!("当前：{current}")),
+                                ),
+                        );
+                    } else {
+                        pick = pick.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .truncate()
+                                .text_color(name_color)
+                                .child(member.name.clone()),
+                        );
+                    }
+                    pick = pick.child(right);
+                    let mut row = div()
+                        .id(SharedString::from(format!(
+                            "panel-member-{}-{}",
+                            group.name, member.name
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(MEMBER_ROW_HEIGHT))
+                        .w_full()
+                        .min_w_0()
+                        .rounded(radius)
+                        .when(selected, |this| this.bg(accent.opacity(0.14)))
+                        .hover(|this| this.bg(accent.opacity(0.08)))
+                        .child(pick);
+                    if member.is_group {
+                        let test_exit_name = member.name.clone();
+                        let test_button = Button::new(SharedString::from(format!(
+                            "panel-exit-test-{}-{}",
+                            group.name, member.name
+                        )))
+                        .secondary()
+                        .small()
+                        .icon(IconName::Gauge)
+                        .tooltip(if testing_this {
+                            "测速中"
+                        } else {
+                            "单独测速"
+                        })
+                        .loading(testing_this)
+                        .disabled(testing_this)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if !testing_this {
+                                groups::test_exit(cx, test_exit_name.clone());
+                            }
+                        });
+                        let exit_name = member.name.clone();
+                        let nodes = member.nodes.clone();
+                        let current_node = member.current.clone();
+                        let menu_button = Button::new(SharedString::from(format!(
+                            "panel-exit-menu-{}-{}",
+                            group.name, member.name
+                        )))
+                        .secondary()
+                        .small()
+                        .icon(IconName::ChevronDown)
+                        .tooltip("选择节点")
+                        .dropdown_menu(move |menu, _window, _cx| {
+                            let exit_name = exit_name.clone();
+                            let nodes = nodes.clone();
+                            let current_node = current_node.clone();
+                            if nodes.is_empty() {
+                                return menu
+                                    .item(PopupMenuItem::new("没有可选的节点").disabled(true));
+                            }
+                            let mut menu = menu;
+                            for node in &nodes {
+                                let node_name = node.name.clone();
+                                let selected = current_node.as_deref() == Some(node.name.as_str());
+                                let exit_name = exit_name.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(node.name.clone())
+                                        .checked(selected)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            groups::select_member(
+                                                cx,
+                                                exit_name.clone(),
+                                                node_name.clone(),
+                                            );
+                                        }),
+                                );
+                            }
+                            menu
+                        });
+                        row = row.child(test_button).child(menu_button);
+                    }
+                    div()
+                        .h(px(MEMBER_ITEM_HEIGHT))
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(row)
+                        .child(div().h(px(LIST_GAP)).flex_shrink_0())
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .track_scroll(scroll)
+    .flex_1()
+    .min_w_0()
+    .h_full();
     content
         .child(
-            div()
-                .id(SharedString::from("panel-group-members"))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .children(rows),
+            div().flex().flex_1().min_h_0().w_full().child(list).child(
+                div()
+                    .relative()
+                    .w(px(SCROLLBAR_GUTTER))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(
+                        Scrollbar::vertical(scroll)
+                            .id(SharedString::from("panel-group-members-scrollbar"))
+                            .viewport_from_layout(),
+                    ),
+            ),
         )
         .into_any_element()
 }
@@ -1108,7 +1340,8 @@ mod tests {
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
         anchored_on, centered_on, item_height, panel_height, PanelItem, CONTROLS_HEIGHT,
-        DIVIDER_HEIGHT, GAP, GAP_BETWEEN, GROUPS_HEIGHT, PADDING, SIDE_GAP, WIDTH,
+        DIVIDER_HEIGHT, GAP, GAP_BETWEEN, GROUPS_HEIGHT, GROUP_ITEM_HEIGHT, GROUP_ROW_HEIGHT,
+        LIST_GAP, MEMBER_ITEM_HEIGHT, MEMBER_ROW_HEIGHT, PADDING, SIDE_GAP, WIDTH,
     };
     use gpui_kit::{point, px, size, Bounds, Size};
 
@@ -1186,6 +1419,20 @@ mod tests {
                 + DIVIDER_HEIGHT * 4.0
                 + GAP_BETWEEN * 8.0
         );
+    }
+
+    #[test]
+    fn the_list_rows_keep_a_uniform_height_and_leave_room_for_the_scrollbar() {
+        // A uniform list measures the first item and lays every other item out
+        // with the same height: the row, the gap, the divider and the gap.
+        assert_eq!(
+            GROUP_ITEM_HEIGHT,
+            GROUP_ROW_HEIGHT + LIST_GAP * 2.0 + DIVIDER_HEIGHT
+        );
+        assert_eq!(MEMBER_ITEM_HEIGHT, MEMBER_ROW_HEIGHT + LIST_GAP);
+        // The scrollbar is 16 points wide; the strip beside the list holds it
+        // without covering the content (checked at compile time beside the
+        // constant).
     }
 
     #[test]
