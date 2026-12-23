@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleGroup};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Disableable as _;
@@ -35,7 +35,7 @@ use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
 
 /// The width of the panel.
-const WIDTH: f32 = 320.0;
+const WIDTH: f32 = 336.0;
 /// The height of the item of the report: the address is big and the score has
 /// the band beside it, so the item is taller than the others.
 const REPORT_HEIGHT: f32 = 70.0;
@@ -43,10 +43,14 @@ const REPORT_HEIGHT: f32 = 70.0;
 const TRAFFIC_HEIGHT: f32 = 60.0;
 /// The height of the item of the memory: one line of text.
 const MEMORY_HEIGHT: f32 = 24.0;
-/// The space between the items.
-const GAP_BETWEEN: f32 = 12.0;
+/// The space between the items and the dividers of the sections.
+const GAP_BETWEEN: f32 = 8.0;
 /// The space around the items.
 const PADDING: f32 = 16.0;
+/// The space between the edge of a section and the content inside it.
+const SECTION_PADDING: f32 = 8.0;
+/// The thickness of the line between two sections.
+const DIVIDER_HEIGHT: f32 = 1.0;
 /// The space between the icon of the menu bar and the panel.
 const GAP: f32 = 6.0;
 /// The space between the icon of the menu bar and the edge of the panel.
@@ -233,14 +237,17 @@ fn tray_anchor(cx: &mut App) -> Option<Bounds<Pixels>> {
 /// The height of the panel with the given items, the controls and the policy
 /// groups.
 ///
-/// The controls sit under the items and the policy groups under the controls;
-/// both keep a fixed height, so there is a gap between every pair of them.
+/// The sections are the enabled items, the controls and the policy groups:
+/// every pair of sections has a divider between them, and the flex column of
+/// the panel keeps `GAP_BETWEEN` around every child (sections and dividers).
 fn panel_height(items: &[PanelItem]) -> f32 {
+    let count = items.len();
     PADDING * 2.0
         + items.iter().map(|item| item_height(*item)).sum::<f32>()
         + CONTROLS_HEIGHT
         + GROUPS_HEIGHT
-        + GAP_BETWEEN * (items.len() + 1) as f32
+        + DIVIDER_HEIGHT * (count + 1) as f32
+        + GAP_BETWEEN * (count * 2 + 2) as f32
 }
 
 /// The height of one item of the panel.
@@ -365,6 +372,33 @@ impl Render for PanelView {
         let controls_state = cx.default_global::<PanelControlsState>().clone();
         let groups_state = cx.default_global::<PanelGroupsState>().clone();
 
+        // The sections are the enabled items, the controls and the policy
+        // groups; a line sits between every pair of them, and the content of
+        // every section starts at the same left edge.
+        let mut sections: Vec<AnyElement> = Vec::new();
+        for item in &items {
+            sections.push(
+                div()
+                    .px(px(SECTION_PADDING))
+                    .child(item_view(*item, &report, &stats, cx))
+                    .into_any_element(),
+            );
+            sections.push(section_divider(cx));
+        }
+        sections.push(
+            div()
+                .px(px(SECTION_PADDING))
+                .child(controls_view(&controls_state, cx))
+                .into_any_element(),
+        );
+        sections.push(section_divider(cx));
+        sections.push(
+            div()
+                .px(px(SECTION_PADDING))
+                .child(groups_view(&groups_state, cx))
+                .into_any_element(),
+        );
+
         div()
             .flex()
             .flex_col()
@@ -373,15 +407,19 @@ impl Render for PanelView {
             .py(px(PADDING))
             .bg(cx.theme().background)
             .rounded(cx.theme().radius_lg)
-            .children(
-                items
-                    .into_iter()
-                    .map(|item| item_view(item, &report, &stats, cx)),
-            )
-            .child(controls_view(&controls_state, cx))
-            .child(groups_view(&groups_state, cx))
+            .children(sections)
             .into_any_element()
     }
+}
+
+/// The line between two sections of the panel.
+fn section_divider(cx: &mut Context<PanelView>) -> AnyElement {
+    div()
+        .w_full()
+        .h(px(DIVIDER_HEIGHT))
+        .flex_shrink_0()
+        .bg(cx.theme().border)
+        .into_any_element()
 }
 
 /// One item of the panel: what it says.
@@ -394,11 +432,45 @@ fn item_view(
     match item {
         PanelItem::Report => report_view(report, cx),
         PanelItem::Traffic => traffic_view(stats, cx),
-        PanelItem::Memory => div()
-            .text_sm()
-            .child(core_charts::memory_text(stats))
-            .into_any_element(),
+        PanelItem::Memory => memory_view(stats, cx),
     }
+}
+
+/// The memory the core takes: its label on the left and the value on the
+/// right, aligned with the other rows of the panel.
+fn memory_view(stats: &StatsState, cx: &mut Context<PanelView>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    if stats.error.is_none() {
+        if let Some(memory) = stats.memory.last() {
+            return div()
+                .h(px(MEMORY_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().text_xs().text_color(muted).child("内核占用"))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(foreground)
+                        .child(core_charts::format_bytes(memory.inuse as f64)),
+                )
+                .into_any_element();
+        }
+    }
+    div()
+        .h(px(MEMORY_HEIGHT))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(core_charts::memory_text(stats)),
+        )
+        .into_any_element()
 }
 
 /// The traffic of the core: a small plot of it, and the rates of the moment.
@@ -464,16 +536,18 @@ fn report_view(state: &IpReportState, cx: &mut Context<PanelView>) -> AnyElement
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_3()
+                .gap_2()
                 .min_w_0()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_xl()
                         .font_semibold()
                         .truncate()
                         .child(report.ip.clone()),
                 )
-                .child(ip_report::risk_with_band(report, cx)),
+                .child(ip_report::risk_compact(report, cx)),
         )
         .child(
             div()
@@ -524,6 +598,43 @@ fn delay_style(delay: Option<u64>, cx: &mut Context<PanelView>) -> (String, Hsla
     (groups::delay_label(delay), color)
 }
 
+/// One switch of the controls: its label on the left of its half and the
+/// switch on the right, so the two halves line up with the rest of the panel.
+fn switch_column(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    disabled: bool,
+    cx: &mut Context<PanelView>,
+    on_change: fn(&mut gpui_kit::App, bool),
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(if checked { foreground } else { muted })
+                .child(label),
+        )
+        .child(
+            Switch::new(SharedString::from(id))
+                .small()
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(label)
+                .on_click(move |checked, _, cx| on_change(cx, *checked)),
+        )
+        .into_any_element()
+}
+
 /// The controls of the panel: TUN, the system proxy, the mode of the core,
 /// and the two things the core can be asked to do.
 ///
@@ -531,103 +642,63 @@ fn delay_style(delay: Option<u64>, cx: &mut Context<PanelView>) -> (String, Hsla
 /// so the panel does not jump when an action finishes.
 fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let foreground = cx.theme().foreground;
-    let primary = cx.theme().primary;
-    let accent = cx.theme().accent;
-    let radius = cx.theme().radius;
     let danger = cx.theme().danger;
     let busy = state.busy.is_some();
 
-    let tun_on = state.tun;
-    let proxy_on = state.system_proxy;
     let first_row = div()
         .flex()
         .items_center()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    Switch::new(SharedString::from("panel-tun-switch"))
-                        .small()
-                        .checked(tun_on)
-                        .disabled(busy)
-                        .accessibility_label("TUN")
-                        .on_click(|checked, _, cx| controls::set_tun(cx, *checked)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if tun_on { foreground } else { muted })
-                        .child(format!("TUN {}", if tun_on { "开" } else { "关" })),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    Switch::new(SharedString::from("panel-proxy-switch"))
-                        .small()
-                        .checked(proxy_on)
-                        .disabled(busy)
-                        .accessibility_label("系统代理")
-                        .on_click(|checked, _, cx| controls::set_system_proxy(cx, *checked)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if proxy_on { foreground } else { muted })
-                        .child(format!("系统代理 {}", if proxy_on { "开" } else { "关" })),
-                ),
-        );
+        .gap_3()
+        .child(switch_column(
+            "panel-tun-switch",
+            "TUN",
+            state.tun,
+            busy,
+            cx,
+            controls::set_tun,
+        ))
+        .child(switch_column(
+            "panel-proxy-switch",
+            "系统代理",
+            state.system_proxy,
+            busy,
+            cx,
+            controls::set_system_proxy,
+        ));
 
     let modes = CoreMode::ALL.into_iter().map(|mode| {
-        let selected = state.mode == Some(mode);
-        div()
-            .id(SharedString::from(format!("panel-mode-{}", mode.as_str())))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_1()
-            .py_1()
-            .rounded(radius)
-            .cursor_pointer()
-            .text_xs()
-            .when(selected, |this| {
-                this.bg(accent.opacity(0.16))
-                    .text_color(primary)
-                    .font_medium()
-            })
-            .when(!selected, |this| {
-                this.text_color(foreground)
-                    .hover(|this| this.bg(accent.opacity(0.08)))
-            })
-            .child(mode.label())
-            .on_click(move |_, _, cx| controls::set_mode(cx, mode))
+        Toggle::new(SharedString::from(format!("panel-mode-{}", mode.as_str())))
+            .label(mode.label())
+            .checked(state.mode == Some(mode))
+            .min_w(px(52.))
     });
+    let mode_group = ToggleGroup::new("panel-mode-group")
+        .segmented()
+        .single()
+        .small()
+        .disabled(busy)
+        .accessibility_label("核心模式")
+        .children(modes)
+        .on_click(|checks, _, cx| {
+            let selected = checks.iter().position(|checked| *checked);
+            if let Some(mode) = selected.and_then(|index| CoreMode::ALL.get(index).copied()) {
+                controls::set_mode(cx, mode);
+            }
+        });
     let second_row = div()
         .flex()
         .items_center()
+        .justify_between()
         .gap_2()
         .child(
             div()
                 .text_xs()
-                .text_color(muted)
+                .font_medium()
                 .flex_shrink_0()
+                .text_color(muted)
                 .child("模式"),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .flex_1()
-                .child(div().flex().items_center().gap_1().flex_1().children(modes)),
-        );
+        .child(mode_group);
 
     let reload_busy = state.busy == Some(ControlAction::Reload);
     let restart_busy = state.busy == Some(ControlAction::Restart);
@@ -636,23 +707,30 @@ fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> Any
         .items_center()
         .gap_2()
         .child(
-            Button::new("panel-reload")
-                .ghost()
-                .small()
-                .label("重载配置")
-                .icon(IconName::RefreshCw)
-                .loading(reload_busy)
-                .disabled(busy)
-                .on_click(|_, _, cx| controls::reload(cx)),
+            div().flex_1().child(
+                Button::new("panel-reload")
+                    .secondary()
+                    .small()
+                    .w_full()
+                    .label("重载配置")
+                    .icon(IconName::RefreshCw)
+                    .loading(reload_busy)
+                    .disabled(busy)
+                    .on_click(|_, _, cx| controls::reload(cx)),
+            ),
         )
         .child(
-            Button::new("panel-restart")
-                .ghost()
-                .small()
-                .label("重启核心")
-                .loading(restart_busy)
-                .disabled(busy)
-                .on_click(|_, _, cx| controls::restart(cx)),
+            div().flex_1().child(
+                Button::new("panel-restart")
+                    .secondary()
+                    .small()
+                    .w_full()
+                    .label("重启核心")
+                    .icon(IconName::RotateCw)
+                    .loading(restart_busy)
+                    .disabled(busy)
+                    .on_click(|_, _, cx| controls::restart(cx)),
+            ),
         );
 
     let (note, note_color) = if let Some(error) = state.error.as_deref() {
@@ -667,10 +745,13 @@ fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> Any
         (String::new(), muted)
     };
     let fourth_row = div()
+        .h(px(16.))
+        .w_full()
+        .flex()
+        .items_center()
         .text_xs()
         .text_color(note_color)
-        .truncate()
-        .child(note);
+        .child(div().min_w_0().truncate().child(note));
 
     div()
         .id(SharedString::from("panel-controls"))
@@ -678,6 +759,7 @@ fn controls_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> Any
         .flex_col()
         .justify_between()
         .h(px(CONTROLS_HEIGHT))
+        .w_full()
         .flex_shrink_0()
         .child(first_row)
         .child(second_row)
@@ -700,7 +782,7 @@ fn groups_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> AnyElem
         .child(div().text_sm().font_semibold().child("策略组"))
         .child(
             Button::new("panel-groups-refresh")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(IconName::RefreshCw)
                 .tooltip("刷新策略组")
@@ -754,20 +836,11 @@ fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> Any
             .child(div().text_xs().text_color(muted).child(message))
             .into_any_element();
     }
-    let border = cx.theme().border;
     let mut rows: Vec<AnyElement> = Vec::new();
     for (index, group) in state.groups.iter().enumerate() {
         // A line between two groups keeps the groups apart at a glance.
         if index > 0 {
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("panel-group-divider-{index}")))
-                    .h(px(1.))
-                    .mx(px(1.))
-                    .flex_shrink_0()
-                    .bg(border)
-                    .into_any_element(),
-            );
+            rows.push(section_divider(cx));
         }
         let name = group.name.clone();
         let current = group
@@ -783,7 +856,6 @@ fn group_list_view(state: &PanelGroupsState, cx: &mut Context<PanelView>) -> Any
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_2()
                 .py_1p5()
                 .rounded(radius)
                 .cursor_pointer()
@@ -861,7 +933,7 @@ fn group_detail_view(
         .gap_1()
         .child(
             Button::new("panel-group-back")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(IconName::ArrowLeft)
                 .tooltip("返回")
@@ -887,7 +959,7 @@ fn group_detail_view(
         )
         .child(
             Button::new("panel-group-test")
-                .ghost()
+                .secondary()
                 .small()
                 .icon(IconName::Gauge)
                 .tooltip(if testing { "测速中" } else { "测速" })
@@ -974,7 +1046,6 @@ fn group_detail_view(
             .flex()
             .items_center()
             .gap_2()
-            .px_2()
             .py_1p5()
             .rounded(radius)
             .cursor_pointer()
@@ -1036,8 +1107,8 @@ mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
-        anchored_on, centered_on, item_height, panel_height, PanelItem, CONTROLS_HEIGHT, GAP,
-        GAP_BETWEEN, GROUPS_HEIGHT, PADDING, SIDE_GAP, WIDTH,
+        anchored_on, centered_on, item_height, panel_height, PanelItem, CONTROLS_HEIGHT,
+        DIVIDER_HEIGHT, GAP, GAP_BETWEEN, GROUPS_HEIGHT, PADDING, SIDE_GAP, WIDTH,
     };
     use gpui_kit::{point, px, size, Bounds, Size};
 
@@ -1058,9 +1129,9 @@ mod tests {
     fn the_panel_is_centered_on_the_icon() {
         let size = Size::new(px(WIDTH), px(200.));
         let place = centered_on(icon(876., 32., 30.), 1.0, size, display());
-        // The icon is at 876..908, so its middle is 892; the panel is 320
-        // wide, so it starts at 892 - 160.
-        assert_eq!(place.origin.x, px(732.));
+        // The icon is at 876..908, so its middle is 892; the panel is WIDTH
+        // wide, so it starts at 892 - WIDTH / 2.
+        assert_eq!(place.origin.x, px(892. - WIDTH / 2.0));
         assert_eq!(place.size, size);
     }
 
@@ -1101,7 +1172,8 @@ mod tests {
                 + item_height(PanelItem::Report)
                 + CONTROLS_HEIGHT
                 + GROUPS_HEIGHT
-                + GAP_BETWEEN * 2.0
+                + DIVIDER_HEIGHT * 2.0
+                + GAP_BETWEEN * 4.0
         );
         assert_eq!(
             panel_height(&[PanelItem::Report, PanelItem::Traffic, PanelItem::Memory]),
@@ -1111,7 +1183,8 @@ mod tests {
                 + item_height(PanelItem::Memory)
                 + CONTROLS_HEIGHT
                 + GROUPS_HEIGHT
-                + GAP_BETWEEN * 4.0
+                + DIVIDER_HEIGHT * 4.0
+                + GAP_BETWEEN * 8.0
         );
     }
 
