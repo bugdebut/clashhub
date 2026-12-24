@@ -35,6 +35,10 @@ use crate::features::panel::{self, PanelItem};
 use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
 
+/// Windows 上监听面板之外的鼠标按下，用来收起面板。
+#[cfg(target_os = "windows")]
+mod outside_click;
+
 /// The width of the panel.
 const WIDTH: f32 = 336.0;
 /// The height of the item of the report: the address is big and the score has
@@ -96,6 +100,9 @@ struct PanelTarget {
     /// loop, so its handle is not there yet; asking again would open a second
     /// one.
     opening: bool,
+    /// Windows 上监听面板之外的鼠标按下；面板关掉时丢掉它并停掉监听。
+    #[cfg(target_os = "windows")]
+    outside: Option<outside_click::Watcher>,
 }
 
 impl Global for PanelTarget {}
@@ -128,6 +135,10 @@ pub fn toggle_from_floating(cx: &mut App) {
 pub(crate) fn toggle_at(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
     let handle = cx.default_global::<PanelTarget>().window.take();
     if let Some(handle) = handle {
+        #[cfg(target_os = "windows")]
+        {
+            cx.default_global::<PanelTarget>().outside = None;
+        }
         // The window may be closed already; then a new one is opened.
         if handle
             .update(cx, |_, window, _| window.remove_window())
@@ -188,6 +199,10 @@ fn open(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
             cx.default_global::<PanelTarget>().window = Some(handle);
             cx.default_global::<PanelTarget>().opening = false;
             crate::features::panel::set_visible(cx, true);
+            #[cfg(target_os = "windows")]
+            {
+                watch_outside_clicks(cx);
+            }
             crate::app::sync_core_stats(cx);
         }),
         Err(error) => cx.update(|cx| {
@@ -197,6 +212,62 @@ fn open(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
         }),
     })
     .detach();
+}
+
+/// Windows 上监听面板之外的鼠标按下：面板打开后装上钩子，点击外面就收起。
+///
+/// 托盘触发的面板没有系统前台激活，窗口失焦回调收不到外部点击；这里用
+/// 低级鼠标钩子直接看真实按键，面板、面板弹出的菜单窗口和托盘图标本身
+/// 都不算外部点击。
+#[cfg(target_os = "windows")]
+fn watch_outside_clicks(cx: &mut App) {
+    use futures::StreamExt as _;
+
+    let Some(panel) = outside_click::panel_window() else {
+        crate::features::logging::warn("panel", "面板外点击监听没装上：找不到面板窗口");
+        return;
+    };
+    // 托盘图标和钩子坐标都是物理像素：直接按图标矩形排除，再次点击托盘
+    // 图标交给托盘的点击事件切换面板。
+    let tray = crate::tray::icon_rect(cx).map(|rect| outside_click::PixelRect {
+        left: rect.position.x.round() as i32,
+        top: rect.position.y.round() as i32,
+        right: (rect.position.x + rect.size.width as f64).round() as i32,
+        bottom: (rect.position.y + rect.size.height as f64).round() as i32,
+    });
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<()>();
+    let Some(watcher) = outside_click::watch(panel, tray, sender) else {
+        crate::features::logging::warn("panel", "面板外点击监听没装上：鼠标钩子注册失败");
+        return;
+    };
+    let handle = cx.default_global::<PanelTarget>().window;
+    cx.default_global::<PanelTarget>().outside = Some(watcher);
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while receiver.next().await.is_some() {
+            // 面板关掉前旧监听线程可能还有一次信号在路上：只收起这次
+            // 打开的那个窗口，别把刚重开的面板误关掉。
+            cx.update(|cx| {
+                if cx.default_global::<PanelTarget>().window == handle {
+                    close_from_outside_click(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// 点击面板外面时收起面板，清理和失焦收起时一样。
+#[cfg(target_os = "windows")]
+fn close_from_outside_click(cx: &mut App) {
+    let handle = cx.default_global::<PanelTarget>().window.take();
+    cx.default_global::<PanelTarget>().outside = None;
+    let Some(handle) = handle else {
+        return;
+    };
+    crate::features::logging::info("panel", "点击面板外，面板收起");
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    crate::features::panel::set_visible(cx, false);
+    crate::app::sync_core_stats(cx);
 }
 
 /// Where the panel is opened: beside the window that triggered it, or under
@@ -352,11 +423,16 @@ struct PanelView {
     /// not the active window any more then, and that is when it closes. The
     /// panel can also lose the focus right after it was opened (when the
     /// program was in the background), and that must not close it at once.
+    ///
+    /// Windows 不走这条路：托盘触发的面板拿不到前台激活，改由
+    /// `outside_click` 的鼠标钩子判断外部点击。
+    #[cfg(not(target_os = "windows"))]
     was_active: bool,
     /// The one that hears that the panel lost the focus.
     ///
     /// It has to live as long as the panel: dropping it would stop the
     /// program from hearing anything.
+    #[cfg(not(target_os = "windows"))]
     activation: Option<Subscription>,
     /// Where the list of the policy groups is scrolled to.
     group_scroll: UniformListScrollHandle,
@@ -367,7 +443,9 @@ struct PanelView {
 impl PanelView {
     fn new() -> Self {
         Self {
+            #[cfg(not(target_os = "windows"))]
             was_active: false,
+            #[cfg(not(target_os = "windows"))]
             activation: None,
             group_scroll: UniformListScrollHandle::new(),
             member_scroll: UniformListScrollHandle::new(),
@@ -376,24 +454,30 @@ impl PanelView {
 }
 
 impl Render for PanelView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Clicking somewhere else closes the panel: the panel is not the
-        // active window any more then.
-        if self.activation.is_none() {
-            self.activation = Some(cx.observe_window_activation(window, |view, window, cx| {
-                let active = window.is_window_active();
-                if view.was_active && !active {
-                    // The panel is closed, so it is not the panel of the
-                    // program any more.
-                    cx.default_global::<PanelTarget>().window = None;
-                    crate::features::panel::set_visible(cx, false);
-                    window.remove_window();
-                    crate::app::sync_core_stats(cx);
-                }
-                view.was_active = active;
-            }));
+        // active window any more then. Windows watches the mouse instead
+        // (`outside_click`), because a panel opened from the tray never
+        // becomes the active window in the first place.
+        #[cfg(not(target_os = "windows"))]
+        {
+            if self.activation.is_none() {
+                self.activation =
+                    Some(cx.observe_window_activation(_window, |view, window, cx| {
+                        let active = window.is_window_active();
+                        if view.was_active && !active {
+                            // The panel is closed, so it is not the panel of the
+                            // program any more.
+                            cx.default_global::<PanelTarget>().window = None;
+                            crate::features::panel::set_visible(cx, false);
+                            window.remove_window();
+                            crate::app::sync_core_stats(cx);
+                        }
+                        view.was_active = active;
+                    }));
+            }
+            self.was_active = _window.is_window_active();
         }
-        self.was_active = window.is_window_active();
 
         let items = panel::enabled_items(cx);
         let report = cx.default_global::<IpReportState>().clone();
