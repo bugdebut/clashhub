@@ -22,9 +22,6 @@ use crate::features::panel::group_icons;
 use crate::features::policy_groups::{self, PolicyGroupHeader};
 use crate::features::subscription_manager::store::default_database_path;
 
-/// The height of the whole section of the policy groups in the panel.
-pub const GROUPS_HEIGHT: f32 = 244.0;
-
 /// One node of an exit group, as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelNode {

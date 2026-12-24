@@ -1,9 +1,12 @@
 //! The panel of the icon in the menu bar.
 //!
-//! Clicking the icon opens this panel: a small window with a few things about
-//! the program at a glance — the report of the address the machine goes out by,
-//! the traffic of the core and the memory it takes. Which of them are shown is
-//! a preference of the program, so it is set in the program configuration.
+//! Clicking the icon opens this panel: a small window with two tabs at the top
+//! — 简报 and 内核设置 — and the policy groups under them. The brief tab shows
+//! the report of the address the machine goes out by, the traffic of the core
+//! and the memory it takes, always all three; the core tab holds the controls
+//! of the core: the TUN and system proxy switches, the mode of the core and the
+//! reload and restart actions. The policy groups take whatever height the tab
+//! leaves, so more rows fit in the window.
 //!
 //! The panel is a window of its own, so it works whether the main window is
 //! open or not. The numbers in it follow the core, because the program draws
@@ -18,6 +21,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleGro
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,8 +34,7 @@ use crate::features::panel::controls::{
     self, ControlAction, CoreMode, PanelControlsState, CONTROLS_HEIGHT,
 };
 use crate::features::panel::group_icons;
-use crate::features::panel::groups::{self, PanelGroupsState, GROUPS_HEIGHT};
-use crate::features::panel::{self, PanelItem};
+use crate::features::panel::groups::{self, PanelGroupsState};
 use crate::pages::components::core_charts;
 use crate::pages::components::ip_report;
 
@@ -41,6 +44,13 @@ mod outside_click;
 
 /// The width of the panel.
 const WIDTH: f32 = 336.0;
+/// The height of the panel window.
+///
+/// The window keeps the height it had before the tabs: the room the second
+/// block used to take is given to the policy groups, which fill what is left.
+const PANEL_HEIGHT: f32 = 618.0;
+/// The height of the tab bar at the top of the panel.
+const TAB_BAR_HEIGHT: f32 = 32.0;
 /// The height of the item of the report: the address is big and the score has
 /// the band beside it, so the item is taller than the others.
 const REPORT_HEIGHT: f32 = 70.0;
@@ -48,6 +58,10 @@ const REPORT_HEIGHT: f32 = 70.0;
 const TRAFFIC_HEIGHT: f32 = 60.0;
 /// The height of the item of the memory: one line of text.
 const MEMORY_HEIGHT: f32 = 24.0;
+/// The height of the brief tab: the report, the traffic, the memory, the two
+/// dividers between them and the gap around every child.
+const BRIEF_HEIGHT: f32 =
+    REPORT_HEIGHT + TRAFFIC_HEIGHT + MEMORY_HEIGHT + DIVIDER_HEIGHT * 2.0 + GAP_BETWEEN * 4.0;
 /// The space between the items and the dividers of the sections.
 const GAP_BETWEEN: f32 = 8.0;
 /// The space around the items.
@@ -158,13 +172,12 @@ pub(crate) fn toggle_at(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
 
 /// Opens the panel in a window of its own.
 fn open(cx: &mut App, anchor: Option<Bounds<Pixels>>) {
-    // The policy groups are shown under the items of the panel and the
-    // controls between them; opening the panel reads them again in the
-    // background and shows the saved controls at once.
+    // The policy groups are shown under the two tabs of the panel; opening
+    // the panel reads them again in the background and shows the saved
+    // controls at once.
     groups::open(cx);
     controls::open(cx);
-    let items = panel::enabled_items(cx);
-    let bounds = panel_bounds(cx, &items, anchor);
+    let bounds = panel_bounds(cx, anchor);
     let options = WindowOptions {
         // The panel floats above the other windows.
         kind: WindowKind::PopUp,
@@ -272,12 +285,8 @@ fn close_from_outside_click(cx: &mut App) {
 
 /// Where the panel is opened: beside the window that triggered it, or under
 /// the icon of the menu bar.
-fn panel_bounds(
-    cx: &mut App,
-    items: &[PanelItem],
-    anchor: Option<Bounds<Pixels>>,
-) -> Bounds<Pixels> {
-    let size = Size::new(px(WIDTH), px(panel_height(items)));
+fn panel_bounds(cx: &mut App, anchor: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let size = Size::new(px(WIDTH), px(PANEL_HEIGHT));
     let display = cx.primary_display().map(|display| display.bounds());
     let Some(display) = display else {
         return Bounds::new(point(px(0.), px(0.)), size);
@@ -328,29 +337,15 @@ fn tray_anchor(cx: &mut App) -> Option<Bounds<Pixels>> {
     ))
 }
 
-/// The height of the panel with the given items, the controls and the policy
-/// groups.
-///
-/// The sections are the enabled items, the controls and the policy groups:
-/// every pair of sections has a divider between them, and the flex column of
-/// the panel keeps `GAP_BETWEEN` around every child (sections and dividers).
-fn panel_height(items: &[PanelItem]) -> f32 {
-    let count = items.len();
-    PADDING * 2.0
-        + items.iter().map(|item| item_height(*item)).sum::<f32>()
-        + CONTROLS_HEIGHT
-        + GROUPS_HEIGHT
-        + DIVIDER_HEIGHT * (count + 1) as f32
-        + GAP_BETWEEN * (count * 2 + 2) as f32
-}
-
-/// The height of one item of the panel.
-fn item_height(item: PanelItem) -> f32 {
-    match item {
-        PanelItem::Report => REPORT_HEIGHT,
-        PanelItem::Traffic => TRAFFIC_HEIGHT,
-        PanelItem::Memory => MEMORY_HEIGHT,
-    }
+/// The height the policy groups get on a tab: the window minus the padding,
+/// the tab bar, the gaps, the divider and the body of the tab.
+#[cfg(test)]
+fn groups_height(tab: PanelTab) -> f32 {
+    let body = match tab {
+        PanelTab::Brief => BRIEF_HEIGHT,
+        PanelTab::Core => CONTROLS_HEIGHT,
+    };
+    PANEL_HEIGHT - (PADDING * 2.0 + TAB_BAR_HEIGHT + GAP_BETWEEN * 3.0 + DIVIDER_HEIGHT + body)
 }
 
 /// The place of the panel: centered on the icon of the menu bar.
@@ -415,8 +410,52 @@ fn top_right(display: Bounds<Pixels>, size: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(x, y), size)
 }
 
+/// The tabs at the top of the panel: the brief and the settings of the core.
+///
+/// The body of the brief is fixed (report, traffic and memory); the core tab
+/// holds the controls of the core. Both tabs share the policy groups under
+/// them, which fill the remaining height of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PanelTab {
+    /// 简报: the report of the address, the traffic and the memory.
+    #[default]
+    Brief,
+    /// 内核设置: TUN, the system proxy, the mode and the core actions.
+    Core,
+}
+
+impl PanelTab {
+    /// Every tab, in the order they are shown.
+    const ALL: [PanelTab; 2] = [PanelTab::Brief, PanelTab::Core];
+
+    /// The label of the tab.
+    fn label(self) -> &'static str {
+        match self {
+            PanelTab::Brief => "简报",
+            PanelTab::Core => "内核设置",
+        }
+    }
+
+    /// The index of the tab in the tab bar.
+    fn index(self) -> usize {
+        match self {
+            PanelTab::Brief => 0,
+            PanelTab::Core => 1,
+        }
+    }
+
+    /// The tab at the given index of the tab bar.
+    fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+}
+
 /// The content of the panel.
 struct PanelView {
+    /// The tab that is shown right now.
+    ///
+    /// Every open panel starts on the brief.
+    tab: PanelTab,
     /// Whether the panel was the window the user was in.
     ///
     /// The user clicks somewhere else to get rid of the panel; the panel is
@@ -443,6 +482,7 @@ struct PanelView {
 impl PanelView {
     fn new() -> Self {
         Self {
+            tab: PanelTab::Brief,
             #[cfg(not(target_os = "windows"))]
             was_active: false,
             #[cfg(not(target_os = "windows"))]
@@ -479,55 +519,130 @@ impl Render for PanelView {
             self.was_active = _window.is_window_active();
         }
 
-        let items = panel::enabled_items(cx);
         let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
         let controls_state = cx.default_global::<PanelControlsState>().clone();
         let groups_state = cx.default_global::<PanelGroupsState>().clone();
 
-        // The sections are the enabled items, the controls and the policy
-        // groups; a line sits between every pair of them, and the content of
-        // every section starts at the same left edge.
-        let mut sections: Vec<AnyElement> = Vec::new();
-        for item in &items {
-            sections.push(
-                div()
-                    .px(px(SECTION_PADDING))
-                    .child(item_view(*item, &report, &stats, cx))
-                    .into_any_element(),
-            );
-            sections.push(section_divider(cx));
-        }
-        sections.push(
-            div()
-                .px(px(SECTION_PADDING))
-                .child(controls_view(&controls_state, cx))
-                .into_any_element(),
-        );
-        sections.push(section_divider(cx));
-        sections.push(
-            div()
-                .px(px(SECTION_PADDING))
-                .child(groups_view(
-                    &groups_state,
-                    &self.group_scroll,
-                    &self.member_scroll,
-                    cx,
-                ))
-                .into_any_element(),
-        );
+        // The window keeps its height: the tab bar and the body of the tab
+        // sit on top, a line separates them from the policy groups, and the
+        // groups fill whatever height is left.
+        let body = match self.tab {
+            PanelTab::Brief => brief_view(&report, &stats, cx),
+            PanelTab::Core => core_settings_view(&controls_state, cx),
+        };
+        let groups = div()
+            .px(px(SECTION_PADDING))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(groups_view(
+                &groups_state,
+                &self.group_scroll,
+                &self.member_scroll,
+                cx,
+            ))
+            .into_any_element();
 
         div()
             .flex()
             .flex_col()
             .gap(px(GAP_BETWEEN))
+            .size_full()
             .px(px(PADDING))
             .py(px(PADDING))
             .bg(cx.theme().background)
             .rounded(cx.theme().radius_lg)
-            .children(sections)
+            .child(tab_bar_view(self.tab, cx))
+            .child(body)
+            .child(section_divider(cx))
+            .child(groups)
             .into_any_element()
     }
+}
+
+/// The tab bar at the top of the panel: 简报 and 内核设置.
+fn tab_bar_view(tab: PanelTab, cx: &mut Context<PanelView>) -> AnyElement {
+    let view = cx.entity();
+    div()
+        .px(px(SECTION_PADDING))
+        .flex_shrink_0()
+        .child(
+            TabBar::new("panel-tabs")
+                .underline()
+                .small()
+                .h(px(TAB_BAR_HEIGHT))
+                .selected_index(tab.index())
+                .children(
+                    PanelTab::ALL
+                        .iter()
+                        .map(|tab| Tab::new().label(tab.label())),
+                )
+                .on_click(move |index: &usize, _window, cx| {
+                    let Some(tab) = PanelTab::from_index(*index) else {
+                        return;
+                    };
+                    view.update(cx, |view, cx| {
+                        if view.tab != tab {
+                            view.tab = tab;
+                            cx.notify();
+                        }
+                    });
+                }),
+        )
+        .into_any_element()
+}
+
+/// The brief tab: the report of the address, the traffic and the memory,
+/// always all three, with a line between them.
+///
+/// The height is fixed by the heights of the three items, the two lines and
+/// the gaps around them, so the policy groups underneath never move when a
+/// sample of the traffic or of the memory arrives.
+fn brief_view(
+    report: &IpReportState,
+    stats: &StatsState,
+    cx: &mut Context<PanelView>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP_BETWEEN))
+        .h(px(BRIEF_HEIGHT))
+        .flex_shrink_0()
+        .child(
+            div()
+                .px(px(SECTION_PADDING))
+                .h(px(REPORT_HEIGHT))
+                .flex_shrink_0()
+                .child(report_view(report, cx)),
+        )
+        .child(section_divider(cx))
+        .child(
+            div()
+                .px(px(SECTION_PADDING))
+                .h(px(TRAFFIC_HEIGHT))
+                .flex_shrink_0()
+                .child(traffic_view(stats, cx)),
+        )
+        .child(section_divider(cx))
+        .child(
+            div()
+                .px(px(SECTION_PADDING))
+                .flex_shrink_0()
+                .child(memory_view(stats, cx)),
+        )
+        .into_any_element()
+}
+
+/// The core settings tab: the controls of the core.
+fn core_settings_view(state: &PanelControlsState, cx: &mut Context<PanelView>) -> AnyElement {
+    div()
+        .px(px(SECTION_PADDING))
+        .flex_shrink_0()
+        .child(controls_view(state, cx))
+        .into_any_element()
 }
 
 /// The line between two sections of the panel.
@@ -538,20 +653,6 @@ fn section_divider(cx: &mut Context<PanelView>) -> AnyElement {
         .flex_shrink_0()
         .bg(cx.theme().border)
         .into_any_element()
-}
-
-/// One item of the panel: what it says.
-fn item_view(
-    item: PanelItem,
-    report: &IpReportState,
-    stats: &StatsState,
-    cx: &mut Context<PanelView>,
-) -> AnyElement {
-    match item {
-        PanelItem::Report => report_view(report, cx),
-        PanelItem::Traffic => traffic_view(stats, cx),
-        PanelItem::Memory => memory_view(stats, cx),
-    }
 }
 
 /// The memory the core takes: its label on the left and the value on the
@@ -924,8 +1025,9 @@ fn groups_view(
         .flex()
         .flex_col()
         .gap_2()
-        .h(px(GROUPS_HEIGHT))
-        .flex_shrink_0()
+        .flex_1()
+        .min_h_0()
+        .w_full()
         .child(header)
         .child(body)
         .into_any_element()
@@ -1423,9 +1525,10 @@ mod tests {
     // The parent's glob import brings in `gpui_kit::*`, whose `test` module
     // shadows the built-in `#[test]` attribute, so the imports are explicit.
     use super::{
-        anchored_on, centered_on, item_height, panel_height, PanelItem, CONTROLS_HEIGHT,
-        DIVIDER_HEIGHT, GAP, GAP_BETWEEN, GROUPS_HEIGHT, GROUP_ITEM_HEIGHT, GROUP_ROW_HEIGHT,
-        LIST_GAP, MEMBER_ITEM_HEIGHT, MEMBER_ROW_HEIGHT, PADDING, SIDE_GAP, WIDTH,
+        anchored_on, centered_on, groups_height, PanelTab, BRIEF_HEIGHT, CONTROLS_HEIGHT,
+        DIVIDER_HEIGHT, GAP, GAP_BETWEEN, GROUP_ITEM_HEIGHT, GROUP_ROW_HEIGHT, LIST_GAP,
+        MEMBER_ITEM_HEIGHT, MEMBER_ROW_HEIGHT, MEMORY_HEIGHT, PADDING, PANEL_HEIGHT, REPORT_HEIGHT,
+        SIDE_GAP, TAB_BAR_HEIGHT, TRAFFIC_HEIGHT, WIDTH,
     };
     use gpui_kit::{point, px, size, Bounds, Size};
 
@@ -1482,27 +1585,54 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_has_room_for_the_controls_and_the_policy_groups() {
+    fn the_tabs_are_the_brief_and_the_core_settings() {
+        assert_eq!(PanelTab::ALL.map(|tab| tab.label()), ["简报", "内核设置"]);
+        for (index, tab) in PanelTab::ALL.iter().enumerate() {
+            assert_eq!(tab.index(), index);
+            assert_eq!(PanelTab::from_index(index), Some(*tab));
+        }
+        assert_eq!(PanelTab::from_index(PanelTab::ALL.len()), None);
+        assert_eq!(PanelTab::default(), PanelTab::Brief);
+    }
+
+    #[test]
+    fn the_brief_tab_holds_the_three_items_fixed() {
         assert_eq!(
-            panel_height(&[PanelItem::Report]),
-            PADDING * 2.0
-                + item_height(PanelItem::Report)
-                + CONTROLS_HEIGHT
-                + GROUPS_HEIGHT
+            BRIEF_HEIGHT,
+            REPORT_HEIGHT
+                + TRAFFIC_HEIGHT
+                + MEMORY_HEIGHT
                 + DIVIDER_HEIGHT * 2.0
                 + GAP_BETWEEN * 4.0
         );
+    }
+
+    #[test]
+    fn the_policy_groups_fill_the_room_the_tabs_leave() {
+        // The old panel had a fixed 244 for the groups; both tabs give more
+        // than that, and the core tab more than the brief.
+        let brief = groups_height(PanelTab::Brief);
+        let core = groups_height(PanelTab::Core);
         assert_eq!(
-            panel_height(&[PanelItem::Report, PanelItem::Traffic, PanelItem::Memory]),
-            PADDING * 2.0
-                + item_height(PanelItem::Report)
-                + item_height(PanelItem::Traffic)
-                + item_height(PanelItem::Memory)
-                + CONTROLS_HEIGHT
-                + GROUPS_HEIGHT
-                + DIVIDER_HEIGHT * 4.0
-                + GAP_BETWEEN * 8.0
+            brief,
+            PANEL_HEIGHT
+                - (PADDING * 2.0
+                    + TAB_BAR_HEIGHT
+                    + GAP_BETWEEN * 3.0
+                    + DIVIDER_HEIGHT
+                    + BRIEF_HEIGHT)
         );
+        assert_eq!(
+            core,
+            PANEL_HEIGHT
+                - (PADDING * 2.0
+                    + TAB_BAR_HEIGHT
+                    + GAP_BETWEEN * 3.0
+                    + DIVIDER_HEIGHT
+                    + CONTROLS_HEIGHT)
+        );
+        assert!(brief > 244.0, "brief gives the groups {brief}");
+        assert!(core > brief, "core {core} is not taller than brief {brief}");
     }
 
     #[test]
