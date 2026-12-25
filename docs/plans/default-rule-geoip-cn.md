@@ -36,4 +36,11 @@
 
 ## 实施记录
 
-（待执行后补全）
+- 代码：`src/config/default_policy.yaml` 的 `- GEOSITE,cn,国内网站` 改为 `- GEOIP,cn,国内网站`；`src/features/default_policy/mod.rs` 新增 `the_domestic_rule_matches_cn_addresses_by_geoip`；`CHANGELOG.md` Unreleased 记录。
+- 本地门禁（`bash scripts/check.sh`，stable-aarch64-apple-darwin / rustc 1.100.1）：`cargo fmt --check` 退出码 0、`cargo check --all-targets` 退出码 0、`cargo test` 退出码 0（**962 通过 / 0 失败 / 2 忽略**）、`cargo clippy --all-targets --all-features -- -D warnings` 退出码 0。
+- 提交与推送：`b547195`（macOS 浮窗边框与右键面板锚点对齐 Windows）、`a1e6825`（默认国内规则 GEOSITE,cn → GEOIP,cn）已推送到 `origin/dev`。
+- GitHub Actions CI run [`51729641356`](https://github.com/bugdebut/clashhub/actions/runs/51729641356)：`windows-latest` **success**、`windows-11-arm` **success**；`macos-latest` / `macos-26` / `macos-15` 在云端排队后被 cancelled（整体 run 因此标记 failure），macOS 门禁以本地 `scripts/check.sh` 为准。
+- 本地 release：`bash scripts/build-macos-app.sh` 退出码 0（release 编译 4m00s），产出 `dist/ClashHub.app`（0.5.0，ad-hoc 签名校验通过）与 `dist/ClashHub-0.5.0-macos-arm64.dmg`（13 MB）。
+- 本地安装：`/Applications/ClashHub.app` 从 0.4.0 原子替换为 0.5.0，旧版移到 `dist/ClashHub.app.backup-0.4.0-20261225-132202`；新宿主 pid 94261，日志 `程序启动（版本 0.5.0）` 与 `程序启动时重启了内核服务`；内核服务 pid 586 未变，mihomo 由服务重启为新 pid 94297。
+- 说明：默认规则改动只影响空数据库的新安装与「内置默认策略」预置；本机已有数据库 `routing_rules` 仍为旧的 `GEOSITE,cn`（未擅自修改用户数据），`runtime.yaml` 也仍为旧规则。
+
