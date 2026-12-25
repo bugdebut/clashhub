@@ -260,6 +260,45 @@ pub fn close() {
     DRAG.with(|drag| *drag.borrow_mut() = None);
 }
 
+/// Where the window is right now, in points from the top left of the primary
+/// display.
+///
+/// The frame of the window of the system is the truth: the remembered setting
+/// can lag behind it, and it is clamped to the primary display, so a note put
+/// on another display would report the wrong place.
+pub fn bounds() -> Option<(f32, f32, f32, f32)> {
+    let height = MainThreadMarker::new().and_then(screen_height)?;
+    WINDOW.with(|slot| {
+        let slot = slot.borrow();
+        let window = slot.as_ref()?;
+        let frame = window.panel.frame();
+        Some(top_left_frame(
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+            height,
+        ))
+    })
+}
+
+/// A frame of the system (origin at the bottom left of the screen) in the
+/// points of the program (origin at the top left).
+fn top_left_frame(
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+    screen_height: f64,
+) -> (f32, f32, f32, f32) {
+    (
+        origin_x as f32,
+        (screen_height - (origin_y + height)) as f32,
+        width as f32,
+        height as f32,
+    )
+}
+
 /// Writes the score and the two rates into the window.
 ///
 /// Nothing is written twice: a layer that is told the same thing again still
@@ -287,6 +326,7 @@ pub fn paint(labels: &Labels) {
             .is_none_or(|painted| painted.look != labels.look);
         if look_changed {
             set_background(&window.plate, labels.look.background);
+            set_border(&window.plate, labels.look.border);
             set_background(&window.square, labels.look.square);
             set_color(&window.score, labels.look.score);
             set_color(&window.up, labels.look.up);
@@ -353,6 +393,20 @@ fn set_string(layer: &CATextLayer, text: &str) {
     // layer only reads it.
     let object: &AnyObject = unsafe { &*(&*string as *const NSString as *const AnyObject) };
     unsafe { layer.setString(Some(object)) };
+}
+
+/// Tells the plate whether a line goes around it, and of what colour.
+///
+/// The light card draws the same 1px line as the card of the framework on the
+/// other systems; the dark card draws none.
+fn set_border(layer: &CALayer, border: Option<Colour>) {
+    match border {
+        Some(color) => {
+            layer.setBorderWidth(1.0);
+            layer.setBorderColor(Some(&system_color(color).CGColor()));
+        }
+        None => layer.setBorderWidth(0.0),
+    }
 }
 
 /// Tells a layer of text which colour its letters are.
@@ -485,10 +539,14 @@ define_class!(
             let frame = window.frame();
             // The coordinates of the system count from the bottom of the
             // screen, the ones of the program from the top.
-            send(Event::Moved(
-                frame.origin.x as f32,
-                (height - (frame.origin.y + frame.size.height)) as f32,
-            ));
+            let (x, y, _, _) = top_left_frame(
+                frame.origin.x,
+                frame.origin.y,
+                frame.size.width,
+                frame.size.height,
+                height,
+            );
+            send(Event::Moved(x, y));
         }
     }
 );
@@ -497,7 +555,7 @@ define_class!(
 mod tests {
     use objc2_app_kit::NSMainMenuWindowLevel;
 
-    use super::{DOCK_LEVEL, LEVEL};
+    use super::{top_left_frame, DOCK_LEVEL, LEVEL};
 
     /// The note is above the Dock, so the place where the minimized windows
     /// are drawn cannot cover it, and below the menu bar, so it never lies
@@ -506,5 +564,19 @@ mod tests {
     fn the_level_of_the_floating_window_is_above_the_dock() {
         const { assert!(LEVEL > DOCK_LEVEL) };
         assert!(LEVEL < NSMainMenuWindowLevel);
+    }
+
+    /// The system counts from the bottom of the screen, the program from the
+    /// top: the frame reported to the panel is measured from the top.
+    #[test]
+    fn the_frame_is_measured_from_the_top_of_the_screen() {
+        assert_eq!(
+            top_left_frame(100.0, 900.0, 128.0, 46.0, 1000.0),
+            (100.0, 54.0, 128.0, 46.0)
+        );
+        assert_eq!(
+            top_left_frame(-200.0, 1000.0, 128.0, 46.0, 1080.0),
+            (-200.0, 34.0, 128.0, 46.0)
+        );
     }
 }

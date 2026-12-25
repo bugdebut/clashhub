@@ -138,7 +138,7 @@ pub fn toggle(cx: &mut App) {
 /// open.
 #[cfg(target_os = "macos")]
 pub fn toggle_from_floating(cx: &mut App) {
-    let anchor = crate::floating_window::bounds(cx);
+    let anchor = crate::floating_window::bounds();
     toggle_at(cx, anchor);
 }
 

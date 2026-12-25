@@ -93,6 +93,8 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CALayer",
     "CATextLayer",
     "CATransaction",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
 ] }
 
 [target.'cfg(unix)'.dependencies]

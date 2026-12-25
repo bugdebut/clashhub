@@ -177,15 +177,17 @@ pub fn floating_look(cx: &App, opacity: f32, score: Option<u32>) -> FloatingLook
 /// Where the floating window is right now, in points.
 ///
 /// The panel opens beside it when the user right-clicks the floating window.
+/// The place is the frame the window of the system has now, not the remembered
+/// setting: the setting may not have been written back yet, and it is clamped
+/// to the primary display, so a note dragged to a second display would report
+/// the wrong place. The window of the framework on the other systems is asked
+/// for its bounds the same way.
 #[cfg(target_os = "macos")]
-pub fn bounds(cx: &mut App) -> Option<Bounds<Pixels>> {
-    if !mac::is_open() {
-        return None;
-    }
-    let (x, y) = place(cx);
+pub fn bounds() -> Option<Bounds<Pixels>> {
+    let (x, y, width, height) = mac::bounds()?;
     Some(Bounds::new(
         point(px(x), px(y)),
-        Size::new(px(WIDTH), px(HEIGHT)),
+        Size::new(px(width), px(height)),
     ))
 }
 
@@ -207,14 +209,6 @@ pub struct Colour {
 }
 
 #[cfg(target_os = "macos")]
-impl Colour {
-    /// The same colour, seen through this much glass.
-    fn with_alpha(self, a: f32) -> Colour {
-        Colour { a, ..self }
-    }
-}
-
-#[cfg(target_os = "macos")]
 impl From<Hsla> for Colour {
     fn from(color: Hsla) -> Colour {
         let color = Rgba::from(color);
@@ -233,6 +227,8 @@ impl From<Hsla> for Colour {
 pub struct Look {
     /// The background of the window, with its transparency in it.
     pub background: Colour,
+    /// The line around the window, when the mode draws one.
+    pub border: Option<Colour>,
     /// The square behind the score.
     pub square: Colour,
     /// The number of the score.
@@ -441,6 +437,24 @@ fn rate_label(arrow: char, bytes: u64) -> String {
     format!("{arrow} {}", speed_text(bytes))
 }
 
+/// The colours of the window of the system, taken from the shared look.
+///
+/// The line around the card is carried over as well: the light card draws the
+/// same 1px border in the window of the system as in the windows of the
+/// framework, and the dark card draws none.
+#[cfg(target_os = "macos")]
+fn look_of(colours: FloatingLook, font: String) -> Look {
+    Look {
+        background: Colour::from(colours.background),
+        border: colours.border.map(Colour::from),
+        square: Colour::from(colours.square),
+        score: Colour::from(colours.score),
+        up: Colour::from(colours.up),
+        down: Colour::from(colours.down),
+        font,
+    }
+}
+
 /// What the floating window shows at this moment.
 #[cfg(target_os = "macos")]
 fn labels(cx: &mut App) -> Labels {
@@ -461,14 +475,7 @@ fn labels(cx: &mut App) -> Labels {
     let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
     let font = cx.theme().font_family.to_string();
     let colours = floating_look(cx, opacity, score);
-    let look = Look {
-        background: Colour::from(colours.background),
-        square: Colour::from(colours.square),
-        score: Colour::from(colours.score),
-        up: Colour::from(colours.up),
-        down: Colour::from(colours.down),
-        font,
-    };
+    let look = look_of(colours, font);
     Labels {
         up: rate_label('\u{2191}', up),
         down: rate_label('\u{2193}', down),
@@ -666,6 +673,32 @@ mod tests {
     #[test]
     fn a_window_on_the_screen_is_left_alone() {
         assert!(!has_to_be_put_back(false, true, false));
+    }
+
+    /// The window of the system draws the border of the light card and none
+    /// on the dark card, the same as the windows of the framework.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_window_of_the_system_keeps_the_border_of_the_light_card() {
+        use super::{look_of, Colour, FloatingLook, LIGHT_BORDER_HEX};
+        let ink = crate::pages::components::ip_report::ink;
+        let colours = FloatingLook {
+            background: ink(0xffffff),
+            border: Some(ink(LIGHT_BORDER_HEX)),
+            square: ink(0x475569),
+            score: ink(0x475569),
+            up: ink(0x92400e),
+            down: ink(0x166534),
+        };
+        assert_eq!(
+            look_of(colours, "PingFang SC".to_string()).border,
+            Some(Colour::from(ink(LIGHT_BORDER_HEX)))
+        );
+        let dark = FloatingLook {
+            border: None,
+            ..colours
+        };
+        assert_eq!(look_of(dark, "PingFang SC".to_string()).border, None);
     }
 
     /// The score bands of the light card follow the thresholds of the site.
