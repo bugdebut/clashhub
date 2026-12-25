@@ -12,14 +12,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::{
-    place_in, refresh_report, speed_text, EMPTY_SQUARE_ALPHA, GAP, HEIGHT, PADDING, RATE_FONT,
-    SQUARE_ALPHA, WIDTH, WINDOW_TITLE,
+    floating_look, place_in, refresh_report, speed_text, FloatingLook, GAP, HEIGHT, PADDING,
+    RATE_FONT, WIDTH, WINDOW_TITLE,
 };
 use crate::features::application_config::ApplicationSettings;
 use crate::features::core_stats::StatsReader;
 use crate::features::ipok::IpReportState;
-use crate::pages::components::core_charts;
-use crate::pages::components::ip_report;
 
 #[cfg(not(target_os = "windows"))]
 use super::other::{
@@ -246,6 +244,8 @@ impl Render for FloatingView {
         let report = cx.default_global::<IpReportState>().clone();
         let stats = cx.default_global::<StatsReader>().state.clone();
         let opacity = ApplicationSettings::floating_window_opacity(cx) as f32 / 100.0;
+        let score = report.report.as_ref().and_then(|report| report.score);
+        let look = floating_look(cx, opacity, score);
 
         // The traffic of the moment: the last sample of the core.
         let (up, down) = match stats.traffic.last() {
@@ -253,7 +253,7 @@ impl Render for FloatingView {
             None => (0, 0),
         };
 
-        div()
+        let card = div()
             .id(SharedString::from("floating-window"))
             .flex()
             .items_center()
@@ -263,49 +263,43 @@ impl Render for FloatingView {
             // The root of the component kit is not used here ✓, so the
             // window sets the font of the theme on its own ✓.
             .font_family(cx.theme().font_family.clone())
-            // The transparency of the window is the transparency of its
-            // background; the text fades with it.
-            .bg(Hsla {
-                a: opacity,
-                ..cx.theme().background
-            })
-            .rounded(px(10.))
-            .on_mouse_down(MouseButton::Left, |event, window, cx| {
-                // Two presses in a row open the main window. The framework
-                // does not say how many times the pointer was pressed, so it
-                // is counted here.
-                if is_a_second_press(event.position, cx) {
-                    crate::tray::open_main_window(cx);
-                    return;
-                }
-                start_drag(window, cx);
-            })
-            .on_mouse_up(MouseButton::Left, |_, _, cx| stop_drag(cx))
-            .child(score_view(&report, opacity, cx))
-            // The two rates are one above the other: the window stays narrow
-            // that way, and the score keeps its size ✓.
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(1.))
-                    .child(rate_view(
-                        "↑",
-                        up,
-                        core_charts::upload_color(cx),
-                        opacity,
-                        cx,
-                    ))
-                    .child(rate_view(
-                        "↓",
-                        down,
-                        core_charts::download_color(cx),
-                        opacity,
-                        cx,
-                    )),
-            )
-            .into_any_element()
+            .bg(look.background)
+            .rounded(px(10.));
+        // The light card carries a line of its own, so it stays a card on a
+        // light desktop as well.
+        let card = match look.border {
+            Some(border) => card.border_1().border_color(border),
+            None => card,
+        };
+        card.on_mouse_down(MouseButton::Left, |event, window, cx| {
+            // Two presses in a row open the main window. The framework
+            // does not say how many times the pointer was pressed, so it
+            // is counted here.
+            if is_a_second_press(event.position, cx) {
+                crate::tray::open_main_window(cx);
+                return;
+            }
+            start_drag(window, cx);
+        })
+        // A right click opens the panel of the menu bar icon beside the
+        // floating window, or closes it when it is open already.
+        .on_mouse_down(MouseButton::Right, |_, window, cx| {
+            crate::panel::toggle_at(cx, Some(window.bounds()))
+        })
+        .on_mouse_up(MouseButton::Left, |_, _, cx| stop_drag(cx))
+        .child(score_view(&report, &look, cx))
+        // The two rates are one above the other: the window stays narrow
+        // that way, and the score keeps its size ✓.
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(1.))
+                .child(rate_view("↑", up, look.up, cx))
+                .child(rate_view("↓", down, look.down, cx)),
+        )
+        .into_any_element()
     }
 }
 
@@ -314,7 +308,12 @@ impl Render for FloatingView {
 /// The circle of the report is too big for a window this small, so the
 /// score is written in a small square of its own ✓. The colour says how
 /// good the score is ✓.
-fn score_view(report: &IpReportState, opacity: f32, cx: &mut Context<FloatingView>) -> AnyElement {
+fn score_view(
+    report: &IpReportState,
+    look: &FloatingLook,
+    cx: &mut Context<FloatingView>,
+) -> AnyElement {
+    let _ = cx;
     let Some(report) = report.report.as_ref() else {
         return div()
             .flex()
@@ -324,22 +323,11 @@ fn score_view(report: &IpReportState, opacity: f32, cx: &mut Context<FloatingVie
             // The square keeps its size, even when the window is narrow ✓.
             .flex_shrink_0()
             .rounded(px(6.))
-            .bg(Hsla {
-                a: EMPTY_SQUARE_ALPHA * opacity,
-                ..cx.theme().muted_foreground
-            })
+            .bg(look.square)
             .text_xs()
-            .text_color(Hsla {
-                a: opacity,
-                ..cx.theme().muted_foreground
-            })
+            .text_color(look.score)
             .child("—")
             .into_any_element();
-    };
-    let color = match report.score {
-        Some(score) => ip_report::risk_color(score, None, cx),
-        // The site has no score for this address.
-        None => cx.theme().muted_foreground,
     };
     div()
         .flex()
@@ -349,16 +337,10 @@ fn score_view(report: &IpReportState, opacity: f32, cx: &mut Context<FloatingVie
         // The square keeps its size, even when the window is narrow ✓.
         .flex_shrink_0()
         .rounded(px(6.))
-        .bg(Hsla {
-            a: SQUARE_ALPHA * opacity,
-            ..color
-        })
+        .bg(look.square)
         .text_xs()
         .font_semibold()
-        .text_color(Hsla {
-            a: opacity,
-            ..color
-        })
+        .text_color(look.score)
         .child(match report.score {
             Some(score) => score.to_string(),
             None => "—".to_string(),
@@ -371,7 +353,6 @@ fn rate_view(
     arrow: &'static str,
     bytes: u64,
     color: Hsla,
-    opacity: f32,
     _cx: &mut Context<FloatingView>,
 ) -> AnyElement {
     div()
@@ -380,10 +361,7 @@ fn rate_view(
         .gap(px(4.))
         .text_xs()
         .font_family(RATE_FONT)
-        .text_color(Hsla {
-            a: opacity,
-            ..color
-        })
+        .text_color(color)
         .child(arrow)
         .child(speed_text(bytes))
         .into_any_element()

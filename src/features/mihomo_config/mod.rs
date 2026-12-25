@@ -326,6 +326,44 @@ impl MihomoSettings {
         Self::set_value(cx, path, Value::from(value), false);
     }
 
+    /// Saves a setting already applied to the running core, without writing
+    /// the whole runtime configuration again.
+    ///
+    /// The settings file keeps the value for the next start, and the existing
+    /// runtime configuration is changed at the same path so a later reload
+    /// does not put the old value back. The subscription database is not read
+    /// and the core is not reloaded: the caller has already changed the core
+    /// through its controller.
+    pub fn set_live_bool(cx: &mut App, path: &str, value: bool) -> Result<(), String> {
+        Self::set_live(cx, path, Value::from(value))
+    }
+
+    pub fn set_live_text(cx: &mut App, path: &str, value: String) -> Result<(), String> {
+        Self::set_live(cx, path, Value::from(value))
+    }
+
+    fn set_live(cx: &mut App, path: &str, value: Value) -> Result<(), String> {
+        let saved = {
+            let settings = cx.global_mut::<Self>();
+            settings.set(path, value.clone());
+            let result = settings.save_overrides();
+            settings.persistence_error = result.as_ref().err().cloned();
+            result
+        };
+        if let Err(error) = saved {
+            cx.refresh_windows();
+            return Err(error);
+        }
+        if let Err(error) = update_runtime_setting(path, &value) {
+            crate::features::logging::warn(
+                "config",
+                &format!("运行时配置没有跟着写入 {path}：{error}"),
+            );
+        }
+        cx.refresh_windows();
+        Ok(())
+    }
+
     pub fn set_text(cx: &mut App, path: &str, value: String) {
         Self::set_value(cx, path, Value::from(value), true);
     }
@@ -649,6 +687,48 @@ fn regenerate_runtime(cx: &mut App) {
         }
     });
     cx.global_mut::<MihomoSettings>().runtime_task = Some(task);
+}
+
+/// Writes one setting into the existing runtime configuration, when there is
+/// one, without generating the file again.
+fn update_runtime_setting(path: &str, value: &Value) -> Result<(), String> {
+    let runtime_path = core_manager::runtime_config_path().map_err(|error| error.to_string())?;
+    let text = match fs::read_to_string(&runtime_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("读取运行时配置失败：{error}")),
+    };
+    let mut document: Value =
+        serde_yaml::from_str(&text).map_err(|error| format!("运行时配置无法解析：{error}"))?;
+    set_runtime_path(&mut document, path, value.clone())?;
+    let yaml = serde_yaml::to_string(&document).map_err(|error| error.to_string())?;
+    atomic_write(&runtime_path, yaml.as_bytes())
+}
+
+/// Sets a dotted path in a YAML document, creating a missing parent mapping.
+fn set_runtime_path(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
+    let mut keys = path.split('.').peekable();
+    let mut current = root;
+    while let Some(key) = keys.next() {
+        if !current.is_mapping() {
+            return Err(format!("运行时配置不是映射：{path}"));
+        }
+        let mapping = current
+            .as_mapping_mut()
+            .ok_or_else(|| format!("运行时配置不是映射：{path}"))?;
+        if keys.peek().is_none() {
+            mapping.insert(Value::from(key), value);
+            return Ok(());
+        }
+        let next = mapping
+            .entry(Value::from(key))
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        if !next.is_mapping() {
+            return Err(format!("运行时配置里的 {key} 不是映射：{path}"));
+        }
+        current = next;
+    }
+    Err("设置的路径是空的".to_string())
 }
 
 fn append_error(existing: Option<String>, problem: String) -> String {
@@ -1817,5 +1897,48 @@ mod tests {
             append_error(Some("保存失败".to_string()), "运行时失败".to_string()),
             "保存失败；运行时失败"
         );
+    }
+
+    /// A setting changed by the panel reaches the runtime configuration on
+    /// its own, without touching the rest of the file.
+    #[test]
+    fn a_live_setting_reaches_the_runtime_configuration() {
+        let mut root: Value =
+            serde_yaml::from_str("mode: rule\ntun:\n  enable: true\nports:\n  mixed-port: 7890\n")
+                .unwrap();
+        set_runtime_path(&mut root, "mode", Value::from("global")).unwrap();
+        set_runtime_path(&mut root, "tun.enable", Value::from(false)).unwrap();
+        set_runtime_path(&mut root, "sniffer.enable", Value::from(true)).unwrap();
+        assert_eq!(
+            value_at(&root, "mode").and_then(Value::as_str),
+            Some("global")
+        );
+        assert_eq!(
+            value_at(&root, "tun.enable").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            value_at(&root, "sniffer.enable").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            value_at(&root, "ports.mixed-port").and_then(Value::as_i64),
+            Some(7890)
+        );
+        let text = serde_yaml::to_string(&root).unwrap();
+        assert!(text.contains("mode: global"), "{text}");
+        assert!(text.contains("mixed-port: 7890"), "{text}");
+    }
+
+    /// A path that runs through a value that is not a mapping is refused
+    /// instead of replacing the value.
+    #[test]
+    fn a_live_setting_under_a_value_that_is_not_a_mapping_is_refused() {
+        let mut root: Value = serde_yaml::from_str("tun: false\n").unwrap();
+        let error = set_runtime_path(&mut root, "tun.enable", Value::from(true)).unwrap_err();
+        assert!(error.contains("不是映射"), "{error}");
+        assert_eq!(value_at(&root, "tun").and_then(Value::as_bool), Some(false));
+        let mut root: Value = Value::from("mode: rule");
+        assert!(set_runtime_path(&mut root, "mode", Value::from("direct")).is_err());
     }
 }

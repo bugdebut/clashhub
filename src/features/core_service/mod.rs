@@ -149,6 +149,25 @@ pub fn uninstall() -> Result<(), String> {
     }
 }
 
+/// Whether the service of this data directory belongs to the program that is
+/// running now (Windows).
+///
+/// The scheduled task is shared by every copy of the program on the machine,
+/// and its pipe is a global name. A second copy with a data directory of its
+/// own must not take the service of the installed program for its own, or it
+/// would stop or restart the core of that other copy.
+#[cfg(windows)]
+fn service_marker_matches(data_dir: &Path) -> bool {
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let wanted = executable.to_string_lossy();
+    let marker = data_dir.join("core-service-task.txt");
+    std::fs::read_to_string(marker)
+        .ok()
+        .is_some_and(|written| written.trim() == wanted.trim())
+}
+
 /// Whether the service is there ✓.
 ///
 /// The socket file can be left behind ✓ when the service is killed ✓, so its
@@ -163,7 +182,9 @@ pub fn is_running(data_dir: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let _ = data_dir;
+        if !service_marker_matches(data_dir) {
+            return false;
+        }
         is_running_at(PIPE_NAME)
     }
     // Neither a socket nor a pipe ✓: the service cannot be there ✓.
@@ -257,6 +278,104 @@ pub fn send(data_dir: &Path, command: &str) -> Result<(), String> {
     }
 }
 
+/// Restarts the service at program startup when it is installed.
+///
+/// The service keeps the core running after the program quits, so the core
+/// may still run with the configuration of the last launch. Asking the
+/// service to restart stops that core and starts it again.
+///
+/// Returns `Ok(false)` when the service is not installed and `Ok(true)` when
+/// it was asked to restart. The work blocks (on Windows it starts `schtasks`
+/// and waits for the pipe), so it belongs on a thread of its own.
+pub fn restart_if_installed(data_dir: &Path) -> Result<bool, String> {
+    // A service installed by another copy of the program is not ours to
+    // restart: its core belongs to that copy.
+    #[cfg(windows)]
+    if !service_marker_matches(data_dir) {
+        return Ok(false);
+    }
+    restart_service_with(
+        is_installed(),
+        || is_running(data_dir),
+        || start_helper(data_dir),
+        || send(data_dir, "restart"),
+        || std::thread::sleep(START_WAIT_STEP),
+        START_WAIT_ATTEMPTS,
+    )
+}
+
+/// How many looks at the service are made while it comes up at startup.
+const START_WAIT_ATTEMPTS: usize = 50;
+/// The pause between two looks at the service while it comes up at startup.
+const START_WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Restarts the service, with the system calls handed in so it can be tested.
+fn restart_service_with(
+    installed: bool,
+    mut is_running: impl FnMut() -> bool,
+    mut start_helper: impl FnMut() -> Result<(), String>,
+    mut send_restart: impl FnMut() -> Result<(), String>,
+    mut wait_step: impl FnMut(),
+    attempts: usize,
+) -> Result<bool, String> {
+    if !installed {
+        return Ok(false);
+    }
+    let mut running = is_running();
+    if !running {
+        start_helper()?;
+        for _ in 0..attempts {
+            if is_running() {
+                running = true;
+                break;
+            }
+            wait_step();
+        }
+        if !running {
+            return Err("内核服务已装上，但没能把它启动起来".to_string());
+        }
+    }
+    send_restart()?;
+    Ok(true)
+}
+
+/// Brings an installed service up without asking for administrator rights.
+///
+/// The start is best effort: when the task points at another program or the
+/// system needs an administrator for it, the error is only reported.
+#[cfg(windows)]
+fn start_helper(data_dir: &Path) -> Result<(), String> {
+    let executable =
+        std::env::current_exe().map_err(|error| format!("找不到程序自己的位置：{error}"))?;
+    let marker = data_dir.join("core-service-task.txt");
+    let wanted = executable.to_string_lossy().to_string();
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(wanted.as_str()) {
+        return Err("内核服务指向的不是现在的程序，需要重新安装服务".to_string());
+    }
+    start_task()
+}
+
+/// Starts the service through launchd, without asking for a password.
+#[cfg(target_os = "macos")]
+fn start_helper(_data_dir: &Path) -> Result<(), String> {
+    let target = format!("system/{SERVICE_LABEL}");
+    let output = std::process::Command::new("launchctl")
+        .args(["kickstart", &target])
+        .output()
+        .map_err(|error| format!("起不了内核服务：{error}"))?;
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("起不了内核服务：{reason}"));
+    }
+    Ok(())
+}
+
+/// The other systems have no service to start.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn start_helper(_data_dir: &Path) -> Result<(), String> {
+    Err("这个系统还没有让内核提权的办法".to_string())
+}
+
 /// Installs the service ✓.
 ///
 /// The system asks for the administrator password ✓ (the authorization frame
@@ -332,16 +451,7 @@ pub fn install(data_dir: &Path) -> Result<(), String> {
             .map_err(|error| format!("写不了任务的记录：{error}"))?;
     }
     // The task only runs when it is asked to ✓.
-    let output =
-        crate::features::core_manager::process::command_without_window(Path::new("schtasks"))
-            .args(["/Run", "/TN", TASK_NAME])
-            .output()
-            .map_err(|error| format!("起不了内核服务：{error}"))?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("起不了内核服务：{reason}"));
-    }
-    Ok(())
+    start_task()
 }
 
 /// The other systems have no way to keep a program running as an
@@ -501,6 +611,24 @@ fn task_exists() -> bool {
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)
+}
+
+/// Starts the scheduled task of the service (Windows).
+///
+/// A registered task of the current user starts without asking for the
+/// rights of an administrator.
+#[cfg(windows)]
+fn start_task() -> Result<(), String> {
+    let output =
+        crate::features::core_manager::process::command_without_window(Path::new("schtasks"))
+            .args(["/Run", "/TN", TASK_NAME])
+            .output()
+            .map_err(|error| format!("起不了内核服务：{error}"))?;
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("起不了内核服务：{reason}"));
+    }
+    Ok(())
 }
 
 /// Whether a helper listens on the named pipe.
@@ -808,6 +936,102 @@ mod tests {
     }
 
     #[test]
+    fn startup_restart_does_nothing_without_the_service() {
+        let mut started = false;
+        let mut sent = false;
+        let result = super::restart_service_with(
+            false,
+            || false,
+            || {
+                started = true;
+                Ok(())
+            },
+            || {
+                sent = true;
+                Ok(())
+            },
+            || {},
+            1,
+        );
+        assert_eq!(result, Ok(false));
+        assert!(!started);
+        assert!(!sent);
+    }
+
+    #[test]
+    fn startup_restart_asks_a_running_service_to_restart() {
+        let commands = std::cell::RefCell::new(Vec::new());
+        let result = super::restart_service_with(
+            true,
+            || true,
+            || {
+                commands.borrow_mut().push("start");
+                Ok(())
+            },
+            || {
+                commands.borrow_mut().push("restart");
+                Ok(())
+            },
+            || {},
+            1,
+        );
+        assert_eq!(result, Ok(true));
+        assert_eq!(commands.borrow().as_slice(), ["restart"]);
+    }
+
+    #[test]
+    fn startup_restart_starts_a_registered_helper_before_restarting() {
+        let commands = std::cell::RefCell::new(Vec::new());
+        let mut polls = 0;
+        let result = super::restart_service_with(
+            true,
+            || {
+                polls += 1;
+                polls >= 3
+            },
+            || {
+                commands.borrow_mut().push("start");
+                Ok(())
+            },
+            || {
+                commands.borrow_mut().push("restart");
+                Ok(())
+            },
+            || {},
+            5,
+        );
+        assert_eq!(result, Ok(true));
+        assert_eq!(commands.borrow().as_slice(), ["start", "restart"]);
+        assert_eq!(polls, 3);
+    }
+
+    #[test]
+    fn startup_restart_gives_up_when_the_helper_does_not_start() {
+        let result = super::restart_service_with(
+            true,
+            || false,
+            || Ok(()),
+            || panic!("restart was sent to a service that is not running"),
+            || {},
+            3,
+        );
+        assert!(matches!(result, Err(message) if message.contains("没能把它启动起来")));
+    }
+
+    #[test]
+    fn startup_restart_does_not_send_when_the_helper_fails() {
+        let result = super::restart_service_with(
+            true,
+            || false,
+            || Err("起不了内核服务".to_string()),
+            || panic!("restart was sent to a service that is not running"),
+            || {},
+            3,
+        );
+        assert!(matches!(result, Err(message) if message.contains("起不了内核服务")));
+    }
+
+    #[test]
     fn a_free_tun_device_has_a_name_of_its_own() {
         let name = super::free_tun_device();
         assert!(name.starts_with("utun"), "{name}");
@@ -889,5 +1113,22 @@ mod tests {
                 .expect("sh runs");
             assert!(status.success(), "脚本不是合法的 shell：{script}");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_service_belongs_only_to_the_program_that_wrote_its_marker() {
+        let directory =
+            std::env::temp_dir().join(format!("clashhub-service-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let marker = directory.join("core-service-task.txt");
+        let current = std::env::current_exe().unwrap();
+        std::fs::write(&marker, format!("{}\r\n", current.display())).unwrap();
+        assert!(super::service_marker_matches(&directory));
+        std::fs::write(&marker, "C:/some/other/ClashHub.exe\r\n").unwrap();
+        assert!(!super::service_marker_matches(&directory));
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!super::service_marker_matches(&directory));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

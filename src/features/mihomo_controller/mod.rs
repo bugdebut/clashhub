@@ -93,8 +93,8 @@ pub enum DelayError {
     Unauthorized,
     /// The controller does not know this node name.
     NodeNotFound,
-    /// The controller does not know this proxy provider.
-    ProviderNotFound,
+    /// The controller does not know this policy group.
+    GroupNotFound,
     /// The test ran but the node did not respond in time.
     Timeout,
     /// The core ran the test and it failed: the node could not reach the test URL.
@@ -128,7 +128,7 @@ impl DelayError {
             Self::CoreNotRunning => "核心未运行，请先启动核心".to_string(),
             Self::Unauthorized => "controller 密钥不正确".to_string(),
             Self::NodeNotFound => "核心中没有该节点，可能需要重新生成运行时配置".to_string(),
-            Self::ProviderNotFound => "内核中没有该代理合集，请重启内核后重试".to_string(),
+            Self::GroupNotFound => "核心中没有该策略组，可能需要重新生成运行时配置".to_string(),
             Self::Timeout => "测试超时".to_string(),
             Self::TestFailed(detail) => {
                 let detail = if detail.is_empty() {
@@ -350,6 +350,35 @@ pub fn delay_url(
     Ok(url)
 }
 
+/// How long a delay request may take, given the test timeout the core gets.
+///
+/// The core runs its own timeout first, so the HTTP client waits a little
+/// longer and the answer of the core is the one that comes back.
+pub fn delay_request_timeout(timeout_ms: u64) -> Duration {
+    Duration::from_millis(timeout_ms) + HTTP_MARGIN
+}
+
+/// The request URL for one policy group's delay test.
+///
+/// `GET /group/{name}/delay` tests every member of the group at once and
+/// answers with the members that answered. The group name is one path segment,
+/// encoded with [`encode_uri_component`]; `.` and `..` are refused the same
+/// way a node name is.
+pub fn group_delay_url(
+    controller: &Controller,
+    group: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<Url, String> {
+    if group == "." || group == ".." {
+        return Err(format!("策略组名称无法用于接口请求：{group}"));
+    }
+    let mut url = controller.base.clone();
+    url.set_path(&format!("/group/{}/delay", encode_uri_component(group)));
+    set_test_query(&mut url, test_url, timeout_ms);
+    Ok(url)
+}
+
 /// The request URL for one node of a proxy provider.
 ///
 /// The core keeps the nodes of a provider out of its proxy list, so they are
@@ -400,6 +429,37 @@ pub fn parse_delay(status: StatusCode, body: &str) -> Result<u64, DelayError> {
         return Err(DelayError::Unreachable);
     }
     Ok(parsed.delay)
+}
+
+/// Turns the answer of `GET /group/{name}/delay` into the delays of the
+/// members that answered.
+///
+/// The core tests all members of the group at once and puts only the members
+/// that answered into the map; a member that is missing did not answer within
+/// the timeout. When no member answers at all the core answers `504` with
+/// `get delay: all proxies timeout`: the test ran, every member failed, so
+/// that is an empty result and not a timeout of the request.
+pub fn parse_group_delay(
+    status: StatusCode,
+    body: &str,
+) -> Result<std::collections::BTreeMap<String, u64>, DelayError> {
+    match status.as_u16() {
+        200..=299 => {}
+        400 => return Err(DelayError::BadRequest(core_message(body))),
+        401 | 403 => return Err(DelayError::Unauthorized),
+        404 => return Err(DelayError::GroupNotFound),
+        503 => return Err(DelayError::TestFailed(core_message(body))),
+        504 => {
+            if core_message(body).contains("all proxies timeout") {
+                return Ok(std::collections::BTreeMap::new());
+            }
+            return Err(DelayError::Timeout);
+        }
+        code => return Err(DelayError::Status(code)),
+    }
+    let parsed: std::collections::BTreeMap<String, u64> =
+        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
+    Ok(parsed.into_iter().filter(|(_, delay)| *delay > 0).collect())
 }
 
 /// The core's own error text, taken from its `{"message": "..."}` body.
@@ -596,6 +656,11 @@ impl CoreProxy {
     }
 }
 
+/// A member name the core wrote; an empty one means it has no such member.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
 /// One proxy of the core, as the answer of `GET /proxies` is written.
 ///
 /// Every field is optional ✓: the core does not write all of them every time ✓.
@@ -637,9 +702,12 @@ impl ProxyEntryBody {
         CoreProxy {
             name,
             kind: self.kind,
-            now: self.now,
-            fixed: self.fixed,
-            empty_fallback: self.empty_fallback,
+            // The core writes an empty string when a group has no such
+            // member (a url-test group without a pinned node has `"fixed": ""`),
+            // so an empty value means there is no member at all.
+            now: non_empty(self.now),
+            fixed: non_empty(self.fixed),
+            empty_fallback: non_empty(self.empty_fallback),
             all: self.all,
             // The last measurement is the one the core has now ✓, and a delay
             // of zero means the node was not reached ✓.
@@ -796,6 +864,173 @@ pub fn fetch_selections(controller: &Controller) -> Result<Selections, DelayErro
     parse_selections(&body)
 }
 
+/// The parts of the core's configuration the panel controls read and change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoreConfigState {
+    /// The mode the core is in (`rule`, `global` or `direct`), when it says.
+    pub mode: Option<String>,
+    /// Whether the TUN interface is on, when the core says.
+    pub tun_enabled: Option<bool>,
+}
+
+/// Parses the body of `GET /configs`.
+///
+/// Only the two fields the panel controls show are read: the mode and whether
+/// the TUN interface is on. A body that is not a JSON object is an error;
+/// fields that are missing are reported as unknown rather than guessed.
+pub fn parse_config(body: &str) -> Result<CoreConfigState, String> {
+    let document: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| format!("核心配置响应无法解析：{error}"))?;
+    if !document.is_object() {
+        return Err("核心配置响应不是 JSON 对象".to_string());
+    }
+    let mode = document
+        .get("mode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let tun_enabled = document
+        .get("tun")
+        .and_then(|tun| tun.get("enable"))
+        .and_then(serde_json::Value::as_bool);
+    Ok(CoreConfigState { mode, tun_enabled })
+}
+
+/// The error the core reported in a response body, when it reported one.
+fn config_error_detail(body: &str) -> String {
+    let message = core_message(body);
+    if message.is_empty() {
+        body.trim().to_string()
+    } else {
+        message
+    }
+}
+
+/// Sends a request to the controller and reads its status and body.
+///
+/// The local socket is the way the program talks to its own core; without one
+/// the request goes to the controller address. The body is sent as it is as
+/// JSON, so the core reads an object and not a JSON string.
+fn send_controller_request(
+    controller: &Controller,
+    method: &str,
+    url: Url,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let body = body.unwrap_or("");
+    if let Some(endpoint) = &controller.local {
+        return request_over_local_with(endpoint, &url, &controller.secret, timeout, method, body)
+            .map_err(|error| match error {
+                LocalError::NotRunning(_) => "无法连接核心（核心可能未运行）".to_string(),
+                LocalError::Timeout(_) => "核心响应超时".to_string(),
+                LocalError::Failed(detail) => detail,
+            });
+    }
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|error| format!("请求方法无效：{error}"))?;
+    let client = Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.request(method, url);
+    if !controller.secret.is_empty() {
+        request = request.bearer_auth(&controller.secret);
+    }
+    if !body.is_empty() {
+        request = request
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string());
+    }
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            "核心响应超时".to_string()
+        } else if error.is_connect() {
+            "无法连接核心（核心可能未运行）".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let status = response.status().as_u16();
+    let body = response.text().unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Reads the mode and the TUN state of the running core.
+///
+/// Blocking; call it off the UI thread.
+pub fn fetch_config(controller: &Controller) -> Result<CoreConfigState, String> {
+    let mut url = controller.base.clone();
+    url.set_path("/configs");
+    let (status, body) =
+        send_controller_request(controller, "GET", url, None, Duration::from_secs(5))?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&body);
+        return Err(match status {
+            401 | 403 => "controller 密钥不正确".to_string(),
+            _ if detail.is_empty() => format!("读取核心配置失败：HTTP {status}"),
+            _ => format!("读取核心配置失败：{detail}（HTTP {status}）"),
+        });
+    }
+    parse_config(&body)
+}
+
+/// Reads the mode and the TUN state of the running core, from the controller
+/// in the runtime configuration.
+pub fn fetch_config_now() -> Result<CoreConfigState, String> {
+    let path = crate::features::core_manager::runtime_config_path()
+        .map_err(|error| format!("找不到运行时配置：{error}"))?;
+    let controller = read_controller(&path)?;
+    fetch_config(&controller)
+}
+
+/// Changes settings of the running core with `PATCH /configs`.
+///
+/// Blocking; call it off the UI thread.
+pub fn patch_config(controller: &Controller, patch: &serde_json::Value) -> Result<(), String> {
+    if !patch.is_object() {
+        return Err("要修改的核心配置不是 JSON 对象".to_string());
+    }
+    let mut url = controller.base.clone();
+    url.set_path("/configs");
+    let body = patch.to_string();
+    let (status, response) = send_controller_request(
+        controller,
+        "PATCH",
+        url,
+        Some(&body),
+        Duration::from_secs(10),
+    )?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&response);
+        return Err(match status {
+            401 | 403 => "controller 密钥不正确".to_string(),
+            _ if detail.is_empty() => format!("核心没有收下设置：HTTP {status}"),
+            _ => format!("核心没有收下设置：{detail}"),
+        });
+    }
+    Ok(())
+}
+
+/// Switches the running core between `rule`, `global` and `direct`.
+///
+/// Blocking; call it off the UI thread.
+pub fn set_mode(controller: &Controller, mode: &str) -> Result<(), String> {
+    if !matches!(mode, "rule" | "global" | "direct") {
+        return Err(format!("核心不支持这个模式：{mode}"));
+    }
+    patch_config(controller, &serde_json::json!({ "mode": mode }))
+}
+
+/// Turns the TUN interface of the running core on or off.
+///
+/// Blocking; call it off the UI thread.
+pub fn set_tun_enabled(controller: &Controller, enabled: bool) -> Result<(), String> {
+    patch_config(
+        controller,
+        &serde_json::json!({ "tun": { "enable": enabled } }),
+    )
+}
+
 /// Reads what the core takes of memory right now.
 ///
 /// Blocking; call it off the UI thread. The answer is the same as the one the
@@ -808,76 +1043,6 @@ pub fn fetch_memory(controller: &Controller) -> Result<String, DelayError> {
         url,
         Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
     )
-}
-
-/// Reads one proxy provider and the proxies it holds.
-///
-/// The core registers every proxy group as a provider of its own, so this also
-/// reads the members of a proxy group.
-pub fn fetch_provider(controller: &Controller, name: &str) -> Result<CoreProvider, DelayError> {
-    let mut url = controller.base.clone();
-    url.set_path(&format!(
-        "/providers/proxies/{}",
-        encode_uri_component(name)
-    ));
-    let body = get(
-        controller,
-        url,
-        Duration::from_millis(TEST_TIMEOUT_MS) + HTTP_MARGIN,
-    )?;
-    parse_provider(&body)
-}
-
-/// Parses the body of `GET /providers/proxies/{name}`.
-pub fn parse_provider(body: &str) -> Result<CoreProvider, DelayError> {
-    let provider: ProviderBody =
-        serde_json::from_str(body).map_err(|error| DelayError::BadResponse(error.to_string()))?;
-    Ok(CoreProvider {
-        name: if provider.name.is_empty() {
-            String::new()
-        } else {
-            provider.name
-        },
-        proxies: provider
-            .proxies
-            .into_iter()
-            .map(|proxy| ProviderProxy {
-                name: proxy.name,
-                kind: proxy.kind,
-                delay: proxy
-                    .history
-                    .last()
-                    .map(|history| history.delay)
-                    .filter(|delay| *delay > 0),
-                alive: proxy.alive.unwrap_or(true),
-                udp: proxy.udp,
-                xudp: proxy.xudp,
-            })
-            .collect(),
-    })
-}
-
-/// Asks the core to test every proxy of one provider.
-///
-/// The core answers when the test is done, so the request needs a timeout that
-/// covers the whole group: it tests ten proxies at a time, each of which may
-/// take the provider's health-check timeout. Blocking; call it off the UI thread.
-pub fn healthcheck_provider(
-    controller: &Controller,
-    provider: &str,
-    request_timeout: Duration,
-) -> Result<(), DelayError> {
-    let mut url = controller.base.clone();
-    url.set_path(&format!(
-        "/providers/proxies/{}/healthcheck",
-        encode_uri_component(provider)
-    ));
-    get(controller, url, request_timeout)
-        .map(|_| ())
-        .map_err(|error| match error {
-            DelayError::NodeNotFound => DelayError::ProviderNotFound,
-            other => other,
-        })
 }
 
 /// Sends a GET request and returns the body when the core answers with success.
@@ -978,9 +1143,6 @@ fn request_over_local_with(
     body: &str,
 ) -> Result<(u16, String), LocalError> {
     let request = local_request_with(url, secret, method, body);
-    // Only the Unix socket waits with a timeout ✓; a pipe cannot ✓.
-    #[cfg(not(unix))]
-    let _ = timeout;
     let response = match endpoint {
         // No Unix socket on Windows ✓: the endpoint can only be a pipe there ✓.
         #[cfg(not(unix))]
@@ -1017,11 +1179,29 @@ fn request_over_local_with(
         }
         LocalEndpoint::Pipe(path) => {
             use std::io::{Read, Write};
-            let mut pipe = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .map_err(|error| LocalError::NotRunning(format!("无法连接本地管道：{error}")))?;
+            // The controller pipe of the core takes one caller at a time on
+            // Windows. Two reads of the panel (the policy groups and the
+            // controls) start together, so a pipe that is busy for a moment
+            // is waited for instead of reported as a core that is not there.
+            let deadline = std::time::Instant::now() + timeout;
+            let mut pipe = loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                {
+                    Ok(pipe) => break pipe,
+                    Err(error)
+                        if error.raw_os_error() == Some(231)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => {
+                        return Err(LocalError::NotRunning(format!("无法连接本地管道：{error}")))
+                    }
+                }
+            };
             pipe.write_all(request.as_bytes())
                 .map_err(|error| LocalError::Failed(format!("发送请求失败：{error}")))?;
             pipe.flush()
@@ -1060,35 +1240,15 @@ pub fn reload_config(controller: &Controller, path: &std::path::Path) -> Result<
     url.set_path("/configs");
     url.set_query(Some("force=true"));
     let body = serde_json::json!({ "path": path.to_string_lossy() }).to_string();
-    let response = match &controller.local {
-        Some(endpoint) => request_over_local_with(
-            endpoint,
-            &url,
-            &controller.secret,
-            Duration::from_secs(10),
-            "PUT",
-            &body,
-        )
-        .map_err(|error| error.message().to_string())?,
-        None => {
-            let client = Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|error| error.to_string())?;
-            let mut request = client.put(url);
-            if !controller.secret.is_empty() {
-                request = request.bearer_auth(&controller.secret);
-            }
-            let response = request
-                .json(&body)
-                .send()
-                .map_err(|error| error.to_string())?;
-            let status = response.status().as_u16();
-            (status, response.text().unwrap_or_default())
-        }
-    };
-    if response.0 >= 400 {
-        return Err(format!("内核没有收下新的配置：{}", response.1.trim()));
+    let (status, response) =
+        send_controller_request(controller, "PUT", url, Some(&body), Duration::from_secs(10))?;
+    if !(200..=299).contains(&status) {
+        let detail = config_error_detail(&response);
+        return Err(if detail.is_empty() {
+            format!("内核没有收下新的配置：HTTP {status}")
+        } else {
+            format!("内核没有收下新的配置：{detail}")
+        });
     }
     Ok(())
 }
@@ -1285,29 +1445,18 @@ fn send_error(error: reqwest::Error) -> DelayError {
     }
 }
 
-/// Tests one node through the running core, with the given test URL and timeout
-/// (ms). Blocking; call it off the UI thread.
+/// Sends one GET to the controller and returns its status and body.
 ///
-/// `provider` is the proxy provider the node belongs to, when it has one. The
-/// core keeps the nodes of a provider out of its proxy list, so those nodes are
-/// addressed through the provider.
-pub fn test_node_delay(
+/// The local socket is the way the program talks to its own core; without one
+/// the request goes to the controller address.
+fn get_status_body(
     controller: &Controller,
-    provider: Option<&str>,
-    node: &str,
-    test_url: &str,
-    timeout_ms: u64,
-) -> Result<u64, DelayError> {
-    let url = match provider {
-        Some(provider) => provider_delay_url(controller, provider, node, test_url, timeout_ms),
-        None => delay_url(controller, node, test_url, timeout_ms),
-    }
-    .map_err(DelayError::BadResponse)?;
-    let timeout = Duration::from_millis(timeout_ms) + HTTP_MARGIN;
-    // The local socket is the way the program talks to its own core.
+    url: Url,
+    timeout: Duration,
+) -> Result<(StatusCode, String), DelayError> {
     if let Some(local) = &controller.local {
         let (status, body) = request_over_local(local, &url, &controller.secret, timeout)?;
-        return parse_delay(status_code(status), &body);
+        return Ok((status_code(status), body));
     }
     let client = Client::builder()
         .timeout(timeout)
@@ -1322,7 +1471,100 @@ pub fn test_node_delay(
     let body = response
         .text()
         .map_err(|error| DelayError::BadResponse(error.to_string()))?;
-    parse_delay(status, &body)
+    Ok((status, body))
+}
+
+/// Tests one node through the running core, with the given test URL and timeout
+/// (ms). Blocking; call it off the UI thread.
+///
+/// The node is tested through `GET /proxies/{name}/delay` first. The core keeps
+/// the nodes of a provider out of its proxy list when the provider is not
+/// inlined; when the proxy list does not know the node, `provider` names the
+/// proxy provider it belongs to and the test falls back to the provider's own
+/// health check.
+pub fn test_node_delay(
+    controller: &Controller,
+    provider: Option<&str>,
+    node: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<u64, DelayError> {
+    let timeout = delay_request_timeout(timeout_ms);
+    let url = delay_url(controller, node, test_url, timeout_ms).map_err(DelayError::BadResponse)?;
+    let (status, body) = get_status_body(controller, url, timeout)?;
+    match parse_delay(status, &body) {
+        Err(DelayError::NodeNotFound) => {
+            let Some(provider) = provider else {
+                return Err(DelayError::NodeNotFound);
+            };
+            let url = provider_delay_url(controller, provider, node, test_url, timeout_ms)
+                .map_err(DelayError::BadResponse)?;
+            let (status, body) = get_status_body(controller, url, timeout)?;
+            parse_delay(status, &body)
+        }
+        other => other,
+    }
+}
+
+/// Tests every member of one policy group through the running core.
+///
+/// `GET /group/{name}/delay` runs the test for all members at once; the answer
+/// holds the members that answered. Blocking; call it off the UI thread.
+pub fn test_group_delay(
+    controller: &Controller,
+    group: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<std::collections::BTreeMap<String, u64>, DelayError> {
+    let url = group_delay_url(controller, group, test_url, timeout_ms)
+        .map_err(DelayError::BadResponse)?;
+    let (status, body) = get_status_body(controller, url, delay_request_timeout(timeout_ms))?;
+    parse_group_delay(status, &body)
+}
+
+/// Tests many nodes through `GET /proxies/{name}/delay`, a few at a time.
+///
+/// The answers come back in the order of `nodes`; one node that fails does not
+/// keep the others from being tested. Blocking; call it off the UI thread.
+pub fn test_nodes_delay(
+    controller: &Controller,
+    provider: Option<&str>,
+    nodes: &[String],
+    test_url: &str,
+    timeout_ms: u64,
+    parallel: usize,
+) -> Vec<(String, Result<u64, DelayError>)> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    let next = AtomicUsize::new(0);
+    let collected = std::sync::Mutex::new(Vec::with_capacity(nodes.len()));
+    let workers = parallel.clamp(1, nodes.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Relaxed);
+                if index >= nodes.len() {
+                    break;
+                }
+                let result =
+                    test_node_delay(controller, provider, &nodes[index], test_url, timeout_ms);
+                collected
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push((index, result));
+            });
+        }
+    });
+    let mut indexed = collected
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner());
+    indexed.sort_by_key(|(index, _)| *index);
+    indexed
+        .into_iter()
+        .map(|(index, result)| (nodes[index].clone(), result))
+        .collect()
 }
 
 /// The status of a reply that came over the local socket.
@@ -1512,6 +1754,23 @@ mod tests {
         assert_eq!(group.all, ["HK 01", "HK 02", "DIRECT"]);
         assert_eq!(group.delay, Some(88));
         assert!(group.is_group());
+    }
+
+    #[test]
+    fn an_empty_selection_of_the_core_is_read_as_no_member() {
+        let body = r#"{"proxies":{
+            "香港": {"type":"URLTest","now":"HK 01","fixed":"","all":["HK 01","HK 02"]},
+            "直连组": {"type":"Selector","now":"","fixed":"","emptyFallback":"DIRECT","all":["DIRECT"]}
+        }}"#;
+        let mut proxies = parse_proxies(body).unwrap();
+        proxies.sort_by(|left, right| left.name.cmp(&right.name));
+        let url_test = proxies.iter().find(|proxy| proxy.name == "香港").unwrap();
+        assert_eq!(url_test.now.as_deref(), Some("HK 01"));
+        assert!(url_test.fixed.is_none(), "an empty fixed is no fixed node");
+        let selector = proxies.iter().find(|proxy| proxy.name == "直连组").unwrap();
+        assert!(selector.now.is_none());
+        assert!(selector.fixed.is_none());
+        assert_eq!(selector.empty_fallback.as_deref(), Some("DIRECT"));
     }
 
     #[test]
@@ -1881,48 +2140,6 @@ mod tests {
     }
 
     #[test]
-    fn healthcheck_asks_the_core_to_test_one_provider() {
-        let (port, requests) = serve_once("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
-        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
-        assert_eq!(
-            healthcheck_provider(&base, "白月光", Duration::from_secs(30)),
-            Ok(())
-        );
-        let request = requests.recv().unwrap();
-        let line = request.lines().next().unwrap();
-        assert_eq!(
-            line,
-            "GET /providers/proxies/%E7%99%BD%E6%9C%88%E5%85%89/healthcheck HTTP/1.1"
-        );
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer s3cret"),
-            "{request}"
-        );
-    }
-
-    #[test]
-    fn healthcheck_with_no_core_reports_core_not_running() {
-        let port = closed_port();
-        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
-        assert_eq!(
-            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
-            Err(DelayError::CoreNotRunning)
-        );
-    }
-
-    #[test]
-    fn healthcheck_of_an_unknown_provider_reports_the_provider() {
-        let (port, _requests) = serve_once("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
-        assert_eq!(
-            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
-            Err(DelayError::ProviderNotFound)
-        );
-    }
-
-    #[test]
     fn the_local_endpoint_is_read_from_the_runtime_configuration() {
         let parsed = controller_from_str(
             "external-controller: 127.0.0.1:9091\nexternal-controller-unix: /tmp/mihomo.sock\n",
@@ -2034,24 +2251,6 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_is_read_on_its_own() {
-        let body = r#"{"name":"HK香港","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"a","type":"Vless","alive":true,"history":[{"time":"t","delay":70}]}]}"#;
-        let provider = parse_provider(body).unwrap();
-        assert_eq!(provider.name, "HK香港");
-        assert_eq!(provider.proxies.len(), 1);
-        assert_eq!(provider.proxies[0].delay, Some(70));
-        assert!(provider.proxies[0].alive);
-    }
-
-    #[test]
-    fn a_provider_body_of_the_wrong_shape_is_an_error() {
-        assert!(matches!(
-            parse_provider("not json"),
-            Err(DelayError::BadResponse(_))
-        ));
-    }
-
-    #[test]
     fn a_node_of_a_provider_is_addressed_through_the_provider() {
         let base = controller("http://127.0.0.1:9090/", "");
         let url = provider_delay_url(&base, "白月光", "HK 01", DEFAULT_TEST_URL, 5000).unwrap();
@@ -2066,7 +2265,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_of_a_provider_is_tested_through_the_provider() {
+    fn a_node_is_tested_through_the_proxy_list_first() {
         let (port, requests) = serve_once(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 88}",
         );
@@ -2085,8 +2284,175 @@ mod tests {
         let line = request.lines().next().unwrap();
         assert_eq!(
             line,
+            "GET /proxies/HK%2001/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn a_node_only_in_a_provider_falls_back_to_the_provider() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let answers: Vec<String> = vec![
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"message\":\"Resource not found\"}".to_string(),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"delay\": 88}".to_string(),
+            ];
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let length = stream.read(&mut buffer).unwrap();
+                let _ = tx.send(String::from_utf8_lossy(&buffer[..length]).into_owned());
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(
+            test_node_delay(
+                &base,
+                Some("白月光"),
+                "HK 01",
+                DEFAULT_TEST_URL,
+                TEST_TIMEOUT_MS
+            ),
+            Ok(88)
+        );
+        let first = rx.recv().unwrap();
+        assert_eq!(
+            first.lines().next().unwrap(),
+            "GET /proxies/HK%2001/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+        let second = rx.recv().unwrap();
+        assert_eq!(
+            second.lines().next().unwrap(),
             "GET /providers/proxies/%E7%99%BD%E6%9C%88%E5%85%89/HK%2001/healthcheck?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
         );
+    }
+
+    #[test]
+    fn a_group_test_asks_the_group_interface_with_every_part_encoded() {
+        let base = controller("http://127.0.0.1:9090/", "");
+        let url = group_delay_url(&base, "香港 01", DEFAULT_TEST_URL, 5000).unwrap();
+        assert_eq!(url.path(), "/group/%E9%A6%99%E6%B8%AF%2001/delay");
+        assert_eq!(
+            url.query(),
+            Some("url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000")
+        );
+        assert!(group_delay_url(&base, "..", DEFAULT_TEST_URL, 5000).is_err());
+    }
+
+    #[test]
+    fn a_group_answer_keeps_the_members_that_answered() {
+        let map = parse_group_delay(StatusCode::OK, r#"{"HK 01": 88, "HK 02": 0, "HK 03": 140}"#)
+            .unwrap();
+        assert_eq!(map.get("HK 01"), Some(&88));
+        assert_eq!(map.get("HK 03"), Some(&140));
+        assert_eq!(map.len(), 2, "a zero delay is not a measured delay");
+    }
+
+    #[test]
+    fn a_group_where_every_member_failed_is_an_empty_result_not_a_timeout() {
+        let body = r#"{"message":"get delay: all proxies timeout"}"#;
+        assert_eq!(
+            parse_group_delay(StatusCode::GATEWAY_TIMEOUT, body),
+            Ok(std::collections::BTreeMap::new())
+        );
+        let other = parse_group_delay(StatusCode::GATEWAY_TIMEOUT, r#"{"message":"gateway"}"#);
+        assert_eq!(other, Err(DelayError::Timeout));
+    }
+
+    #[test]
+    fn group_error_statuses_map_to_specific_reasons() {
+        assert_eq!(
+            parse_group_delay(StatusCode::NOT_FOUND, ""),
+            Err(DelayError::GroupNotFound)
+        );
+        assert_eq!(
+            parse_group_delay(StatusCode::UNAUTHORIZED, ""),
+            Err(DelayError::Unauthorized)
+        );
+        assert_eq!(
+            parse_group_delay(StatusCode::BAD_REQUEST, ""),
+            Err(DelayError::BadRequest(String::new()))
+        );
+        assert_eq!(
+            parse_group_delay(StatusCode::SERVICE_UNAVAILABLE, ""),
+            Err(DelayError::TestFailed(String::new()))
+        );
+        assert!(matches!(
+            parse_group_delay(StatusCode::OK, "not json"),
+            Err(DelayError::BadResponse(_))
+        ));
+        assert!(DelayError::GroupNotFound.message().contains("策略组"));
+    }
+
+    #[test]
+    fn a_group_test_reads_the_answer_of_the_group_interface() {
+        let body = r#"{"HK 01": 88, "HK 02": 140}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, requests) = serve_once(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        let delays = test_group_delay(&base, "香港", DEFAULT_TEST_URL, TEST_TIMEOUT_MS).unwrap();
+        assert_eq!(delays.get("HK 01"), Some(&88));
+        assert_eq!(delays.get("HK 02"), Some(&140));
+        let request = requests.recv().unwrap();
+        assert_eq!(
+            request.lines().next().unwrap(),
+            "GET /group/%E9%A6%99%E6%B8%AF/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000 HTTP/1.1"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer s3cret"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn many_nodes_are_tested_in_order_and_one_failure_does_not_stop_the_rest() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let ok_body = r#"{"delay": 42}"#;
+            let ok = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                ok_body.len(),
+                ok_body
+            );
+            let bad_body = r#"{"message":"An error occurred in the delay test"}"#;
+            let bad = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                bad_body.len(),
+                bad_body
+            );
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let length = stream.read(&mut buffer).unwrap();
+                let request = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                let response = if request.starts_with("GET /proxies/bad/") {
+                    &bad
+                } else {
+                    &ok
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        let nodes = vec!["a".to_string(), "bad".to_string(), "c".to_string()];
+        let results = test_nodes_delay(&base, None, &nodes, DEFAULT_TEST_URL, TEST_TIMEOUT_MS, 2);
+        let names: Vec<&str> = results.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["a", "bad", "c"]);
+        assert_eq!(results[0].1, Ok(42));
+        assert_eq!(results[1].1, Err(DelayError::TestFailed(String::new())));
+        assert_eq!(results[2].1, Ok(42));
     }
 
     #[test]
@@ -2327,7 +2693,7 @@ mod tests {
             )),
         };
         assert_eq!(
-            healthcheck_provider(&base, "sub", Duration::from_secs(5)),
+            test_node_delay(&base, None, "node", DEFAULT_TEST_URL, TEST_TIMEOUT_MS),
             Err(DelayError::CoreNotRunning)
         );
         assert!(
@@ -2369,5 +2735,140 @@ mod tests {
             !request.to_ascii_lowercase().contains("authorization"),
             "{request}"
         );
+    }
+
+    /// Serves one canned HTTP response and returns the whole request: headers
+    /// and the body the client sent with them.
+    fn serve_once_request(response: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = Vec::new();
+            let mut piece = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut piece).unwrap();
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&piece[..read]);
+                let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if buffer.len() >= head_end + 4 + length {
+                    break;
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buffer).into_owned());
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn parse_config_reads_mode_and_tun_and_does_not_guess() {
+        let state = parse_config(r#"{"mode":"global","tun":{"enable":true},"port":7890}"#).unwrap();
+        assert_eq!(state.mode.as_deref(), Some("global"));
+        assert_eq!(state.tun_enabled, Some(true));
+        assert_eq!(parse_config("{}").unwrap(), CoreConfigState::default());
+        assert!(parse_config("[]").is_err());
+        assert!(parse_config("not json").is_err());
+    }
+
+    #[test]
+    fn the_core_config_is_read_through_get_configs() {
+        let body = r#"{"mode":"rule","tun":{"enable":false}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, requests) = serve_once_request(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        let state = fetch_config(&base).unwrap();
+        assert_eq!(state.mode.as_deref(), Some("rule"));
+        assert_eq!(state.tun_enabled, Some(false));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "GET /configs HTTP/1.1");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer s3cret"));
+    }
+
+    #[test]
+    fn switching_the_mode_is_a_patch_of_the_configs() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "s3cret");
+        assert_eq!(set_mode(&base, "global"), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "PATCH /configs HTTP/1.1");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "mode": "global" }));
+    }
+
+    #[test]
+    fn switching_tun_is_a_patch_of_the_configs() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        assert_eq!(set_tun_enabled(&base, true), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(request.lines().next().unwrap(), "PATCH /configs HTTP/1.1");
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "tun": { "enable": true } }));
+    }
+
+    #[test]
+    fn a_refused_config_change_reports_what_the_core_said() {
+        let body = r#"{"message":"tun: operation not permitted"}"#;
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let leaked: &'static str = Box::leak(response.into_boxed_str());
+        let (port, _requests) = serve_once_request(leaked);
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        let error = set_tun_enabled(&base, true).unwrap_err();
+        assert!(error.contains("tun: operation not permitted"), "{error}");
+        assert!(set_mode(&base, "weird").is_err());
+    }
+
+    #[test]
+    fn reloading_sends_the_path_as_a_json_object_over_http() {
+        let (port, requests) =
+            serve_once_request("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        let base = controller(&format!("http://127.0.0.1:{port}/"), "");
+        let path = std::path::Path::new("C:/data/runtime.yaml");
+        assert_eq!(reload_config(&base, path), Ok(()));
+        let request = requests.recv().unwrap();
+        assert_eq!(
+            request.lines().next().unwrap(),
+            "PUT /configs?force=true HTTP/1.1"
+        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, serde_json::json!({ "path": path.to_string_lossy() }));
     }
 }

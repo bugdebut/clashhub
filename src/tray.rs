@@ -83,7 +83,20 @@ pub fn icon_scale() -> f32 {
     {
         menu_bar_scale().unwrap_or(1.0)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::HiDpi::GetDpiForSystem;
+        // The tray icon of Windows hands its place over in physical pixels,
+        // while the windows and the panel are placed in points: the DPI of
+        // the system tells how many pixels a point is on the primary display.
+        let dpi = unsafe { GetDpiForSystem() };
+        if dpi >= 48 {
+            dpi as f32 / 96.0
+        } else {
+            1.0
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         1.0
     }

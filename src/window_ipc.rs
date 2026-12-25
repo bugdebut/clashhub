@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::features::core_stats::traffic::{Memory, Traffic};
 use crate::features::core_stats::{StatsEvent, StatsState};
+use crate::features::node_latency::board::Record;
 
 /// What the host tells the main-window process.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,8 +55,18 @@ pub enum HostToChild {
     },
     /// A sample of the memory the host read.
     StatsMemory { inuse: u64, oslimit: u64, time: u64 },
+    /// The panel of the menu bar icon switched the core to another mode.
+    SetCoreMode { mode: String },
+    /// The panel of the menu bar icon turned the TUN interface on or off.
+    SetTunEnabled { enabled: bool },
+    /// The panel of the menu bar icon turned the system proxy on or off.
+    SetSystemProxy { enabled: bool },
+    /// The panel of the menu bar icon asked for the core to be restarted.
+    RestartCore,
     /// The host's stream of the stats broke; the window shows why.
     StatsError { reason: String },
+    /// The delays of the shared board, for the window to show in its pages.
+    Latency { records: Vec<Record> },
     /// Stop and exit.
     Quit,
 }
@@ -86,6 +97,8 @@ pub enum ChildToHost {
     /// A core was started (for instance by the service); the host brings the
     /// system proxy and the PAC file in step.
     CoreRunning,
+    /// The delays the window measured, for the panel of the host to show.
+    Latency { records: Vec<Record> },
     /// The program replaced itself with a new version. The host quits without
     /// touching the core, and this process starts the new program once the
     /// host is gone.
@@ -350,12 +363,33 @@ fn handle_command(command: HostToChild, cx: &mut App) {
                 cx, x as f32, y as f32,
             );
         }
+        HostToChild::SetCoreMode { mode } => {
+            if let Err(error) =
+                crate::features::mihomo_config::MihomoSettings::set_live_text(cx, "mode", mode)
+            {
+                crate::features::logging::warn("panel", &format!("面板保存核心模式失败：{error}"));
+            }
+        }
+        HostToChild::SetTunEnabled { enabled } => {
+            if let Err(error) = crate::features::mihomo_config::MihomoSettings::set_live_bool(
+                cx,
+                "tun.enable",
+                enabled,
+            ) {
+                crate::features::logging::warn("panel", &format!("面板保存 TUN 设置失败：{error}"));
+            }
+        }
+        HostToChild::SetSystemProxy { enabled } => {
+            crate::features::application_config::ApplicationSettings::set_system_proxy(cx, enabled);
+        }
+        HostToChild::RestartCore => crate::main_window::restart_core(cx),
         HostToChild::CoreStarted { request, result } => deliver_core_result(request, result),
         // The stats messages were handled above.
         HostToChild::StatsConnected
         | HostToChild::StatsTraffic { .. }
         | HostToChild::StatsMemory { .. }
         | HostToChild::StatsError { .. } => {}
+        HostToChild::Latency { records } => crate::app::accept_latency_records(cx, records),
         HostToChild::Quit => crate::main_window::quit_from_host(cx),
     }
 }
@@ -374,6 +408,12 @@ mod tests {
                 error: "站点要求稍后再读".to_string(),
             },
             HostToChild::FloatingMoved { x: 12.0, y: -4.0 },
+            HostToChild::SetCoreMode {
+                mode: "global".to_string(),
+            },
+            HostToChild::SetTunEnabled { enabled: true },
+            HostToChild::SetSystemProxy { enabled: false },
+            HostToChild::RestartCore,
             HostToChild::CoreStarted {
                 request: 3,
                 result: Ok(1234),
@@ -398,6 +438,9 @@ mod tests {
             HostToChild::StatsError {
                 reason: "内核没开".to_string(),
             },
+            HostToChild::Latency {
+                records: vec![Record::measured("节点", 88, "经 mihomo 测速")],
+            },
             HostToChild::Quit,
         ];
         for command in commands {
@@ -419,6 +462,12 @@ mod tests {
             ChildToHost::QuitApp,
             ChildToHost::StartCore { request: 7 },
             ChildToHost::CoreRunning,
+            ChildToHost::Latency {
+                records: vec![
+                    Record::measured("节点", 88, "经 mihomo 测速"),
+                    Record::failed("另一个", "节点不可达"),
+                ],
+            },
             ChildToHost::QuitForUpdate,
         ];
         for message in messages {

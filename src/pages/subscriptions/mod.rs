@@ -76,7 +76,7 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("下载并管理 mihomo 订阅文件；订阅正文保存为明文 YAML。"),
+                        .child("下载并管理订阅；支持 mihomo、通用分享链接、v2ray、URI 与 JSON，统一保存为明文 YAML。"),
                 ),
         )
         .child(
@@ -340,7 +340,7 @@ fn subscription_content(app: &App, window: &mut Window, cx: &mut Context<App>) -
                         .title(EmptyTitle::new().child("暂无订阅"))
                         .description(
                             EmptyDescription::new()
-                                .child("在上方输入订阅链接，快速下载 mihomo 配置文件。"),
+                                .child("在上方输入订阅链接，快速下载订阅配置（支持 mihomo YAML、分享链接与常见 JSON）。"),
                         ),
                 ),
             )

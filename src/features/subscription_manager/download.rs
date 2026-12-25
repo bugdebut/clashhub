@@ -5,9 +5,9 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use reqwest::header::{CONTENT_DISPOSITION, USER_AGENT};
 
+use super::formats::normalize_subscription;
 use super::model::{SubscriptionPayload, SubscriptionUsage};
-use super::parser::{decode_profile_text, parse_filename_header, parse_subinfo_header};
-use super::share_links::{convert_share_links, looks_like_share_links};
+use super::parser::{parse_filename_header, parse_subinfo_header};
 
 /// The agent the program asks with when the user does not name one.
 pub const DEFAULT_USER_AGENT: &str = "clash.verge/v2.5.2";
@@ -65,9 +65,10 @@ fn expand_home(path: &str) -> String {
 
 /// Reads a subscription from a file on this computer.
 ///
-/// The file is read the way a downloaded subscription is: it may be plain YAML
-/// or Base64 YAML, and a file of share links is converted. A local file has no
-/// traffic information, so the usage stays empty.
+/// The file is read the way a downloaded subscription is: any supported format
+/// (mihomo YAML, share links, JSON, plain or Base64) is normalised into a
+/// mihomo profile. A local file has no traffic information, so the usage stays
+/// empty.
 fn fetch_local_subscription(path: &Path) -> Result<SubscriptionPayload, String> {
     let metadata = fs::metadata(path)
         .map_err(|error| format!("读取本地订阅文件失败（{}）：{error}", path.display()))?;
@@ -80,21 +81,12 @@ fn fetch_local_subscription(path: &Path) -> Result<SubscriptionPayload, String> 
     let bytes = fs::read(path)
         .map_err(|error| format!("读取本地订阅文件失败（{}）：{error}", path.display()))?;
     let text = String::from_utf8(bytes).map_err(|_| "订阅内容不是有效 UTF-8 文本".to_string())?;
-    let (profile_text, skipped) = match decode_profile_text(&text) {
-        Ok(profile_text) => (profile_text, 0),
-        Err(yaml_error) => {
-            if !looks_like_share_links(&text) {
-                return Err(yaml_error);
-            }
-            let conversion = convert_share_links(&text)?;
-            (conversion.profile_yaml, conversion.skipped)
-        }
-    };
+    let normalized = normalize_subscription(&text)?;
     Ok(SubscriptionPayload {
-        skipped,
+        skipped: normalized.skipped,
         name: local_name(path),
         usage: SubscriptionUsage::default(),
-        profile_text,
+        profile_text: normalized.profile_yaml,
     })
 }
 
@@ -156,22 +148,13 @@ pub fn fetch_subscription(url: &str, user_agent: &str) -> Result<SubscriptionPay
     }
     let text =
         String::from_utf8(bytes.to_vec()).map_err(|_| "订阅内容不是有效 UTF-8 文本".to_string())?;
-    let (profile_text, skipped) = match decode_profile_text(&text) {
-        Ok(profile_text) => (profile_text, 0),
-        Err(yaml_error) => {
-            if !looks_like_share_links(&text) {
-                return Err(yaml_error);
-            }
-            let conversion = convert_share_links(&text)?;
-            (conversion.profile_yaml, conversion.skipped)
-        }
-    };
+    let normalized = normalize_subscription(&text)?;
 
     Ok(SubscriptionPayload {
-        skipped,
+        skipped: normalized.skipped,
         name: filename,
         usage,
-        profile_text,
+        profile_text: normalized.profile_yaml,
     })
 }
 
@@ -261,6 +244,25 @@ mod tests {
         let path = temporary_file("broken.yaml", "just: a mapping\n");
         let error = fetch_subscription(&local_url(path.to_str().unwrap()), "ua").unwrap_err();
         assert!(error.contains("YAML") || error.contains("节点"), "{error}");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_local_share_link_subscription_is_converted() {
+        let path = temporary_file("links.txt", "trojan://p@a.example.com:443#LinkNode\n");
+        let payload = fetch_subscription(&local_url(path.to_str().unwrap()), "ua").unwrap();
+        assert!(payload.profile_text.contains("LinkNode"));
+        assert_eq!(payload.skipped, 0);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_local_json_subscription_is_converted_and_counts_skipped_entries() {
+        let json = r#"{"servers":[{"remarks":"JSONNode","server":"s.example.com","server_port":8388,"password":"p","method":"aes-128-gcm"},{"remarks":"Bad","server":"","server_port":1,"method":"aes-128-gcm"}]}"#;
+        let path = temporary_file("nodes.json", json);
+        let payload = fetch_subscription(&local_url(path.to_str().unwrap()), "ua").unwrap();
+        assert!(payload.profile_text.contains("JSONNode"));
+        assert_eq!(payload.skipped, 1);
         let _ = fs::remove_file(path);
     }
 }

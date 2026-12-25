@@ -354,7 +354,7 @@ rules:
   - RULE-SET,dmca,DMCA审计
   - GEOSITE,category-ads,广告拦截
   - RULE-SET,AWAvenue,广告拦截
-  - GEOSITE,cn,国内网站
+  - GEOIP,cn,国内网站
   - GEOSITE,geolocation-cn@cn,国内网站
   - GEOSITE,apple@cn,国内网站
   - GEOSITE,microsoft@cn,国内网站

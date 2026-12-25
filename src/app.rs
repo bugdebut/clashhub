@@ -33,7 +33,7 @@ use crate::{
     features::mihomo_config::MihomoSettings,
     features::mihomo_controller::{self, CoreProvider, CoreProxy, DelayError},
     features::node_groups::{self, NodeGroup, NodeGroupsState},
-    features::node_latency::Latency,
+    features::node_latency::{board, Latency},
     features::policy_groups::{self, PolicyGroup, PolicyGroupsState, PolicyMember},
     features::policy_presets,
     features::routing_rules::{self, RoutingRule, RoutingRulesState},
@@ -103,6 +103,23 @@ fn auto_update_interval(hours: f64) -> Duration {
 /// service is installed the first time ✓ — the system asks for the password
 /// then ✓ and remembers it afterwards ✓ ✓.
 ///
+/// The result of asking the service to start the core ✓.
+///
+/// A start and a restart may overlap when the program starts while the
+/// service is being restarted ✓: a core that is running is what the start was
+/// for ✓, even when the service refused to start a second one ✓.
+fn service_start_result(
+    result: Result<(), String>,
+    probe: impl FnOnce() -> CoreRunState,
+) -> Result<u32, String> {
+    let observed = probe();
+    match (result, observed) {
+        (_, CoreRunState::Running { pid }) => Ok(pid),
+        (Ok(()), _) => Err("内核服务说它起了内核，可它不在跑".to_string()),
+        (Err(error), _) => Err(error),
+    }
+}
+
 /// The service writes the PID file ✓, so the pid is read from there ✓.
 fn start_core_with_elevation(
     executable: &std::path::Path,
@@ -135,12 +152,11 @@ fn start_core_with_elevation(
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        core_service::send(data_dir, "start")?;
+        let started = core_service::send(data_dir, "start");
         // The service wrote the PID file ✓.
-        match core_manager::process::probe_recorded(executable, pid_path, log_path) {
-            CoreRunState::Running { pid } => Ok(pid),
-            _ => Err("内核服务说它起了内核，可它不在跑".to_string()),
-        }
+        service_start_result(started, || {
+            core_manager::process::probe_recorded(executable, pid_path, log_path)
+        })
     })();
     // The host owns the system proxy and the PAC file; it is told that a core
     // runs now so it puts the proxy on the system again.
@@ -313,10 +329,8 @@ pub struct PendingImport {
 struct ProviderGroup {
     /// The provider name, which is the subscription name.
     name: String,
-    /// How many nodes the group holds.
-    nodes: usize,
-    /// How long the core may need to test the whole group.
-    request_timeout: Duration,
+    /// The runtime names of the nodes the group holds.
+    nodes: Vec<String>,
 }
 
 /// The tab of the log page that shows the log file of the program.
@@ -2633,9 +2647,10 @@ impl App {
             // all the time, so there is nothing to start here: the samples are
             // already there when the page opens.
         }
-        if page == Page::Connections {
+        if page.shows_connections() {
             // The connections of the core arrive over its WebSocket
-            // interface.
+            // interface. The policy view counts them on the links of its
+            // diagram, so it reads them as well as the connections page.
             self.start_connections(cx);
         }
         if page == Page::Nodes || page == Page::PolicyGroups {
@@ -2910,6 +2925,7 @@ impl App {
         };
         self.subscriptions.latency =
             subscription_manager::nodes::delays_by_runtime_name(&delays, &self.nodes);
+        self.apply_board_latencies();
     }
 
     /// Writes the measured delays to the database.
@@ -2949,6 +2965,33 @@ impl App {
         if let Err(error) = store.save_node_delays(&delays) {
             self.subscriptions.page_problem = Some(error);
         }
+    }
+
+    /// Puts the shared latency board over the delays the pages show.
+    ///
+    /// The board holds the results measured through the delay interface, by the
+    /// panel or by the window itself; they are newer than the delays kept in
+    /// the database or the history of the core, so they win over those.
+    fn apply_board_latencies(&mut self) {
+        for record in board::snapshot() {
+            self.subscriptions
+                .latency
+                .insert(record.name.clone(), record.latency());
+        }
+    }
+
+    /// Takes the results another view measured into the pages' delays.
+    fn apply_shared_latency(&mut self, records: &[board::Record]) {
+        let results: Vec<(String, Latency)> = records
+            .iter()
+            .map(|record| (record.name.clone(), record.latency()))
+            .collect();
+        for (name, latency) in &results {
+            self.subscriptions
+                .latency
+                .insert(name.clone(), latency.clone());
+        }
+        self.save_measured_delays(&results);
     }
 
     /// The node with the given runtime name, when it is known.
@@ -3463,6 +3506,13 @@ impl App {
         };
         let test_url = ApplicationSettings::speed_test_url(cx);
         let timeout_ms = ApplicationSettings::speed_test_timeout(cx);
+        // The member the group points at gives the delay of the group itself,
+        // so the groups that point at this group show the same result.
+        let selected = self
+            .policy_groups
+            .selections
+            .get(&group_name)
+            .and_then(|selection| selection.now.clone());
         self.subscriptions.latency_running = true;
         // Only the group that was clicked is marked as tested, so the other
         // groups keep their own state.
@@ -3474,27 +3524,39 @@ impl App {
         std::thread::spawn(move || {
             let result = (|| {
                 let controller = mihomo_controller::read_controller(&config_path)?;
-                // The core registers a proxy group as a provider of its own, so
-                // the group is asked to test its own members.
-                mihomo_controller::healthcheck_provider(
+                // The core tests every member of the group at once through
+                // `GET /group/{name}/delay` and answers with the members that
+                // answered; a member that is missing did not answer in time.
+                let delays = mihomo_controller::test_group_delay(
                     &controller,
                     &group_name,
-                    Duration::from_millis(timeout_ms * 4 + 30_000),
+                    &test_url,
+                    timeout_ms,
                 )
                 .map_err(|error| error.message())?;
-                let provider = mihomo_controller::fetch_provider(&controller, &group_name)
-                    .map_err(|error| error.message())?;
                 let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
-                let mut results = Vec::new();
-                for proxy in provider.proxies {
-                    let latency = match proxy.delay {
+                let mut results: Vec<(String, Latency)> = members
+                    .iter()
+                    .map(|name| {
+                        let latency = match delays.get(name) {
+                            Some(delay) => Latency::Measured {
+                                rtt: Duration::from_millis(*delay),
+                                via: via.clone(),
+                            },
+                            None => Latency::Failed("节点不可达".to_string()),
+                        };
+                        (name.clone(), latency)
+                    })
+                    .collect();
+                if let Some(current) = selected.as_deref() {
+                    let latency = match delays.get(current) {
                         Some(delay) => Latency::Measured {
-                            rtt: Duration::from_millis(delay),
+                            rtt: Duration::from_millis(*delay),
                             via: via.clone(),
                         },
                         None => Latency::Failed("节点不可达".to_string()),
                     };
-                    results.push((proxy.name, latency));
+                    results.push((group_name.clone(), latency));
                 }
                 Ok(results)
             })();
@@ -3518,6 +3580,7 @@ impl App {
                                         // The results are kept in the database, so
                                         // every page can show them later.
                                         app.save_measured_delays(&results);
+                                        publish_to_board(&results);
                                     }
                                     Err(reason) => app.node_groups.error = Some(reason),
                                 }
@@ -3551,7 +3614,8 @@ impl App {
         // The test is not allowed to keep the button waiting for good: when the
         // task that reads the answer is gone, or the core never answers, the
         // state is put back once the request itself can no longer be running.
-        let deadline = Duration::from_millis(timeout_ms * 4 + 30_000) + Duration::from_secs(15);
+        let deadline =
+            mihomo_controller::delay_request_timeout(timeout_ms) + Duration::from_secs(15);
         let watchdog = cx.spawn(move |this: WeakEntity<App>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
@@ -5363,12 +5427,12 @@ impl App {
                                     .iter()
                                     .any(|n| n.runtime_name == node)
                                 {
-                                    app.subscriptions
-                                        .latency
-                                        .insert(node.clone(), latency.clone());
+                                    let results = [(node.clone(), latency.clone())];
+                                    app.subscriptions.latency.insert(node, latency);
                                     // The result is kept in the database, so every
                                     // page can show it later.
-                                    app.save_measured_delays(&[(node, latency)]);
+                                    app.save_measured_delays(&results);
+                                    publish_to_board(&results);
                                 }
                                 app.subscriptions.latency_running = false;
                                 app.subscriptions.latency_target = None;
@@ -5478,52 +5542,32 @@ impl App {
         self.subscriptions.latency_error = None;
         cx.notify();
 
-        let groups: Vec<ProviderGroup> = groups
-            .into_iter()
-            .map(|group| {
-                // The core tests ten nodes at a time and each of them may take
-                // the health-check timeout, so the request needs the whole time.
-                let rounds = group.nodes.div_ceil(10) as u64;
-                let request_timeout =
-                    Duration::from_millis(timeout_ms.saturating_mul(rounds) + 30_000);
-                ProviderGroup {
-                    name: group.name,
-                    nodes: group.nodes,
-                    request_timeout,
-                }
-            })
-            .collect();
-        let tested: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
-
         let (tx, rx) = channel::<Result<Vec<(String, Latency)>, String>>();
         std::thread::spawn(move || {
             let result = (|| {
                 let controller = mihomo_controller::read_controller(&config_path)?;
-                for group in &groups {
-                    mihomo_controller::healthcheck_provider(
-                        &controller,
-                        &group.name,
-                        group.request_timeout,
-                    )
-                    .map_err(|error| error.message())?;
-                }
-                let providers = mihomo_controller::fetch_providers(&controller)
-                    .map_err(|error| error.message())?;
                 let via = format!("经 mihomo 测速（{test_url}，超时 {timeout_ms} ms）");
                 let mut results = Vec::new();
-                for provider in providers {
-                    if !tested.contains(&provider.name) {
-                        continue;
-                    }
-                    for proxy in provider.proxies {
-                        let latency = match proxy.delay {
-                            Some(delay) => Latency::Measured {
+                for group in &groups {
+                    // Every node is tested through `GET /proxies/{name}/delay`,
+                    // ten at a time like the core's own health check.
+                    let measured = mihomo_controller::test_nodes_delay(
+                        &controller,
+                        Some(&group.name),
+                        &group.nodes,
+                        &test_url,
+                        timeout_ms,
+                        10,
+                    );
+                    for (name, outcome) in measured {
+                        let latency = match outcome {
+                            Ok(delay) => Latency::Measured {
                                 rtt: Duration::from_millis(delay),
                                 via: via.clone(),
                             },
-                            None => Latency::Failed("节点不可达".to_string()),
+                            Err(error) => Latency::Failed(error.message()),
                         };
-                        results.push((proxy.name, latency));
+                        results.push((name, latency));
                     }
                 }
                 Ok(results)
@@ -5548,6 +5592,7 @@ impl App {
                                         // The results are kept in the database, so
                                         // every page can show them later.
                                         app.save_measured_delays(&results);
+                                        publish_to_board(&results);
                                         app.subscriptions.latency_error = None;
                                     }
                                     Err(reason) => {
@@ -5607,11 +5652,10 @@ impl App {
                 .iter_mut()
                 .find(|group| group.name == node.subscription)
             {
-                Some(group) => group.nodes += 1,
+                Some(group) => group.nodes.push(node.runtime_name.clone()),
                 None => groups.push(ProviderGroup {
                     name: node.subscription.clone(),
-                    nodes: 1,
-                    request_timeout: Duration::ZERO,
+                    nodes: vec![node.runtime_name.clone()],
                 }),
             }
         }
@@ -5774,6 +5818,11 @@ impl App {
                 .latency
                 .retain(|name, _| current.contains(name));
         }
+        // The shared board holds the results measured through the delay
+        // interface; they are newer than the history of the core. The board
+        // also knows the policy groups, which are not subscription nodes, so
+        // it is put over the delays after the list was trimmed to the nodes.
+        self.apply_board_latencies();
         // The nodes the core does not have are only written into the log: the
         // program knows it, and the page does not need a banner for it.
         if let subscription_manager::nodes::NodeSource::Ready { missing, .. } = &source {
@@ -6271,6 +6320,36 @@ impl Render for App {
 
 /// Builds the application: its state and the work that starts with it.
 ///
+/// Publishes the results measured in this process to the shared latency board
+/// and hands them to the host, whose panel shows the same results.
+fn publish_to_board(results: &[(String, Latency)]) {
+    let changed = board::publish(board::from_results(results));
+    if !changed.is_empty() {
+        crate::window_ipc::send_to_host(&crate::window_ipc::ChildToHost::Latency {
+            records: changed,
+        });
+    }
+}
+
+/// Brings the results the panel measured into the open window.
+///
+/// The records go into the shared board first; a window that is not open yet
+/// picks them up from the board when it is built. This is only called in the
+/// main-window process, where the command arrives over the pipe (`window_ipc`).
+pub fn accept_latency_records(cx: &mut gpui_kit::App, records: Vec<board::Record>) {
+    let accepted = board::merge(records);
+    if accepted.is_empty() {
+        return;
+    }
+    let Some(app) = crate::main_window::app_entity(cx) else {
+        return;
+    };
+    app.update(cx, |app, cx| {
+        app.apply_shared_latency(&accepted);
+        cx.notify();
+    });
+}
+
 /// The window and the tray icon both open the application, so the work is here
 /// and not in one of them.
 pub fn build(cx: &mut Context<App>) -> App {
@@ -6295,6 +6374,7 @@ pub fn build(cx: &mut Context<App>) -> App {
     if crate::features::application_config::ApplicationSettings::core_auto_start(cx) {
         app.start_core(cx);
     }
+    app.apply_board_latencies();
     app
 }
 
@@ -6714,5 +6794,40 @@ mod policy_page_tests {
         assert_eq!(data.errors, Vec::<String>::new());
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+}
+
+#[cfg(test)]
+mod service_start_result_tests {
+    use super::service_start_result;
+    use crate::features::core_manager::process::CoreRunState;
+
+    #[test]
+    fn a_started_core_is_reported_by_its_pid() {
+        let result = service_start_result(Ok(()), || CoreRunState::Running { pid: 42 });
+        assert_eq!(result, Ok(42));
+    }
+
+    #[test]
+    fn a_start_that_left_no_core_running_is_an_error() {
+        let result = service_start_result(Ok(()), || CoreRunState::Stopped);
+        assert!(matches!(result, Err(message) if message.contains("可它不在跑")));
+    }
+
+    #[test]
+    fn a_core_that_is_already_running_counts_as_started() {
+        let result = service_start_result(
+            Err("内核服务没有做这件事：错".to_string()),
+            || CoreRunState::Running { pid: 7 },
+        );
+        assert_eq!(result, Ok(7));
+    }
+
+    #[test]
+    fn a_failed_start_without_a_running_core_keeps_the_reason() {
+        let result = service_start_result(Err("连不上内核服务".to_string()), || {
+            CoreRunState::Stopped
+        });
+        assert!(matches!(result, Err(message) if message.contains("连不上内核服务")));
     }
 }

@@ -277,6 +277,17 @@ pub struct PolicyGroup {
     pub default_selected: Option<String>,
 }
 
+/// The fields of a stored policy group needed for ordering and its icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyGroupHeader {
+    /// The stable identifier of the group.
+    pub id: String,
+    /// The name the core knows the group by.
+    pub name: String,
+    /// The address of the icon of the group, when it has one.
+    pub icon: Option<String>,
+}
+
 fn default_enabled() -> bool {
     true
 }
@@ -365,7 +376,7 @@ pub struct PolicyGroupsState {
     /// The node of the tree that is picked.
     pub tree_selected: Option<String>,
     /// Whether the policy view draws only the links that carry a connection.
-    /// `None` is the default: only those links.
+    /// `None` is the default: every link is drawn.
     pub view_only_active: Option<bool>,
     /// The tab of the page that is shown, in the order the traffic flows: 0 the
     /// routing rules, 1 the policy groups, 2 the exit groups, 3 the policy

@@ -642,6 +642,33 @@ mod tests {
         assert_eq!(last.target, FALLBACK_EXIT_ID);
     }
 
+    /// The domestic rule matches the country of the destination address
+    /// (GEOIP,cn), not the geosite list: the old GEOSITE,cn rule is gone.
+    #[test]
+    fn the_domestic_rule_matches_cn_addresses_by_geoip() {
+        let groups = groups().unwrap();
+        let rules = rules(&groups).unwrap();
+        let domestic = groups
+            .iter()
+            .find(|group| group.name == "国内网站")
+            .expect("the group is there");
+        let rule = rules
+            .iter()
+            .find(|rule| rule.kind == RuleKind::Geoip && rule.value.eq_ignore_ascii_case("cn"))
+            .expect("the cn rule is a GEOIP rule");
+        assert_eq!(rule.target, domestic.id);
+        assert!(!rule.no_resolve);
+        let line = crate::features::routing_rules::config_line(rule);
+        assert!(line.starts_with("GEOIP,cn,"), "{line}");
+        assert!(!line.contains("no-resolve"), "{line}");
+        assert!(
+            !rules
+                .iter()
+                .any(|rule| rule.kind == RuleKind::Geosite && rule.value == "cn"),
+            "the old GEOSITE,cn rule is gone"
+        );
+    }
+
     #[test]
     fn a_rule_can_say_that_the_domain_is_not_resolved() {
         let groups = groups().unwrap();

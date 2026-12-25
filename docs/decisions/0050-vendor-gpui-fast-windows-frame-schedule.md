@@ -26,3 +26,9 @@
 - 修复前基线（release 包，隔离数据目录，全屏抓屏）：点击侧栏后差异 0%，最小化恢复后差异 29.33%，画面为点击后的节点页（`.tools/rs-0-before.png`、`rs-1-afterclick.png`、`rs-2-restored.png`）。
 - 修复后（dist 新 exe，隔离数据目录，1920×1080 @100%，全屏抓屏）：无输入 1.4 秒差异 10.9%（图表在走）；点击「节点」33.2%、「订阅」33.15%、「首页」11.21%，画面立即切到对应页并正确高亮侧栏；最小化恢复后再点「节点」30.87%，同样立即更新。
 - 门禁 `scripts/check.ps1` 四项退出码全 0（846 通过 / 0 失败 / 2 忽略）；`scripts/build-windows.ps1` 退出码 0（重新打包 dist 与 zip）。
+
+## 后续：上游修复与补丁退役（2026-12-21）
+
+- `gpui-kit 1.1.0` 依赖 `gpui-fast 0.1.24`、`gpui-fast-platform 0.1.24` 与 `gpui-fast-windows 0.1.24`；0.1.24 的 `src/platform.rs` VSync 线程循环已原生包含同一修复（不可呈现时取走并丢弃帧请求、清 `frame_signal`）。
+- 升级后删除根 `Cargo.toml` 的 `[patch.crates-io]` 段，并用 `git rm -r vendor/gpui-fast-windows` 移除本地副本；`Cargo.lock` 解析到 crates.io 的 `gpui-fast-windows 0.1.24`（`cargo tree -i gpui-fast-windows` 只一份，经 `gpui-fast-platform` 引入）。
+- 本 ADR 上的决策与验证记录保留为历史；只有回退到 `gpui-kit 1.0.0` 时才需要恢复 vendor 与 patch（见 ADR 0051）。

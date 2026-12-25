@@ -292,11 +292,16 @@ pub fn value_hex(value: &str) -> Option<u32> {
 /// The circle is filled as far as the risk goes, so it can be read at a glance.
 /// An address without a score gets an empty circle.
 pub fn risk_circle(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
+    risk_circle_with_size(report, cx, 56.)
+}
+
+/// The circle of the risk at the size the surface has room for.
+fn risk_circle_with_size(report: &Report, cx: &gpui_kit::App, size: f32) -> impl IntoElement {
     let color = report_color(report, cx);
     ProgressCircle::new("ipok-risk-circle")
         .value(report.score.unwrap_or(0) as f32)
         .color(color)
-        .with_size(ComponentSize::Size(px(56.)))
+        .with_size(ComponentSize::Size(px(size)))
         .child(
             div()
                 .text_sm()
@@ -307,6 +312,31 @@ pub fn risk_circle(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
                     None => "—".to_string(),
                 }),
         )
+}
+
+/// The risk of the report in the compact shape of the panel.
+///
+/// The panel has little horizontal room, so the band words are small and the
+/// circle is smaller than on the pages: the address beside them stays whole
+/// for an IPv4 address instead of being cut off.
+pub fn risk_compact(report: &Report, cx: &gpui_kit::App) -> impl IntoElement {
+    let color = report_color(report, cx);
+    let band = band_text(report);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_shrink_0()
+        .when(!band.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(color)
+                    .child(band),
+            )
+        })
+        .child(risk_circle_with_size(report, cx, 40.))
 }
 
 /// The risk of the report with the band beside it.

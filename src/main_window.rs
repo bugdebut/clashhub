@@ -65,6 +65,15 @@ struct MainWindowState {
 
 impl Global for MainWindowState {}
 
+/// The application of the main window, when the window is open.
+///
+/// The IPC handler of the window process needs it to hand the results the
+/// panel measured to the pages; in the host there is no main window, so it is
+/// `None` there.
+pub(crate) fn app_entity(cx: &mut gpui_kit::App) -> Option<Entity<crate::app::App>> {
+    cx.default_global::<MainWindowState>().app.clone()
+}
+
 /// Runs the main-window process.
 pub fn run() {
     let runner = gpui_kit::application().with_assets(crate::AppAssets);
@@ -165,6 +174,17 @@ pub fn show_report(cx: &mut App) {
     cx.default_global::<MainWindowState>().pending_show_report = true;
     if !cx.default_global::<MainWindowState>().opening {
         open(cx);
+    }
+}
+
+/// Restarts the core because the panel of the menu bar icon asked for it.
+///
+/// The core belongs to the main-window process while the window runs: its
+/// state, the service when the TUN interface is on, and the start after the
+/// stop all go through the same path the core page uses.
+pub fn restart_core(cx: &mut App) {
+    if let Some(app) = app_entity(cx) {
+        app.update(cx, |app, cx| app.restart_core(cx));
     }
 }
 

@@ -37,7 +37,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 // carry. The bundle has 106 icons; the program names icons from the complete
 // catalogue, so the ones below have to be embedded by hand. Without them the
 // asset source cannot find the file and the icon is not painted at all.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Bug, House, RefreshCwOff, Route, Rss]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Bug, Gauge, House, RefreshCwOff, Route, Rss]);
 
 pub(crate) struct AppAssets;
 
@@ -114,6 +114,27 @@ fn main() {
         features::system_proxy::start_guard(cx);
         // The log of the program and of the core.
         features::logging::init(cx);
+        // The service keeps the core running after the program quits ✓: when
+        // it is installed ✓, try to restart it so the core takes up the
+        // configuration of this launch ✓. The answer takes a moment (on
+        // Windows it asks `schtasks` and waits for the core) ✓, so it runs on
+        // a thread of its own ✓.
+        std::thread::spawn(|| {
+            let result = match features::core_manager::app_data_dir() {
+                Ok(data_dir) => features::core_service::restart_if_installed(&data_dir),
+                Err(error) => Err(error.to_string()),
+            };
+            match result {
+                Ok(true) => features::logging::info("core", "程序启动时重启了内核服务"),
+                Ok(false) => {}
+                Err(error) => {
+                    features::logging::warn(
+                        "core",
+                        &format!("程序启动时重启内核服务失败：{error}"),
+                    );
+                }
+            }
+        });
         // The main window lives in a process of its own; the host supervises
         // it over the pipe its standard input and output are. Its forwarder of
         // the stats is registered here, before the reader can start below.

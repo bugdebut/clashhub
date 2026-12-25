@@ -1,6 +1,6 @@
 [package]
 name = "clashhub"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "A GPUI Kit desktop client for managing mihomo, subscriptions, and application settings."
 license = "AGPL-3.0-only"
@@ -15,7 +15,7 @@ path = "src/main.rs"
 # application manifest of that engine, which `build.rs` embeds. `profiler`
 # brings the hang monitor of the framework along: it reports what blocked the
 # thread that draws the window, and for how long.
-gpui-kit = { version = "1.0.0", default-features = false, features = [
+gpui-kit = { version = "1.1.0", default-features = false, features = [
     "gpui-fast",
     "component",
     "assets",
@@ -64,13 +64,6 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # 在树里（TLS 握手用），写在这里只是为了让 `ring::digest` 能直接用，不多编译一份。
 ring = "0.17"
 
-# gpui-fast-windows 0.1.23 的按需帧调度在窗口刚创建（还没显示）时会丢掉唯一一次唤醒：
-# VSync 线程看到窗口不可呈现就跳过，却没有取走帧请求；之后程序再请求帧也不会唤醒它，
-# 画面停在第一帧，直到最小化再恢复之类的系统重绘（ADR 0050）。上游 crates.io 仍只有
-# 0.1.23，所以把这一版的源码放进 vendor/，只改 VSync 线程取请求的先后顺序。
-[patch.crates-io]
-gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
-
 [profile.dev]
 opt-level = 1
 
@@ -100,6 +93,8 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "CALayer",
     "CATextLayer",
     "CATransaction",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
 ] }
 
 [target.'cfg(unix)'.dependencies]
@@ -138,7 +133,7 @@ windows = { version = "0.62", features = [
 # The tests of the pages draw the program in a window without a screen, so the
 # kit has to bring its test support along. The same engine as the program
 # (`gpui-fast`), so a test never enables both engines.
-gpui-kit = { version = "1.0.0", default-features = false, features = [
+gpui-kit = { version = "1.1.0", default-features = false, features = [
     "gpui-fast",
     "component",
     "assets",
