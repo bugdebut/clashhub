@@ -54,7 +54,7 @@ pub(super) fn pick_member(
 
 /// The tabs of the page, in the order the traffic flows: a rule matches the
 /// traffic, the policy group picks the exits, the exit group holds the nodes.
-const TABS: [&str; 4] = ["路由规则", "策略组", "出口分组", "策略视图"];
+const TABS: [&str; 4] = ["路由规则", "策略组", "出口组", "策略视图"];
 
 /// Page ID: page.policy_groups
 /// Aliases: 分流策略, 策略组, 策略, 出口分组, 策略视图
@@ -88,7 +88,7 @@ fn page_header(app: &App, cx: &mut Context<App>) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child(match app.policy_groups.tab {
                 1 => "策略组决定流量有哪些出口，路由规则决定什么流量走哪个出口。",
-                2 => "出口分组按条件挑出节点，作为流量离开的出口。内置的漏网之鱼分组兜住全部节点。",
+                2 => "出口组按条件挑出节点，作为流量离开的出口。内置的漏网之鱼分组兜住全部节点。",
                 3 => "整张分流策略的流向图。鼠标停在策略组上，可以看到命中它的规则。",
                 _ => "把匹配到的流量分流到策略组。规则从上到下匹配，排在前面的优先级更高。",
             }),
